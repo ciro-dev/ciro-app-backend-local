@@ -4,7 +4,7 @@
   "testEnvironment": "node",
   "testRegex": ".e2e-spec.ts$",
   "transform": {
-    "/node_modules/@nestjs/mapped-types/.+\\.js$": "<rootDir>/esm-transformer.js",
+    "[/\\\\]node_modules[/\\\\]@nestjs[/\\\\]mapped-types[/\\\\].+\\.js$": "<rootDir>/esm-transformer.js",
     "^.+\\.(t|j)s$": "ts-jest"
   },
   "transformIgnorePatterns": ["/node_modules/(?!@nestjs/mapped-types/)"]
