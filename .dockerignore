@@ -1,0 +1,37 @@
+# Installed and built inside the image. Host copies are the wrong platform
+# (macOS native bindings) and would overwrite the image's own during `COPY . .`.
+node_modules
+dist
+*.tsbuildinfo
+
+# Secrets: compose passes .env at runtime (env_file); it must not be baked in.
+.env
+.env.*
+!.env.example
+
+# Runtime data
+uploads
+private-uploads
+dump.rdb
+coverage
+*.log
+
+# Not needed to build the app
+.git
+.github
+.claude
+.specify
+.vscode
+.idea
+.DS_Store
+test
+specs
+postman
+.postman
+*.postman_collection.json
+*.md
+Dockerfile*
+docker-compose*.yml
+deploy.yml
+ecs-task-definition.json
+index.html

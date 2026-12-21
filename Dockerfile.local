@@ -16,8 +16,7 @@ COPY . .
 
 RUN npm run build
 
-# Clean production install: the builder's node_modules is overwritten by the
-# host's (macOS) node_modules during `COPY . .` above.
+# Production-only dependencies (no devDependencies) for the runner.
 FROM node:20-bookworm-slim AS dependencies
 
 WORKDIR /app
