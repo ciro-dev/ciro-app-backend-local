@@ -96,8 +96,7 @@ describe('CiroFuelPaymentService', () => {
       markPending: jest.fn().mockResolvedValue({
         ...payment,
         status: CiroFuelPaymentStatus.PENDING,
-        redirectUrl:
-          'https://app.edfapay.com/pay/checkout?sessionId=test',
+        redirectUrl: 'https://app.edfapay.com/pay/checkout?sessionId=test',
       }),
       attachRedirectUrl: jest.fn().mockResolvedValue(null),
       markInitiationFailed: jest.fn().mockResolvedValue(undefined),
@@ -200,10 +199,7 @@ describe('CiroFuelPaymentService', () => {
 
   it('credits the wallet once for a verified EdfaPay purchase callback', async () => {
     await expect(
-      service.handleWebhook(
-        rawBody,
-        edfaPayWebhookSignature(rawBody, secret),
-      ),
+      service.handleWebhook(rawBody, edfaPayWebhookSignature(rawBody, secret)),
     ).resolves.toEqual({ status: 'processed' });
 
     expect(wallet.transfer).toHaveBeenCalledWith(
@@ -244,9 +240,9 @@ describe('CiroFuelPaymentService', () => {
   });
 
   it('rejects callbacks with an invalid signature', async () => {
-    await expect(service.handleWebhook(rawBody, '0'.repeat(64))).rejects.toThrow(
-      'Invalid EdfaPay webhook signature',
-    );
+    await expect(
+      service.handleWebhook(rawBody, '0'.repeat(64)),
+    ).rejects.toThrow('Invalid EdfaPay webhook signature');
     expect(wallet.transfer).not.toHaveBeenCalled();
   });
 
@@ -289,9 +285,7 @@ describe('CiroFuelPaymentService', () => {
   });
 
   it('does not mark an uncertain EdfaPay response as failed', async () => {
-    http.post.mockReturnValueOnce(
-      of({ data: { code: 200, data: {} } }),
-    );
+    http.post.mockReturnValueOnce(of({ data: { code: 200, data: {} } }));
 
     await expect(
       service.createCheckout(ownerId, 'request-key', { amountHalalas }),

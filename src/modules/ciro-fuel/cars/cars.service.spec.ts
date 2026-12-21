@@ -70,7 +70,7 @@ describe('CarsService', () => {
     _id: new Types.ObjectId(carId),
     model: 'Camry',
     brand: 'Toyota',
-    licensePlate: 'ABC1234',
+    licensePlate: 'ABD1234',
     vehicleCategory: VehicleCategory.SEDAN,
     fuelType: FuelTypes.GASOLINE_91,
     lifeTimeKilometers: 12000,

@@ -20,7 +20,9 @@ describe('CiroFuelPaymentController', () => {
       ],
     }).compile();
 
-    controller = module.get<CiroFuelPaymentController>(CiroFuelPaymentController);
+    controller = module.get<CiroFuelPaymentController>(
+      CiroFuelPaymentController,
+    );
   });
 
   it('should be defined', () => {

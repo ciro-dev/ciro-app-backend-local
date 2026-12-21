@@ -52,7 +52,7 @@ export class CiroFuelTransactionMapper {
     const session =
       entity.paymentVerification instanceof Types.ObjectId
         ? undefined
-        : (entity.paymentVerification as PaymentVerification);
+        : entity.paymentVerification;
     return {
       ...CiroFuelTransactionMapper.toResponseDto(entity),
       car: CarMapper.toCarSummaryResponseDto(entity.car),

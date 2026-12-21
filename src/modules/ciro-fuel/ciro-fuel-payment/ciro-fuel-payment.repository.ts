@@ -1,7 +1,10 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model } from 'mongoose';
-import { CiroFuelPayment, CiroFuelPaymentDocument } from './schemas/ciro-fuel-payment.schema';
+import {
+  CiroFuelPayment,
+  CiroFuelPaymentDocument,
+} from './schemas/ciro-fuel-payment.schema';
 import { CiroFuelPaymentStatus } from './enums/ciro-fuel-payment-status.enum';
 
 @Injectable()
@@ -88,10 +91,7 @@ export class CiroFuelPaymentRepository {
       .exec();
   }
 
-  async markInitiationFailed(
-    id: string,
-    reason: string,
-  ): Promise<void> {
+  async markInitiationFailed(id: string, reason: string): Promise<void> {
     await this.model
       .updateOne(
         { _id: id, status: CiroFuelPaymentStatus.INITIATING },

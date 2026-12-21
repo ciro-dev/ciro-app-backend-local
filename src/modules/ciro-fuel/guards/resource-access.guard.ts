@@ -38,10 +38,19 @@ export function createResourceGuard(options: ResourceGuardOptions) {
       if (!actor) throw new ForbiddenException('Not allowed for this user');
       const id = request.params?.[options.param ?? 'id'];
       if (!id) return true;
-      const service = this.moduleRef.get(options.service, {
-        strict: false,
-      }) as Record<string, (id: string) => Promise<Record<string, unknown>>>;
-      const record = await service[options.method](id);
+      const service = this.moduleRef.get<unknown, Record<string, unknown>>(
+        options.service,
+        { strict: false },
+      );
+      const loader = service[options.method];
+      if (typeof loader !== 'function') {
+        throw new Error(
+          `ResourceGuard: ${options.service.name}.${options.method} is not a method`,
+        );
+      }
+      const record = await (
+        loader as (id: string) => Promise<Record<string, unknown> | null>
+      ).call(service, id);
       const allowed = options.fields.some((field) => {
         const value = record?.[field];
         const values = Array.isArray(value) ? value : [value];

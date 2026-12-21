@@ -148,10 +148,11 @@ export class CiroFuelPaymentService {
         ? error.response?.status
         : undefined;
       const errorCode = isAxiosError(error) ? error.code : undefined;
-      const errorMessage =
-        (error instanceof Error ? error.message : 'Unknown error')
-          .replace(/[\r\n]/g, ' ')
-          .slice(0, 250);
+      const errorMessage = (
+        error instanceof Error ? error.message : 'Unknown error'
+      )
+        .replace(/[\r\n]/g, ' ')
+        .slice(0, 250);
       this.logger.error(
         `EdfaPay checkout initialization failed for order ${payment.orderId}; ` +
           `providerStatus=${providerStatus ?? 'no-response'}, ` +
@@ -180,7 +181,8 @@ export class CiroFuelPaymentService {
         'EdfaPay checkout response was not received; awaiting provider notification',
       );
       throw new BadGatewayException({
-        message: 'EdfaPay checkout outcome is unknown; check the payment status',
+        message:
+          'EdfaPay checkout outcome is unknown; check the payment status',
         paymentId: payment._id,
       });
     }
@@ -266,7 +268,11 @@ export class CiroFuelPaymentService {
       await this.creditWallet(payment, event);
       return { status: 'processed' };
     }
-    if (['DECLINED', 'FAILED', 'CANCELLED', 'CANCELED', 'EXPIRED'].includes(status)) {
+    if (
+      ['DECLINED', 'FAILED', 'CANCELLED', 'CANCELED', 'EXPIRED'].includes(
+        status,
+      )
+    ) {
       await this.payments.markFailed(
         payment._id,
         event.status,
@@ -289,9 +295,13 @@ export class CiroFuelPaymentService {
     payment: CiroFuelPaymentDocument,
     event: EdfaPayWebhook,
   ): Promise<void> {
-    const fundingAccountId = await this.wallet.getSystemAccount('card_settlement');
+    const fundingAccountId =
+      await this.wallet.getSystemAccount('card_settlement');
     await this.wallet.runInTransaction(async (session) => {
-      const current = await this.payments.findByOrderId(payment.orderId, session);
+      const current = await this.payments.findByOrderId(
+        payment.orderId,
+        session,
+      );
       if (!current) throw new NotFoundException('Payment order not found');
       if (current.status === CiroFuelPaymentStatus.COMPLETED) return;
       if (current.status === CiroFuelPaymentStatus.FAILED) {
@@ -338,7 +348,12 @@ export class CiroFuelPaymentService {
         'EdfaPay checkout is not configured',
       );
     }
-    return { apiKey, baseUrl: baseUrl.replace(/\/+$/, ''), successUrl, failureUrl };
+    return {
+      apiKey,
+      baseUrl: baseUrl.replace(/\/+$/, ''),
+      successUrl,
+      failureUrl,
+    };
   }
 
   private isEdfaPayCheckoutUrl(value: string): boolean {

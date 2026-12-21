@@ -23,8 +23,9 @@ import {
   MAX_TANK_CAPACITY_LITERS,
 } from '../consts/car.constants';
 
-// Latin letters + 1-4 digits ("ABC1234"), or Arabic letters + Western or
-// Arabic-Indic digits ("أبج1234"). Spaces are stripped before matching.
+// Three of the 17 Latin KSA plate letters + 1-4 digits ("ABJ1234"; C, F, I, M,
+// O, P, Q, W, Y are not used), or Arabic letters + Western or Arabic-Indic
+// digits ("أبح1234"). Spaces are stripped before matching.
 const KSA_PLATE =
   /^(?:[ABJDRSXTEGKLZNHUV]{3}\d{1,4}|[أابحدرسصطعقكلمنهوىي]{3}[0-9٠-٩]{1,4})$/;
 

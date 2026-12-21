@@ -59,11 +59,13 @@ export class CiroFuelPaymentController {
     @Request() req: RawWebhookRequest,
     @Headers('x-edfapay-signature') signature?: string,
   ) {
-    const rawBody = req.rawBody ?? (Buffer.isBuffer(req.body)
-      ? req.body
-      : typeof req.body === 'string'
-        ? Buffer.from(req.body, 'utf8')
-        : null);
+    const rawBody =
+      req.rawBody ??
+      (Buffer.isBuffer(req.body)
+        ? req.body
+        : typeof req.body === 'string'
+          ? Buffer.from(req.body, 'utf8')
+          : null);
     if (!rawBody) {
       throw new BadRequestException(
         'EdfaPay webhook body must be received as raw text',
