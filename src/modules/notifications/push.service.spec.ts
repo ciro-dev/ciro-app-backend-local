@@ -134,6 +134,100 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
     });
   });
 
+  describe('notifyOfflineUser (chat message push)', () => {
+    const chatRepo = {
+      getTokens: jest
+        .fn()
+        .mockResolvedValue([{ token: 'android-1', platform: 'fcm' }]),
+    } as unknown as DeviceTokensRepository;
+    const chatPush = new PushService(chatRepo);
+
+    it('carries the room and message ids the app needs to acknowledge delivery', async () => {
+      send.mockClear();
+      await chatPush.notifyOfflineUser('u1', {
+        content: 'hi',
+        senderName: '+1',
+        roomId: 'r1',
+        clientMessageId: 'c1',
+      });
+
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({
+          token: 'android-1',
+          notification: { title: '+1', body: 'hi' },
+          data: { roomId: 'r1', chatRoomId: 'r1', clientMessageId: 'c1' },
+        }),
+      );
+    });
+
+    it('wakes the app so its background handler can acknowledge delivery', async () => {
+      send.mockClear();
+      await chatPush.notifyOfflineUser('u1', {
+        content: 'hi',
+        senderName: 'Alice',
+        roomId: 'r1',
+        clientMessageId: 'c1',
+      });
+
+      const [sent] = send.mock.calls[0] as [Record<string, unknown>];
+      expect(sent).toMatchObject({
+        notification: { title: 'Alice' },
+        apns: {
+          headers: { 'apns-priority': '10' },
+          payload: {
+            aps: { contentAvailable: true, sound: 'default', threadId: 'r1' },
+          },
+        },
+        android: { priority: 'high' },
+      });
+    });
+
+    it('skips watch tokens, which are not FCM tokens', async () => {
+      send.mockClear();
+      const mixed = new PushService({
+        getTokens: jest.fn().mockResolvedValue([
+          { token: 'watch-1', platform: 'apns-watch' },
+          { token: 'phone-1', platform: 'apns' },
+        ]),
+      } as unknown as DeviceTokensRepository);
+
+      await mixed.notifyOfflineUser('u1', { content: 'hi', roomId: 'r1' });
+
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ token: 'phone-1' }),
+      );
+    });
+
+    it('keeps sending to the other devices when one send fails', async () => {
+      send.mockClear();
+      send.mockRejectedValueOnce(new Error('unregistered'));
+      const two = new PushService({
+        getTokens: jest.fn().mockResolvedValue([
+          { token: 'stale', platform: 'fcm' },
+          { token: 'live', platform: 'fcm' },
+        ]),
+      } as unknown as DeviceTokensRepository);
+
+      await expect(
+        two.notifyOfflineUser('u1', { content: 'hi', roomId: 'r1' }),
+      ).resolves.toBeUndefined();
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it('leaves clientMessageId out when it is unknown (FCM data is strings only)', async () => {
+      send.mockClear();
+      await chatPush.notifyOfflineUser('u1', { content: '', roomId: 'r1' });
+
+      const [sent] = send.mock.calls[0] as [{ data: Record<string, string> }];
+      expect(sent).toMatchObject({
+        notification: { title: 'New message', body: 'You have a new message' },
+        data: { roomId: 'r1', chatRoomId: 'r1' },
+      });
+      expect(sent.data).not.toHaveProperty('clientMessageId');
+    });
+  });
+
   it('stringifyData drops null/undefined and stringifies values', () => {
     expect(stringifyData('x', { a: 1, b: null, c: true })).toEqual({
       type: 'x',

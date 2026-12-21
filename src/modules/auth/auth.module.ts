@@ -10,6 +10,7 @@ import { JwtStrategy } from './strategies/jwt.strategy';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { AuthSession, AuthSessionSchema } from './schemas/auth-session.schema';
 import { AuthSessionsRepository } from './auth-sessions.repository';
+import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 import {
   FamilyLink,
   FamilyLinkSchema,
@@ -37,8 +38,15 @@ import {
     }),
     ConfigModule,
   ],
-  providers: [AuthService, JwtStrategy, AuthSessionsRepository],
+  // WsSessionsService lives here, not in ChatModule, so AuthService can end a
+  // session's sockets without a module cycle (ChatModule imports AuthModule).
+  providers: [
+    AuthService,
+    JwtStrategy,
+    AuthSessionsRepository,
+    WsSessionsService,
+  ],
   controllers: [AuthController],
-  exports: [AuthService, JwtModule, AuthSessionsRepository],
+  exports: [AuthService, JwtModule, AuthSessionsRepository, WsSessionsService],
 })
 export class AuthModule {}

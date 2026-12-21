@@ -55,6 +55,16 @@ export class DeviceTokensRepository {
       .exec();
   }
 
+  /**
+   * Phone logout: removes this phone's push token, but only if it is
+   * registered to [userId] (the device may since be used by another account).
+   */
+  async deleteTokenForUser(userId: string, token: string): Promise<void> {
+    await this.model
+      .deleteMany({ userId: new Types.ObjectId(userId), token })
+      .exec();
+  }
+
   /** APNs answered 410 / BadDeviceToken. */
   async deleteToken(token: string): Promise<void> {
     await this.model.deleteMany({ token }).exec();

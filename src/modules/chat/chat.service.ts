@@ -182,7 +182,28 @@ export class ChatService {
     return this.chatRoomsRepository.findById(roomId);
   }
 
-  async getRoomMessages(roomId: string, limit = 50, cursor?: string) {
+  /** A room's messages, for its members only (403 otherwise). */
+  async getRoomMessages(
+    userId: string,
+    roomId: string,
+    limit = 50,
+    cursor?: string,
+  ) {
+    if (!Types.ObjectId.isValid(roomId)) {
+      throw new BadRequestException('Invalid room id');
+    }
+    if (cursor && !Types.ObjectId.isValid(cursor)) {
+      throw new BadRequestException('Invalid cursor');
+    }
+    const room = await this.chatRoomsRepository.findOne({
+      _id: roomId,
+      participants: userId,
+    });
+    if (!room) {
+      throw new ForbiddenException(
+        'Unauthorized to read messages in this room',
+      );
+    }
     return this.messagesRepository.getRoomMessages(roomId, limit, cursor);
   }
 
@@ -205,23 +226,27 @@ export class ChatService {
       );
     }
 
-    await this.messagesRepository.markRead(messageIds, userId);
-
-    if (room.type === ChatRoomType.GROUP) {
-      // Fetch updated readBy count for the first message (representative sample)
-      const msg = await this.messagesRepository.findOne({
-        clientMessageId: messageIds[0],
-      });
-      const readByCount = msg ? (msg.readBy?.length ?? 0) : 0;
-      // Participant count excludes the original sender — use total participants - 1
-      const participantCount = Math.max(
-        (room.participants?.length ?? 1) - 1,
-        1,
-      );
-      return { readByCount, participantCount };
+    if (room.type !== ChatRoomType.GROUP) {
+      await this.messagesRepository.markRead(roomId, messageIds, userId);
+      return {};
     }
 
-    return {};
+    // Participant count excludes the original sender — use total participants - 1.
+    // A group message is "read" only once all of them have read it.
+    const participantCount = Math.max((room.participants?.length ?? 1) - 1, 1);
+    await this.messagesRepository.markRead(
+      roomId,
+      messageIds,
+      userId,
+      participantCount,
+    );
+
+    // Fetch updated readBy count for the first message (representative sample)
+    const msg = await this.messagesRepository.findOne({
+      clientMessageId: messageIds[0],
+    });
+    const readByCount = msg ? (msg.readBy?.length ?? 0) : 0;
+    return { readByCount, participantCount };
   }
 
   async markMessagesDelivered(
@@ -240,11 +265,17 @@ export class ChatService {
       );
     }
 
-    return this.messagesRepository.markDelivered(messageIds, userId);
+    return this.messagesRepository.markDelivered(roomId, messageIds, userId);
   }
 
-  async syncStatuses(clientMessageIds: string[]) {
-    return this.messagesRepository.fetchStatusesByClientIds(clientMessageIds);
+  /** Statuses of the given messages, limited to rooms [userId] is in. */
+  async syncStatuses(userId: string, clientMessageIds: string[]) {
+    const rooms = await this.chatRoomsRepository.getUserRoomIds(userId);
+    if (rooms.length === 0) return [];
+    return this.messagesRepository.fetchStatusesByClientIds(
+      clientMessageIds,
+      rooms.map((room) => room._id),
+    );
   }
 
   // ─────────────────────────────────────────────────────────────────────────────

@@ -146,7 +146,5 @@ export class UsersService {
 
   async updateOnlineStatus(userId: string, isOnline: boolean): Promise<void> {
     await this.usersRepository.updateOne({ _id: userId } as any, { isOnline });
-    const user = await this.usersRepository.findById(userId);
-    console.log(`User ${userId} is ${user?.isOnline}`);
   }
 }

@@ -2284,6 +2284,71 @@ describe('Kids allowance (e2e)', () => {
       expect(refreshed.body.data.accessToken).toEqual(expect.any(String));
     }, 60_000);
 
+    it('two phones stay signed in side by side; logging one out leaves the other', async () => {
+      const user = await createUser(t.app, 'Two Phones');
+      type Tokens = { accessToken: string; refreshToken: string };
+      const tokensOf = (res: { body: unknown }) =>
+        (res.body as { data: Tokens }).data;
+      const otpLogin = async () => {
+        await request(http())
+          .post('/auth/send-otp')
+          .send({ phoneNumber: user.phoneNumber })
+          .expect(200);
+        return tokensOf(
+          await request(http())
+            .post('/auth/verify-otp')
+            .send({ phoneNumber: user.phoneNumber, code: '123456' })
+            .expect(200),
+        );
+      };
+      const phoneA = await otpLogin();
+      const phoneB = await otpLogin();
+
+      // Logging in on B did not log A out.
+      const refreshedA = tokensOf(
+        await request(http())
+          .post('/auth/refresh')
+          .send({ refreshToken: phoneA.refreshToken })
+          .expect(200),
+      );
+
+      await request(http())
+        .post('/auth/logout')
+        .send({ refreshToken: refreshedA.refreshToken })
+        .expect(204);
+      await request(http())
+        .post('/auth/logout')
+        .send({ refreshToken: refreshedA.refreshToken })
+        .expect(204); // idempotent
+
+      await request(http())
+        .get('/family/me')
+        .set('Authorization', `Bearer ${refreshedA.accessToken}`)
+        .expect(401);
+      const refused = await request(http())
+        .post('/auth/refresh')
+        .send({ refreshToken: refreshedA.refreshToken })
+        .expect(401);
+      expect((refused.body as { message: string }).message).toBe(
+        'Refresh token revoked',
+      );
+
+      // Phone B is untouched.
+      await request(http())
+        .get('/family/me')
+        .set('Authorization', `Bearer ${phoneB.accessToken}`)
+        .expect(200);
+      await request(http())
+        .post('/auth/refresh')
+        .send({ refreshToken: phoneB.refreshToken })
+        .expect(200);
+
+      await request(http())
+        .post('/auth/logout')
+        .send({ refreshToken: 'not-a-jwt' })
+        .expect(401);
+    }, 60_000);
+
     it('a watch session is its own: refreshing it does not log the phone out, and revoking it kills it', async () => {
       const { parent, child } = await linked();
       void parent;

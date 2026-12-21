@@ -3,9 +3,11 @@ import {
   MessageBody,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
   SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
+  WsException,
 } from '@nestjs/websockets';
 import { Logger, UsePipes, ValidationPipe } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
@@ -22,11 +24,36 @@ import {
   type CreditsExhaustedEvent,
 } from './services/translation-manager.service';
 import { TranslationUsageEndReason } from './schemas/translation-usage.schema';
+import { getWsUser, installWsAuth } from '../../common/ws/ws-auth.middleware';
+import { AuthSessionsRepository } from '../auth/auth-sessions.repository';
+import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 
 export interface AuthenticatedSocket extends Socket {
   user?: { userId: string; phoneNumber: string };
   /** Keys (`${roomId}:${speakerId}`) this socket is subscribed to (FR-009). */
   translationSubscriptions?: Set<string>;
+}
+
+/**
+ * Validation for socket payloads. A plain ValidationPipe throws
+ * BadRequestException, which Nest's WS handler swallows without logging;
+ * this logs the failure and returns a WsException the client can read
+ * on the `exception` event.
+ */
+function wsValidationPipe(): ValidationPipe {
+  return new ValidationPipe({
+    transform: true,
+    whitelist: true,
+    exceptionFactory: (errors) => {
+      const messages = errors.flatMap((e) =>
+        Object.values(e.constraints ?? {}),
+      );
+      new Logger(TranslationGateway.name).warn(
+        `[WS VALIDATION] ${messages.join('; ')}`,
+      );
+      return new WsException({ error: 'VALIDATION_FAILED', message: messages });
+    },
+  });
 }
 
 /**
@@ -48,6 +75,7 @@ export interface AuthenticatedSocket extends Socket {
 })
 export class TranslationGateway
   implements
+    OnGatewayInit,
     OnGatewayConnection,
     OnGatewayDisconnect,
     TranslationManagerEventHandler
@@ -61,38 +89,37 @@ export class TranslationGateway
     private readonly jwtService: JwtService,
     private readonly chatRoomsRepository: ChatRoomsRepository,
     private readonly translationManagerService: TranslationManagerService,
+    // Lets the handshake refuse tokens of revoked sessions (logout, watch unlink).
+    private readonly authSessions: AuthSessionsRepository,
+    // Lets logout end a revoked session's open sockets.
+    private readonly wsSessions: WsSessionsService,
   ) {
     this.translationManagerService.setEventHandler(this);
   }
 
+  /**
+   * Run 3: both gateways share the default namespace; installWsAuth registers
+   * the handshake middleware only once, whichever gateway initializes first.
+   * Both pass the session checker, so either one installs the same check.
+   */
+  afterInit(server: Server) {
+    installWsAuth(server, this.jwtService, this.authSessions);
+    this.wsSessions.attach(server);
+  }
+
   async handleConnection(client: AuthenticatedSocket) {
     try {
-      const authHeader = client.handshake.headers.authorization;
-      const queryToken = client.handshake.query.token as string;
-      const authObjectToken = client.handshake.auth?.token as
-        | string
-        | undefined;
-
-      let token: string | undefined = queryToken || authObjectToken;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.split(' ')[1];
-      }
-
-      if (!token) throw new Error('Missing token');
-
-      const payload = await this.jwtService.verifyAsync<{
-        sub: string;
-        phoneNumber: string;
-      }>(token);
-      client.user = { userId: payload.sub, phoneNumber: payload.phoneNumber };
+      const user = getWsUser(client);
+      if (!user) throw new Error('Unauthenticated socket');
+      client.user = user;
       await client.join(`user:${client.user.userId}`);
 
       this.logger.log(
         `[WS CONNECTED] User: ${client.user.userId} | Socket: ${client.id}`,
       );
-    } catch {
+    } catch (error) {
       this.logger.warn(
-        `[WS REJECTED] Socket: ${client.id} | Invalid or missing token`,
+        `[WS REJECTED] Socket: ${client.id} | Reason: ${(error as Error).message}`,
       );
       client.disconnect(true);
     }
@@ -120,6 +147,15 @@ export class TranslationGateway
     userId: string,
     roomId: string,
   ): Promise<boolean> {
+    // 1-to-1 calls use a LiveKit room named `call_<callerId>_<receiverId>`
+    // (chat.gateway.ts handleAcceptCall), not a ChatRoom _id.
+    const callRoom = /^call_([a-f0-9]{24})_([a-f0-9]{24})$/i.exec(roomId);
+    if (callRoom) {
+      return callRoom[1] === userId || callRoom[2] === userId;
+    }
+
+    if (!/^[a-f0-9]{24}$/i.test(roomId)) return false;
+
     const room = await this.chatRoomsRepository.findOne({
       _id: roomId,
       participants: userId,
@@ -131,7 +167,7 @@ export class TranslationGateway
     return `${roomId}:${speakerId}`;
   }
 
-  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
+  @UsePipes(wsValidationPipe())
   @SubscribeMessage('translation:subscribe')
   async handleSubscribe(
     @ConnectedSocket() client: AuthenticatedSocket,
@@ -145,7 +181,7 @@ export class TranslationGateway
     );
   }
 
-  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
+  @UsePipes(wsValidationPipe())
   @SubscribeMessage('translation:changeLanguage')
   async handleChangeLanguage(
     @ConnectedSocket() client: AuthenticatedSocket,
@@ -160,7 +196,7 @@ export class TranslationGateway
   }
 
   /** FR-009: explicit unsubscribe; idempotent (contracts/socket-events.md). */
-  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
+  @UsePipes(wsValidationPipe())
   @SubscribeMessage('translation:unsubscribe')
   async handleUnsubscribe(
     @ConnectedSocket() client: AuthenticatedSocket,
@@ -215,6 +251,8 @@ export class TranslationGateway
       client.user.userId,
       targetLanguage,
     );
+
+    this.logger.debug(result, 'result');
 
     // Server -> client event shapes below are load-bearing client contracts
     // (contracts/socket-events.md, Constitution IV) — coordinate with the

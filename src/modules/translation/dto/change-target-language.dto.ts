@@ -1,10 +1,16 @@
 import { IsMongoId, IsNotEmpty, IsString, Matches } from 'class-validator';
 import { BCP47_PATTERN } from './subscribe-translation.dto';
 
+/** A ChatRoom ObjectId, or a 1-to-1 LiveKit call room `call_<callerId>_<receiverId>`. */
+export const TRANSLATION_ROOM_ID_PATTERN =
+  /^(call_[a-f0-9]{24}_[a-f0-9]{24}|[a-f0-9]{24})$/i;
+
 export class ChangeTargetLanguageDto {
   /** Chat room (call) the speaker and listener share. */
   @IsNotEmpty()
-  @IsMongoId()
+  @Matches(TRANSLATION_ROOM_ID_PATTERN, {
+    message: 'id not allowed',
+  })
   roomId: string;
 
   /** LiveKit/user identity of the speaker being translated. */

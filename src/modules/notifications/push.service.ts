@@ -195,17 +195,68 @@ export class PushService implements OnModuleInit {
     }
   }
 
+  /**
+   * A chat message push for a user with no socket in the foreground. The
+   * app's background handler acknowledges it with
+   * `POST /chat/messages/delivered`, using `chatRoomId` and `clientMessageId`
+   * from `data`. `roomId` stays for older app builds.
+   *
+   * [senderName] is the push title; the caller passes the sender's name, or
+   * their phone number when they have none.
+   *
+   * The handler only runs if the push wakes the app: iOS needs
+   * `content-available: 1` (sent at priority 10, as it also shows an alert)
+   * and Android needs high priority. iOS still throttles these, so the ack is
+   * best effort; the app's reconnect sync covers what it misses.
+   */
   async notifyOfflineUser(
     userId: string,
-    message: { content: string; senderName?: string; roomId: string },
+    message: {
+      content: string;
+      senderName?: string;
+      roomId: string;
+      clientMessageId?: string;
+    },
   ): Promise<void> {
+    if (admin.apps.length === 0) return;
+    const data: Record<string, string> = {
+      roomId: message.roomId,
+      chatRoomId: message.roomId,
+    };
+    if (message.clientMessageId) data.clientMessageId = message.clientMessageId;
+
     const tokens = await this.deviceTokensRepository.getTokens(userId);
     for (const doc of tokens) {
-      await this.sendPush(doc.token, {
-        title: message.senderName ?? 'New message',
-        body: message.content || 'You have a new message',
-        data: { roomId: message.roomId },
-      });
+      // Watch tokens are raw APNs tokens, not FCM ones, and the watch shows
+      // no chat messages.
+      if (doc.platform === 'apns-watch') continue;
+      try {
+        await admin.messaging().send({
+          token: doc.token,
+          notification: {
+            title: message.senderName || 'New message',
+            body: message.content || 'You have a new message',
+          },
+          data,
+          apns: {
+            headers: { 'apns-priority': '10' },
+            payload: {
+              // firebase-admin writes these as `content-available: 1` and
+              // `thread-id`.
+              aps: {
+                contentAvailable: true,
+                sound: 'default',
+                threadId: message.roomId,
+              },
+            },
+          },
+          android: { priority: 'high' },
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Failed to send chat push to ${doc.token}: ${(err as Error).message}`,
+        );
+      }
     }
   }
 

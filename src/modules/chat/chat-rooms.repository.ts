@@ -31,7 +31,10 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
     limit: number,
     cursor?: string,
   ): Promise<ChatRoomDocument[]> {
-    const query: any = { participants: new Types.ObjectId(userId) };
+    const query: {
+      participants: Types.ObjectId;
+      _id?: { $lt: Types.ObjectId };
+    } = { participants: new Types.ObjectId(userId) };
     if (cursor) {
       query._id = { $lt: new Types.ObjectId(cursor) };
     }
@@ -62,7 +65,7 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
    * Returns only the _id of every room a user belongs to.
    * Used by ChatGateway on connect to auto-join socket.io rooms efficiently.
    */
-  async getUserRoomIds(userId: string): Promise<{ _id: any }[]> {
+  async getUserRoomIds(userId: string): Promise<{ _id: Types.ObjectId }[]> {
     return this.chatRoomModel
       .find({ participants: new Types.ObjectId(userId) })
       .select('_id')

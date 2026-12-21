@@ -14,6 +14,7 @@ describe('AuthController', () => {
     login: jest.Mock;
     sendOtp: jest.Mock;
     verifyOtp: jest.Mock;
+    logout: jest.Mock;
   };
 
   const mockAuthResponse = {
@@ -34,6 +35,7 @@ describe('AuthController', () => {
         .fn()
         .mockResolvedValue({ message: 'OTP sent successfully' }),
       verifyOtp: jest.fn().mockResolvedValue(mockAuthResponse),
+      logout: jest.fn().mockResolvedValue(undefined),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -98,6 +100,16 @@ describe('AuthController', () => {
 
       expect(authService.sendOtp).toHaveBeenCalledWith(dto);
       expect(result).toEqual({ message: 'OTP sent successfully' });
+    });
+  });
+
+  describe('logout', () => {
+    it('passes the refresh token and the optional push token to the service', async () => {
+      await controller.logout({ refreshToken: 'r1', deviceToken: 'fcm-1' });
+      expect(authService.logout).toHaveBeenCalledWith('r1', 'fcm-1');
+
+      await controller.logout({ refreshToken: 'r2' });
+      expect(authService.logout).toHaveBeenCalledWith('r2', undefined);
     });
   });
 

@@ -9,6 +9,10 @@ import { PushService } from '../notifications/push.service';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { StatusService } from '../status/status.service';
 import { LocationBatchService } from '../map/location-batch.service';
+import { CHAT_CONFIG } from './chat.config';
+import { PresenceService } from './presence.service';
+import { AuthSessionsRepository } from '../auth/auth-sessions.repository';
+import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 
 describe('ChatGateway', () => {
   let gateway: ChatGateway;
@@ -25,18 +29,71 @@ describe('ChatGateway', () => {
       query: {},
     },
     user: { userId: 'user-123', phoneNumber: '+123' },
+    // Set by the handshake middleware (ws-auth.middleware.ts) in production.
+    data: { user: { userId: 'user-123', phoneNumber: '+123' } },
     disconnect: jest.fn(),
     join: jest.fn(),
     emit: jest.fn(),
     to: jest.fn().mockReturnThis(),
   } as any;
 
+  /** Sockets `server.in(room).fetchSockets()` returns (all rooms alike). */
+  const fetchSockets = jest.fn().mockResolvedValue([]);
   const mockServer = {
     to: jest.fn().mockReturnThis(),
+    except: jest.fn().mockReturnThis(),
     emit: jest.fn(),
+    in: jest.fn(() => ({ fetchSockets })),
   } as any;
 
+  const softDelete = jest.fn();
+
+  /** In-memory stand-in for the Redis socket sets (presence.service.ts). */
+  function makePresence() {
+    const sockets = new Map<string, Set<string>>();
+    return {
+      connect: jest.fn((userId: string, socketId: string) => {
+        const set = sockets.get(userId) ?? new Set<string>();
+        set.add(socketId);
+        sockets.set(userId, set);
+        return Promise.resolve(set.size === 1);
+      }),
+      disconnect: jest.fn((userId: string, socketId: string) => {
+        const set = sockets.get(userId);
+        set?.delete(socketId);
+        return Promise.resolve(set?.size ?? 0);
+      }),
+      count: jest.fn((userId: string) =>
+        Promise.resolve(sockets.get(userId)?.size ?? 0),
+      ),
+    };
+  }
+  let presence: ReturnType<typeof makePresence>;
+  const authSessions = { isActive: jest.fn().mockResolvedValue(true) };
+  const wsSessions = { attach: jest.fn(), disconnectSession: jest.fn() };
+  let updateOnlineStatus: jest.Mock;
+  const server = mockServer as {
+    to: jest.Mock;
+    except: jest.Mock;
+    emit: jest.Mock;
+    in: jest.Mock;
+  };
+  const usersMock = {
+    findById: jest.fn(),
+    findByPhoneNumber: jest.fn(),
+  };
+  const configGet = jest.fn();
+  const notifyOfflineUser = jest.fn();
+  const findRoomById = jest.fn();
+
   beforeEach(async () => {
+    updateOnlineStatus = jest.fn().mockResolvedValue(undefined);
+    fetchSockets.mockReset().mockResolvedValue([]);
+    usersMock.findById.mockReset();
+    usersMock.findByPhoneNumber.mockReset();
+    configGet.mockReset();
+    notifyOfflineUser.mockReset().mockResolvedValue(undefined);
+    findRoomById.mockReset();
     jwtService = {
       verifyAsync: jest
         .fn()
@@ -55,6 +112,7 @@ describe('ChatGateway', () => {
       enqueue: jest.fn(),
       cancel: jest.fn(),
     };
+    presence = makePresence();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -64,22 +122,18 @@ describe('ChatGateway', () => {
         {
           provide: UsersService,
           useValue: {
-            updateOnlineStatus: jest.fn().mockResolvedValue(undefined),
+            updateOnlineStatus,
             updateLocation: jest.fn().mockResolvedValue(new Date()),
             isGhostMode: jest.fn().mockResolvedValue(false),
+            ...usersMock,
           },
         },
-        { provide: ConfigService, useValue: { get: jest.fn() } },
-        { provide: MessagesRepository, useValue: { softDelete: jest.fn() } },
-        {
-          provide: PushService,
-          useValue: {
-            notifyOfflineUser: jest.fn().mockResolvedValue(undefined),
-          },
-        },
+        { provide: ConfigService, useValue: { get: configGet } },
+        { provide: MessagesRepository, useValue: { softDelete } },
+        { provide: PushService, useValue: { notifyOfflineUser } },
         {
           provide: ChatRoomsRepository,
-          useValue: { findById: jest.fn(), findOne: jest.fn() },
+          useValue: { findById: findRoomById, findOne: jest.fn() },
         },
         {
           provide: 'REDIS_CLIENT',
@@ -87,6 +141,9 @@ describe('ChatGateway', () => {
         },
         { provide: StatusService, useValue: statusService },
         { provide: LocationBatchService, useValue: locationBatchService },
+        { provide: PresenceService, useValue: presence },
+        { provide: AuthSessionsRepository, useValue: authSessions },
+        { provide: WsSessionsService, useValue: wsSessions },
       ],
     }).compile();
 
@@ -121,22 +178,596 @@ describe('ChatGateway', () => {
     });
   });
 
+  describe('emitDelivered (Run 6)', () => {
+    it('sends messageDelivered to the room, except the receiver', () => {
+      const emit = jest.fn();
+      const except = jest.fn().mockReturnValue({ emit });
+      const to = jest.fn().mockReturnValue({ except });
+      gateway.server = { to } as never;
+
+      gateway.emitDelivered('room-1', ['c1', 'c2'], 'receiver-1');
+
+      expect(to).toHaveBeenCalledWith('room-1');
+      expect(except).toHaveBeenCalledWith('user:receiver-1');
+      expect(emit).toHaveBeenCalledWith('messageDelivered', {
+        chatRoomId: 'room-1',
+        clientMessageIds: ['c1', 'c2'],
+        deliveredTo: 'receiver-1',
+      });
+      gateway.server = server as never;
+    });
+  });
+
+  describe('afterInit', () => {
+    it('installs the handshake auth middleware on the server', () => {
+      const use = jest.fn();
+      const io = { use } as never;
+      gateway.afterInit(io);
+      expect(use).toHaveBeenCalledTimes(1);
+      expect(wsSessions.attach).toHaveBeenCalledWith(io);
+    });
+  });
+
   describe('handleConnection', () => {
-    it('should verify token and set user on socket', async () => {
+    it('takes the user the handshake middleware attached, without re-verifying', async () => {
+      mockSocket.user = undefined;
       await gateway.handleConnection(mockSocket);
-      expect(jwtService.verifyAsync).toHaveBeenCalledWith('test-token');
+      expect(jwtService.verifyAsync).not.toHaveBeenCalled();
       expect(mockSocket.user).toEqual({
         userId: 'user-123',
         phoneNumber: '+123',
       });
     });
 
-    it('should disconnect if token verification fails', async () => {
-      (jwtService.verifyAsync as jest.Mock).mockRejectedValue(
-        new Error('Invalid token'),
+    it('disconnects a socket that has no authenticated user', async () => {
+      const anonymous = {
+        ...mockSocket,
+        user: undefined,
+        data: {},
+        disconnect: jest.fn(),
+      };
+      await gateway.handleConnection(anonymous);
+      expect(anonymous.disconnect).toHaveBeenCalled();
+      expect(chatService.getUserRoomsForSocket).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('presence across sockets (Run 5)', () => {
+    const grace = CHAT_CONFIG.PRESENCE_OFFLINE_GRACE_MS;
+
+    function makeSocket(id: string) {
+      return {
+        id,
+        handshake: { headers: {}, auth: {}, query: {} },
+        data: { user: { userId: 'u1', phoneNumber: '+1' } },
+        join: jest.fn(),
+        emit: jest.fn(),
+        to: jest.fn().mockReturnValue({ emit: jest.fn() }),
+        disconnect: jest.fn(),
+      } as never as Parameters<ChatGateway['handleConnection']>[0];
+    }
+
+    beforeEach(() => {
+      jest.useFakeTimers();
+      (chatService.getUserRoomsForSocket as jest.Mock).mockResolvedValue([
+        { _id: 'room-1' },
+      ]);
+      server.to.mockClear();
+      server.emit.mockClear();
+    });
+
+    afterEach(() => {
+      gateway.onModuleDestroy();
+      jest.useRealTimers();
+    });
+
+    it('writes "online" only for the first socket of a user', async () => {
+      await gateway.handleConnection(makeSocket('a'));
+      await gateway.handleConnection(makeSocket('b'));
+
+      expect(updateOnlineStatus).toHaveBeenCalledTimes(1);
+      expect(updateOnlineStatus).toHaveBeenCalledWith('u1', true);
+    });
+
+    it('stays online when one of two sockets closes', async () => {
+      const a = makeSocket('a');
+      await gateway.handleConnection(a);
+      await gateway.handleConnection(makeSocket('b'));
+      await gateway.handleDisconnect(a);
+      await jest.advanceTimersByTimeAsync(grace);
+
+      expect(updateOnlineStatus).not.toHaveBeenCalledWith('u1', false);
+    });
+
+    it('shows the user offline only after the last socket is gone for the grace period', async () => {
+      const a = makeSocket('a');
+      await gateway.handleConnection(a);
+      await gateway.handleDisconnect(a);
+
+      expect(updateOnlineStatus).not.toHaveBeenCalledWith('u1', false);
+
+      await jest.advanceTimersByTimeAsync(grace);
+
+      expect(updateOnlineStatus).toHaveBeenCalledWith('u1', false);
+      expect(server.to).toHaveBeenCalledWith('room-1');
+      expect(server.emit).toHaveBeenCalledWith('userStatus', {
+        userId: 'u1',
+        isOnline: false,
+      });
+    });
+
+    it('a quick reconnect neither flips offline nor writes "online" again', async () => {
+      const a = makeSocket('a');
+      await gateway.handleConnection(a);
+      await gateway.handleDisconnect(a);
+      await jest.advanceTimersByTimeAsync(grace - 1000);
+      await gateway.handleConnection(makeSocket('b'));
+      await jest.advanceTimersByTimeAsync(grace);
+
+      expect(updateOnlineStatus).toHaveBeenCalledTimes(1);
+      expect(updateOnlineStatus).toHaveBeenCalledWith('u1', true);
+    });
+
+    it('a Redis failure on connect does not reject the socket', async () => {
+      presence.connect.mockRejectedValueOnce(new Error('redis down'));
+      const a = makeSocket('a');
+
+      await gateway.handleConnection(a);
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(a.disconnect).not.toHaveBeenCalled();
+      expect(updateOnlineStatus).toHaveBeenCalledWith('u1', true);
+    });
+  });
+
+  describe('1-on-1 call reconnect grace (Run 4)', () => {
+    const grace = CHAT_CONFIG.CALL_RECONNECT_GRACE_MS;
+
+    function makeSocket(id: string, userId: string) {
+      return {
+        id,
+        handshake: { headers: {}, auth: {}, query: {} },
+        data: { user: { userId, phoneNumber: `+${userId}` } },
+        join: jest.fn(),
+        emit: jest.fn(),
+        to: jest.fn().mockReturnValue({ emit: jest.fn() }),
+        disconnect: jest.fn(),
+      } as never as Parameters<ChatGateway['handleConnection']>[0];
+    }
+
+    /** Whether `callEnded { reason }` went to every socket of [userId]. */
+    function callEndedSentTo(userId: string, reason: string): boolean {
+      const toIndex = server.to.mock.calls.findIndex(
+        ([room]) => room === `user:${userId}`,
       );
-      await gateway.handleConnection(mockSocket);
-      expect(mockSocket.disconnect).toHaveBeenCalled();
+      return (
+        toIndex >= 0 &&
+        server.emit.mock.calls.some(
+          ([event, body]) =>
+            event === 'callEnded' &&
+            (body as { reason?: string })?.reason === reason,
+        )
+      );
+    }
+
+    let caller: ReturnType<typeof makeSocket>;
+    let receiver: ReturnType<typeof makeSocket>;
+
+    beforeEach(async () => {
+      jest.useFakeTimers();
+      caller = makeSocket('s-caller', 'caller');
+      receiver = makeSocket('s-receiver', 'receiver');
+      await gateway.handleConnection(caller);
+      await gateway.handleConnection(receiver);
+      gateway['activeCalls'].set('caller', 'receiver');
+      gateway['activeCalls'].set('receiver', 'caller');
+      gateway['callSockets'].set('caller', 's-caller');
+      gateway['callSockets'].set('receiver', 's-receiver');
+      server.to.mockClear();
+      server.emit.mockClear();
+    });
+
+    afterEach(() => {
+      gateway.onModuleDestroy();
+      jest.useRealTimers();
+    });
+
+    it('does not end the call the moment a party disconnects', async () => {
+      await gateway.handleDisconnect(caller);
+
+      expect(server.emit).not.toHaveBeenCalledWith(
+        'callEnded',
+        expect.anything(),
+      );
+      expect(gateway['activeCalls'].get('receiver')).toBe('caller');
+    });
+
+    it('keeps the call when the party reconnects within the grace period', async () => {
+      await gateway.handleDisconnect(caller);
+      jest.advanceTimersByTime(grace - 1000);
+      await gateway.handleConnection(makeSocket('s-caller-2', 'caller'));
+      jest.advanceTimersByTime(grace);
+
+      expect(server.emit).not.toHaveBeenCalledWith(
+        'callEnded',
+        expect.anything(),
+      );
+      expect(gateway['activeCalls'].get('caller')).toBe('receiver');
+      expect(gateway['callSockets'].get('caller')).toBe('s-caller-2');
+    });
+
+    it('ends the call for every device of the partner once the grace period passes', async () => {
+      await gateway.handleDisconnect(caller);
+      jest.advanceTimersByTime(grace);
+
+      expect(callEndedSentTo('receiver', 'peer_disconnected')).toBe(true);
+      expect(gateway['activeCalls'].has('caller')).toBe(false);
+      expect(gateway['activeCalls'].has('receiver')).toBe(false);
+      expect(gateway['callSockets'].size).toBe(0);
+    });
+
+    it('ignores a stale socket closing after the user already reconnected', async () => {
+      await gateway.handleConnection(makeSocket('s-caller-2', 'caller'));
+      await gateway.handleDisconnect(caller);
+      jest.advanceTimersByTime(grace);
+
+      expect(server.emit).not.toHaveBeenCalledWith(
+        'callEnded',
+        expect.anything(),
+      );
+      expect(gateway['activeCalls'].get('caller')).toBe('receiver');
+    });
+
+    it('another device of the user closing does not touch the call', async () => {
+      // A second phone that was connected before the call started.
+      const phone2 = makeSocket('s-caller-phone2', 'caller');
+      await gateway.handleConnection(phone2);
+      gateway['callSockets'].set('caller', 's-caller');
+
+      await gateway.handleDisconnect(phone2);
+      jest.advanceTimersByTime(grace);
+
+      expect(gateway['callGraceTimers'].size).toBe(0);
+      expect(gateway['activeCalls'].get('caller')).toBe('receiver');
+    });
+
+    it('the call socket dropping ends the call even while another device stays connected', async () => {
+      await gateway.handleConnection(makeSocket('s-caller-phone2', 'caller'));
+      gateway['callSockets'].set('caller', 's-caller');
+
+      await gateway.handleDisconnect(caller);
+      jest.advanceTimersByTime(grace);
+
+      expect(callEndedSentTo('receiver', 'peer_disconnected')).toBe(true);
+      expect(gateway['activeCalls'].size).toBe(0);
+    });
+
+    it('endCall by the partner cancels the pending grace timer', async () => {
+      await gateway.handleDisconnect(caller);
+      gateway.handleEndCall(receiver);
+      jest.advanceTimersByTime(grace);
+
+      expect(gateway['callGraceTimers'].size).toBe(0);
+      expect(gateway['activeCalls'].size).toBe(0);
+      expect(callEndedSentTo('caller', 'user_ended')).toBe(true);
+    });
+  });
+
+  describe('1-on-1 calls across devices', () => {
+    function makeSocket(id: string, userId: string) {
+      return {
+        id,
+        handshake: { headers: {}, auth: {}, query: {} },
+        data: { user: { userId, phoneNumber: `+${userId}` } },
+        join: jest.fn(),
+        emit: jest.fn(),
+        to: jest.fn().mockReturnValue({ emit: jest.fn() }),
+        disconnect: jest.fn(),
+      } as never as Parameters<ChatGateway['handleConnection']>[0];
+    }
+
+    let caller: ReturnType<typeof makeSocket>;
+    let phone1: ReturnType<typeof makeSocket>;
+    let phone2: ReturnType<typeof makeSocket>;
+
+    beforeEach(async () => {
+      configGet.mockImplementation(
+        (key: string) =>
+          ({
+            LIVEKIT_WS_URL: 'wss://livekit.test',
+            LIVEKIT_API_KEY: 'test-key',
+            LIVEKIT_API_SECRET: 'test-secret-test-secret-test-secret',
+          })[key],
+      );
+      usersMock.findById.mockResolvedValue({ name: 'Caller' });
+      usersMock.findByPhoneNumber.mockImplementation((phone: string) =>
+        Promise.resolve(
+          phone === '+caller'
+            ? { _id: { toString: () => 'caller' } }
+            : phone === '+receiver'
+              ? { _id: { toString: () => 'receiver' } }
+              : null,
+        ),
+      );
+      caller = makeSocket('s-caller', 'caller');
+      phone1 = makeSocket('s-phone1', 'receiver');
+      phone2 = makeSocket('s-phone2', 'receiver');
+      await gateway.handleConnection(caller);
+      await gateway.handleConnection(phone1);
+      await gateway.handleConnection(phone2);
+      server.to.mockClear();
+      server.except.mockClear();
+      server.emit.mockClear();
+    });
+
+    afterEach(() => gateway.onModuleDestroy());
+
+    async function ring() {
+      await gateway.handleRequestCall(caller, {
+        targetUserId: '+receiver',
+        isVideo: false,
+      });
+    }
+
+    it('rings every device of the callee', async () => {
+      await ring();
+
+      expect(server.to).toHaveBeenCalledWith('user:receiver');
+      expect(server.emit).toHaveBeenCalledWith(
+        'incomingCall',
+        expect.objectContaining({ callerId: '+caller', isVideo: false }),
+      );
+    });
+
+    it('answers on one device, tells only the calling socket, and stops the other devices', async () => {
+      await ring();
+      server.to.mockClear();
+      server.except.mockClear();
+      server.emit.mockClear();
+
+      await gateway.handleAcceptCall(phone1, { callerId: '+caller' });
+
+      expect(server.to).toHaveBeenCalledWith('s-caller');
+      expect(server.emit).toHaveBeenCalledWith(
+        'callAccepted',
+        expect.objectContaining({ receiverId: 'receiver' }),
+      );
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(phone1.emit).toHaveBeenCalledWith(
+        'callAccepted',
+        expect.objectContaining({ callerId: '+caller' }),
+      );
+      expect(server.to).toHaveBeenCalledWith('user:receiver');
+      expect(server.except).toHaveBeenCalledWith('s-phone1');
+      expect(server.emit).toHaveBeenCalledWith('callEnded', {
+        reason: 'answered_elsewhere',
+      });
+      expect(gateway['callSockets'].get('receiver')).toBe('s-phone1');
+      expect(gateway['callSockets'].get('caller')).toBe('s-caller');
+    });
+
+    it('a second device answering after the first gets answered_elsewhere', async () => {
+      await ring();
+      await gateway.handleAcceptCall(phone1, { callerId: '+caller' });
+
+      await gateway.handleAcceptCall(phone2, { callerId: '+caller' });
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(phone2.emit).toHaveBeenCalledWith('callEnded', {
+        reason: 'answered_elsewhere',
+      });
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(phone2.emit).not.toHaveBeenCalledWith(
+        'callAccepted',
+        expect.anything(),
+      );
+      expect(gateway['callSockets'].get('receiver')).toBe('s-phone1');
+    });
+
+    it('answering a call the caller already canceled ends it on that device', async () => {
+      await ring();
+      gateway.handleEndCall(caller);
+
+      await gateway.handleAcceptCall(phone1, { callerId: '+caller' });
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(phone1.emit).toHaveBeenCalledWith('callEnded', {
+        reason: 'caller_canceled',
+      });
+      expect(gateway['activeCalls'].size).toBe(0);
+    });
+
+    it('declining on one device tells the calling socket and stops the other devices', async () => {
+      await ring();
+      server.to.mockClear();
+      server.except.mockClear();
+      server.emit.mockClear();
+
+      await gateway.handleRejectCall(phone2, { callerId: '+caller' });
+
+      expect(server.to).toHaveBeenCalledWith('s-caller');
+      expect(server.emit).toHaveBeenCalledWith('callRejected', {
+        receiverId: 'receiver',
+      });
+      expect(server.except).toHaveBeenCalledWith('s-phone2');
+      expect(server.emit).toHaveBeenCalledWith('callEnded', {
+        reason: 'declined_elsewhere',
+      });
+      expect(gateway['pendingCalls'].size).toBe(0);
+    });
+
+    it('the caller closing another device does not cancel the ringing call', async () => {
+      const callerPhone2 = makeSocket('s-caller-2', 'caller');
+      await gateway.handleConnection(callerPhone2);
+      await ring();
+
+      await gateway.handleDisconnect(callerPhone2);
+
+      expect(gateway['pendingCalls'].get('caller')).toEqual({
+        targetId: 'receiver',
+        callerSocketId: 's-caller',
+      });
+    });
+
+    it('a callee with no open socket gets target_offline', async () => {
+      usersMock.findByPhoneNumber.mockResolvedValue({
+        _id: { toString: () => 'nobody' },
+      });
+
+      await ring();
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(caller.emit).toHaveBeenCalledWith('callError', {
+        reason: 'target_offline',
+      });
+    });
+  });
+
+  describe('appState and push for backgrounded users', () => {
+    const message = { _id: 'm1', createdAt: new Date(), content: 'Hi' };
+
+    beforeEach(() => {
+      (chatService.saveMessage as jest.Mock).mockResolvedValue({
+        message,
+        isNew: true,
+      });
+      findRoomById.mockResolvedValue({
+        participants: [
+          { toString: () => 'user-123' },
+          { toString: () => 'peer' },
+        ],
+      });
+      mockSocket.broadcast = {
+        to: jest.fn().mockReturnValue({ emit: jest.fn() }),
+      };
+    });
+
+    const payload = {
+      chatRoomId: 'room-456',
+      content: 'Hi',
+      clientMessageId: 'c1',
+    };
+
+    it('records the reported state on the socket', () => {
+      const socket = { ...mockSocket, data: { ...mockSocket.data } };
+
+      gateway.handleAppState(socket, { state: 'background' });
+      expect(socket.data.background).toBe(true);
+
+      gateway.handleAppState(socket, { state: 'foreground' });
+      expect(socket.data.background).toBe(false);
+    });
+
+    it('pushes to a recipient whose sockets are all in the background', async () => {
+      fetchSockets.mockResolvedValue([{ data: { background: true } }]);
+
+      await gateway.handleSendMessage(mockSocket, payload);
+
+      expect(server.in).toHaveBeenCalledWith('user:peer');
+      expect(notifyOfflineUser).toHaveBeenCalledTimes(1);
+      expect(notifyOfflineUser).toHaveBeenCalledWith(
+        'peer',
+        expect.objectContaining({ roomId: 'room-456', clientMessageId: 'c1' }),
+      );
+    });
+
+    it('pushes to a recipient with no socket at all', async () => {
+      fetchSockets.mockResolvedValue([]);
+
+      await gateway.handleSendMessage(mockSocket, payload);
+
+      expect(notifyOfflineUser).toHaveBeenCalledWith('peer', expect.anything());
+    });
+
+    it('does not push while one of the recipient sockets is in the foreground', async () => {
+      fetchSockets.mockResolvedValue([
+        { data: { background: true } },
+        { data: {} },
+      ]);
+
+      await gateway.handleSendMessage(mockSocket, payload);
+
+      expect(notifyOfflineUser).not.toHaveBeenCalled();
+    });
+
+    it("titles the push with the sender's name, or their phone without one", async () => {
+      fetchSockets.mockResolvedValue([]);
+      (chatService.saveMessage as jest.Mock).mockResolvedValue({
+        message: { ...message, senderId: { _id: 'user-123', name: 'Alice' } },
+        isNew: true,
+      });
+
+      await gateway.handleSendMessage(mockSocket, payload);
+      expect(notifyOfflineUser).toHaveBeenCalledWith(
+        'peer',
+        expect.objectContaining({ senderName: 'Alice' }),
+      );
+
+      notifyOfflineUser.mockClear();
+      (chatService.saveMessage as jest.Mock).mockResolvedValue({
+        message: { ...message, senderId: { _id: 'user-123', name: '' } },
+        isNew: true,
+      });
+      await gateway.handleSendMessage(mockSocket, payload);
+      expect(notifyOfflineUser).toHaveBeenCalledWith(
+        'peer',
+        expect.objectContaining({ senderName: '+123' }),
+      );
+    });
+
+    it('never pushes to the sender', async () => {
+      fetchSockets.mockResolvedValue([]);
+
+      await gateway.handleSendMessage(mockSocket, payload);
+
+      expect(notifyOfflineUser).not.toHaveBeenCalledWith(
+        'user-123',
+        expect.anything(),
+      );
+    });
+  });
+
+  describe('receipts reach the room, not the reader’s own devices', () => {
+    beforeEach(() => {
+      server.to.mockClear();
+      server.except.mockClear();
+      server.emit.mockClear();
+    });
+
+    it('messageDelivered', async () => {
+      chatService.markMessagesDelivered = jest
+        .fn()
+        .mockResolvedValue(undefined);
+
+      await gateway.handleMarkDelivered(mockSocket, {
+        chatRoomId: 'room-1',
+        clientMessageId: 'c1',
+      });
+
+      expect(server.to).toHaveBeenCalledWith('room-1');
+      expect(server.except).toHaveBeenCalledWith('user:user-123');
+      expect(server.emit).toHaveBeenCalledWith('messageDelivered', {
+        chatRoomId: 'room-1',
+        clientMessageIds: ['c1'],
+        deliveredTo: 'user-123',
+      });
+    });
+
+    it('messageRead', async () => {
+      chatService.markMessagesRead = jest.fn().mockResolvedValue({});
+
+      await gateway.handleMarkRead(mockSocket, {
+        chatRoomId: 'room-1',
+        clientMessageIds: ['c1'],
+      });
+
+      expect(server.to).toHaveBeenCalledWith('room-1');
+      expect(server.except).toHaveBeenCalledWith('user:user-123');
+      expect(server.emit).toHaveBeenCalledWith('messageRead', {
+        chatRoomId: 'room-1',
+        clientMessageIds: ['c1'],
+        readBy: 'user-123',
+      });
     });
   });
 
@@ -178,6 +809,77 @@ describe('ChatGateway', () => {
       });
       expect(mockSocket.broadcast.to).toHaveBeenCalledWith('room-456');
       expect(broadcastEmit).toHaveBeenCalledWith('newMessage', message);
+    });
+  });
+
+  describe('handleDeleteForEveryone', () => {
+    beforeEach(() => {
+      softDelete.mockReset();
+      mockServer.to.mockClear();
+      mockServer.emit.mockClear();
+      mockSocket.emit.mockClear();
+    });
+
+    it('broadcasts messageDeleted to the room stored on the message, not the payload', async () => {
+      softDelete.mockResolvedValue({
+        chatRoomId: { toString: () => 'room-db' },
+      });
+
+      await gateway.handleDeleteForEveryone(mockSocket, {
+        clientMessageId: 'c1',
+      });
+
+      expect(softDelete).toHaveBeenCalledWith(
+        'c1',
+        'user-123',
+        CHAT_CONFIG.DELETE_WINDOW_MINUTES,
+      );
+      expect(mockServer.to).toHaveBeenCalledWith('room-db');
+      expect(mockServer.emit).toHaveBeenCalledWith('messageDeleted', {
+        clientMessageId: 'c1',
+        chatRoomId: 'room-db',
+      });
+    });
+
+    it('ignores a chatRoomId sent by the client', async () => {
+      softDelete.mockResolvedValue({
+        chatRoomId: { toString: () => 'room-db' },
+      });
+
+      await gateway.handleDeleteForEveryone(mockSocket, {
+        clientMessageId: 'c1',
+        chatRoomId: 'room-other',
+      });
+
+      expect(mockServer.to).toHaveBeenCalledWith('room-db');
+      expect(mockServer.to).not.toHaveBeenCalledWith('room-other');
+    });
+
+    it('emits messageDeleteFailed to the sender when the delete is not allowed', async () => {
+      softDelete.mockResolvedValue(null);
+
+      await gateway.handleDeleteForEveryone(mockSocket, {
+        clientMessageId: 'c1',
+      });
+
+      expect(mockServer.emit).not.toHaveBeenCalled();
+      expect(mockSocket.emit).toHaveBeenCalledWith('messageDeleteFailed', {
+        clientMessageId: 'c1',
+        reason: 'not_allowed',
+      });
+    });
+
+    it('emits messageDeleteFailed when the repository throws', async () => {
+      softDelete.mockRejectedValue(new Error('db down'));
+
+      await gateway.handleDeleteForEveryone(mockSocket, {
+        clientMessageId: 'c1',
+      });
+
+      expect(mockSocket.emit).toHaveBeenCalledWith('messageDeleteFailed', {
+        clientMessageId: 'c1',
+        reason: 'server_error',
+      });
     });
   });
 
@@ -283,6 +985,9 @@ describe('ChatGateway', () => {
           },
           { provide: StatusService, useValue: statusService },
           { provide: LocationBatchService, useValue: locationBatchService },
+          { provide: PresenceService, useValue: presence },
+          { provide: AuthSessionsRepository, useValue: authSessions },
+          { provide: WsSessionsService, useValue: wsSessions },
         ],
       }).compile();
 
@@ -377,6 +1082,9 @@ describe('ChatGateway', () => {
           },
           { provide: StatusService, useValue: statusService },
           { provide: LocationBatchService, useValue: locationBatchService },
+          { provide: PresenceService, useValue: presence },
+          { provide: AuthSessionsRepository, useValue: authSessions },
+          { provide: WsSessionsService, useValue: wsSessions },
         ],
       }).compile();
 

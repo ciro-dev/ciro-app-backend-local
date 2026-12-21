@@ -28,6 +28,8 @@ import {
   RemoveParticipantDto,
 } from './dto/group.dto';
 import { ResolvePrivateChatDto } from './dto/resolve-private-chat.dto';
+import { MarkDeliveredHttpDto } from './dto/mark-delivered-http.dto';
+import { SyncStatusesDto } from './dto/sync-statuses.dto';
 
 @UseGuards(JwtAuthGuard)
 @Controller('chat')
@@ -51,14 +53,16 @@ export class ChatController {
     return this.chatService.getUserRooms(req.user.userId, l, cursor);
   }
 
+  /** Members only: anyone else gets 403. */
   @Get('rooms/:roomId/messages')
   async getRoomMessages(
+    @Request() req: { user: { userId: string } },
     @Param('roomId') roomId: string,
     @Query('limit') limit?: number,
     @Query('cursor') cursor?: string,
   ) {
     const l = limit ? parseInt(limit.toString(), 10) : 50;
-    return this.chatService.getRoomMessages(roomId, l, cursor);
+    return this.chatService.getRoomMessages(req.user.userId, roomId, l, cursor);
   }
 
   /**
@@ -90,10 +94,48 @@ export class ChatController {
     return { roomId, room };
   }
 
+  /**
+   * POST /chat/messages/delivered
+   *
+   * The app's background push handler calls this when a message push arrives
+   * and there is no socket (app closed or in the background). Marks the
+   * messages delivered for the caller, under the same rules as the
+   * `markDelivered` socket event, and tells the sender via `messageDelivered`.
+   * A caller who is not in the room gets 403.
+   */
+  @Post('messages/delivered')
+  @HttpCode(HttpStatus.OK)
+  async markDelivered(
+    @Request() req: { user: { userId: string } },
+    @Body() dto: MarkDeliveredHttpDto,
+  ) {
+    const ids = [
+      ...new Set([
+        ...(dto.clientMessageIds ?? []),
+        ...(dto.clientMessageId ? [dto.clientMessageId] : []),
+      ]),
+    ];
+    if (ids.length === 0) {
+      throw new BadRequestException(
+        'clientMessageId or clientMessageIds is required',
+      );
+    }
+
+    const userId = req.user.userId;
+    await this.chatService.markMessagesDelivered(userId, dto.chatRoomId, ids);
+    this.chatGateway.emitDelivered(dto.chatRoomId, ids, userId);
+
+    return { chatRoomId: dto.chatRoomId, clientMessageIds: ids };
+  }
+
+  /** Statuses of the caller's messages; messages in other rooms are left out. */
   @Post('messages/sync-statuses')
   @HttpCode(HttpStatus.OK)
-  async syncStatuses(@Body() dto: { clientMessageIds: string[] }) {
-    return this.chatService.syncStatuses(dto.clientMessageIds);
+  async syncStatuses(
+    @Request() req: { user: { userId: string } },
+    @Body() dto: SyncStatusesDto,
+  ) {
+    return this.chatService.syncStatuses(req.user.userId, dto.clientMessageIds);
   }
 
   /**

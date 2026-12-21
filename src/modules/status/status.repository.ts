@@ -23,6 +23,9 @@ export class StatusRepository extends BaseRepository<StatusDocument> {
 
   /** Returns the status only if it has not yet expired (FR-008/SC-002). */
   async findActiveById(statusId: string): Promise<StatusDocument | null> {
+    // Non-ObjectId ids (e.g. a client-side UUID) can't match any status;
+    // return null so callers 404 instead of Mongoose throwing a CastError (500).
+    if (!/^[0-9a-f]{24}$/i.test(statusId)) return null;
     return this.statusModel
       .findOne({ _id: statusId, expiresAt: { $gt: new Date() } })
       .exec();

@@ -35,33 +35,95 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
       .exec();
   }
 
-  async markDelivered(
+  /**
+   * Only messages in [chatRoomId] that [userId] did not send: a user can
+   * neither tick their own messages nor reach messages in other rooms.
+   */
+  private receiptFilter(
+    chatRoomId: string,
     messageIds: string[],
-    phoneNumber: string,
+    userId: string,
+  ) {
+    return {
+      chatRoomId: new Types.ObjectId(chatRoomId),
+      clientMessageId: { $in: messageIds },
+      senderId: { $ne: new Types.ObjectId(userId) },
+    };
+  }
+
+  /**
+   * Idempotently records that [userId] received the messages. The status is
+   * only promoted from pending/sent: "delivered" and "read" acks are sent back
+   * to back and can land in either order, and a late "delivered" must never
+   * turn a "read" message back into "delivered".
+   */
+  async markDelivered(
+    chatRoomId: string,
+    messageIds: string[],
+    userId: string,
   ): Promise<void> {
+    const filter = this.receiptFilter(chatRoomId, messageIds, userId);
+    await this.messageModel
+      .updateMany(filter, { $addToSet: { deliveredTo: userId } })
+      .exec();
     await this.messageModel
       .updateMany(
-        { clientMessageId: { $in: messageIds } },
         {
-          $addToSet: { deliveredTo: phoneNumber },
-          $set: { status: MessageStatus.DELIVERED },
+          ...filter,
+          status: { $in: [MessageStatus.PENDING, MessageStatus.SENT] },
         },
+        { $set: { status: MessageStatus.DELIVERED } },
       )
       .exec();
   }
 
   /**
-   * Idempotently marks messages as read by a given phoneNumber.
-   * Uses $addToSet so repeated calls for the same user are a no-op.
+   * Idempotently marks messages as read (and so also delivered) by [userId].
+   *
+   * [requiredReaders] is how many members must read a message before its
+   * status is "read": 1 in a private room, every member but the sender in a
+   * group. With 1, "read" is the highest status, so it is set without a
+   * condition. In a group the status only reaches "read" once `readBy` holds
+   * that many readers, so `sync-statuses` does not show blue ticks after the
+   * first reader (the socket path gates on readByCount the same way).
    */
-  async markRead(messageIds: string[], phoneNumber: string): Promise<void> {
+  async markRead(
+    chatRoomId: string,
+    messageIds: string[],
+    userId: string,
+    requiredReaders = 1,
+  ): Promise<void> {
+    const filter = this.receiptFilter(chatRoomId, messageIds, userId);
+    if (requiredReaders <= 1) {
+      await this.messageModel
+        .updateMany(filter, {
+          $addToSet: { readBy: userId, deliveredTo: userId },
+          $set: { status: MessageStatus.READ },
+        })
+        .exec();
+      return;
+    }
+
+    await this.messageModel
+      .updateMany(filter, {
+        $addToSet: { readBy: userId, deliveredTo: userId },
+      })
+      .exec();
+    // Read implies delivered; never demotes "read".
     await this.messageModel
       .updateMany(
-        { clientMessageId: { $in: messageIds } },
         {
-          $addToSet: { readBy: phoneNumber, deliveredTo: phoneNumber },
-          $set: { status: MessageStatus.READ },
+          ...filter,
+          status: { $in: [MessageStatus.PENDING, MessageStatus.SENT] },
         },
+        { $set: { status: MessageStatus.DELIVERED } },
+      )
+      .exec();
+    // `readBy.<n-1>` exists only when readBy has at least n readers.
+    await this.messageModel
+      .updateMany(
+        { ...filter, [`readBy.${requiredReaders - 1}`]: { $exists: true } },
+        { $set: { status: MessageStatus.READ } },
       )
       .exec();
   }
@@ -76,11 +138,16 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
     return this.findOne({ clientMessageId });
   }
 
+  /** Statuses of the messages among [clientMessageIds] that are in [chatRoomIds]. */
   async fetchStatusesByClientIds(
     clientMessageIds: string[],
+    chatRoomIds: Types.ObjectId[],
   ): Promise<{ clientMessageId: string; status: MessageStatus }[]> {
     return this.messageModel
-      .find({ clientMessageId: { $in: clientMessageIds } })
+      .find({
+        clientMessageId: { $in: clientMessageIds },
+        chatRoomId: { $in: chatRoomIds },
+      })
       .select('clientMessageId status')
       .lean()
       .exec() as unknown as {

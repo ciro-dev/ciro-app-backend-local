@@ -147,11 +147,17 @@ export class TranslationManagerService {
     listenerId: string,
     targetLanguage: string,
   ): Promise<SubscribeResult> {
+    const ctx = `room=${roomId} speaker=${speakerId} listener=${listenerId} target=${targetLanguage}`;
+    this.logger.debug(`[SUBSCRIBE] request ${ctx}`);
+
     const remainingSeconds =
       await this.usersRepository.getTranslationBalanceSeconds(listenerId);
 
     // FR-021/SC-011: deny activation before opening any stream when balance is insufficient.
     if (remainingSeconds < this.config.activationMinSeconds) {
+      this.logger.warn(
+        `[SUBSCRIBE] denied insufficient_credits ${ctx} remaining=${remainingSeconds}s min=${this.config.activationMinSeconds}s`,
+      );
       return { status: 'denied', reason: 'insufficient_credits' };
     }
 
@@ -166,11 +172,14 @@ export class TranslationManagerService {
     let pipeline = this.pipelines.get(key);
 
     if (!pipeline) {
+      this.logger.debug(`[SUBSCRIBE] no pipeline for ${key}, opening ${ctx}`);
       try {
         pipeline = await this.getOrOpenPipeline(key, roomId, speakerId);
+        this.logger.log(`[SUBSCRIBE] pipeline opened for ${key}`);
       } catch (error) {
         this.logger.error(
           `Failed to open pipeline for ${key}: ${(error as Error).message}`,
+          (error as Error).stack,
         );
         await this.translationStateService.removeSubscriber(
           roomId,
@@ -187,11 +196,20 @@ export class TranslationManagerService {
       // FR-009: a re-subscribe within the grace window cancels the pending teardown.
       clearTimeout(pipeline.graceTimer);
       pipeline.graceTimer = undefined;
+      this.logger.log(`[SUBSCRIBE] grace teardown cancelled for ${key} ${ctx}`);
+    } else {
+      this.logger.debug(`[SUBSCRIBE] reusing pipeline ${key} ${ctx}`);
     }
 
     this.addListenerToTarget(pipeline, listenerId, targetLanguage);
+    this.logger.debug(
+      `[SUBSCRIBE] listener added ${ctx} targets=${pipeline.targets.size}`,
+    );
 
     if (this.billingTickerService.hasSession(roomId, speakerId, listenerId)) {
+      this.logger.debug(
+        `[SUBSCRIBE] billing session exists, updating target language ${ctx}`,
+      );
       this.billingTickerService.updateTargetLanguage(
         roomId,
         speakerId,
@@ -199,6 +217,9 @@ export class TranslationManagerService {
         targetLanguage,
       );
     } else {
+      this.logger.debug(
+        `[SUBSCRIBE] starting billing session ${ctx} initialBalance=${remainingSeconds}s`,
+      );
       await this.billingTickerService.start(
         {
           listenerId,
@@ -223,6 +244,9 @@ export class TranslationManagerService {
       );
     }
 
+    this.logger.log(
+      `[SUBSCRIBE] subscribed ${ctx} remaining=${remainingSeconds}s`,
+    );
     return { status: 'subscribed', targetLanguage, remainingSeconds };
   }
 

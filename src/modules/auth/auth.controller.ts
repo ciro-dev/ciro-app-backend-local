@@ -16,6 +16,7 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { RegisterDeviceTokenDto } from './dto/register-device-token.dto';
 import { CreateDeviceSessionDto } from './dto/create-device-session.dto';
+import { LogoutDto } from './dto/logout.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 
@@ -53,6 +54,18 @@ export class AuthController {
   @Post('refresh')
   async refresh(@Body() refreshTokenDto: RefreshTokenDto) {
     return this.authService.refreshTokens(refreshTokenDto);
+  }
+
+  /**
+   * POST /auth/logout: signs this phone out. Authenticated by the phone's
+   * refresh token, not the access token, so it works after the access token
+   * has expired. The other phones and the watch stay signed in. Pass
+   * `deviceToken` to stop pushes to this phone. Idempotent: 204.
+   */
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @Post('logout')
+  async logout(@Body() dto: LogoutDto) {
+    await this.authService.logout(dto.refreshToken, dto.deviceToken);
   }
 
   @UseGuards(JwtAuthGuard)

@@ -4,10 +4,11 @@ import {
   WebSocketServer,
   OnGatewayConnection,
   OnGatewayDisconnect,
+  OnGatewayInit,
   MessageBody,
   ConnectedSocket,
 } from '@nestjs/websockets';
-import { OnModuleInit } from '@nestjs/common';
+import { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -24,37 +25,76 @@ import { ChatService } from './chat.service';
 import { SendMessageDto } from './dto/send-message.dto';
 import { MarkReadDto } from './dto/mark-read.dto';
 import { MarkDeliveredDto } from './dto/mark-delivered.dto';
+import { DeleteForEveryoneDto } from './dto/delete-for-everyone.dto';
+import { AppStateDto } from './dto/app-state.dto';
 import { UsersService } from '../users/users.service';
 import { RequestCallDto } from './dto/request-call.dto';
 import { AcceptCallDto } from './dto/accept-call.dto';
 import { RejectCallDto } from './dto/reject-call.dto';
 import { MessagesRepository } from './messages.repository';
+import type { MessageDocument } from './schemas/message.schema';
 import { CHAT_CONFIG } from './chat.config';
 import { PushService } from '../notifications/push.service';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { StatusService } from '../status/status.service';
 import { CreateStatusDto } from '../status/dto/create-status.dto';
 import { LocationBatchService } from '../map/location-batch.service';
+import { getWsUser, installWsAuth } from '../../common/ws/ws-auth.middleware';
+import { PresenceService } from './presence.service';
+import { AuthSessionsRepository } from '../auth/auth-sessions.repository';
+import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 
 interface AuthenticatedSocket extends Socket {
   user?: { userId: string; phoneNumber: string };
+}
+
+/** What this gateway keeps on `socket.data` (the handshake sets `user`). */
+interface ChatSocketData {
+  /** Set by the `appState` event. A socket that never sent it is foreground. */
+  background?: boolean;
+}
+
+/** Outgoing 1-on-1 call that has not been answered yet. */
+interface PendingCall {
+  targetId: string;
+  /** The caller's socket that placed the call: only it gets the answer. */
+  callerSocketId: string;
 }
 
 @WebSocketGateway({
   cors: { origin: '*' }, // Rely on strict app config typically, simplified for WS
 })
 export class ChatGateway
-  implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit
+  implements
+    OnGatewayInit,
+    OnGatewayConnection,
+    OnGatewayDisconnect,
+    OnModuleInit,
+    OnModuleDestroy
 {
   @WebSocketServer()
   server: Server;
 
-  private activeSockets = new Map<string, AuthenticatedSocket>();
+  // userId -> ids of their sockets on THIS instance. A user can have several
+  // (two phones, or a reconnect racing the old socket's close). Events for a
+  // user go to the `user:{userId}` room, which reaches every socket on every
+  // instance; this map is only the local fallback when Redis is unreachable.
+  private userSockets = new Map<string, Set<string>>();
   private activeCalls = new Map<string, string>(); // userId -> partnerId (1-on-1 calls)
+  // userId -> the socket their 1-on-1 call runs on. Only that socket dropping
+  // starts the reconnect grace; the user's other devices are not in the call.
+  private callSockets = new Map<string, string>();
+  // Run 4: userId -> timer that ends their 1-on-1 call if they stay disconnected.
+  private callGraceTimers = new Map<string, NodeJS.Timeout>();
+  // Run 5: userId -> timer that shows them offline if no socket comes back.
+  private offlineTimers = new Map<string, NodeJS.Timeout>();
   // Outgoing 1-on-1 calls that have been requested but not yet accepted/rejected.
-  // callerId -> targetId. Lets us notify the callee if the caller cancels before
+  // callerId -> call. Lets us notify the callee if the caller cancels before
   // it is answered (activeCalls is only populated on accept).
-  private pendingCalls = new Map<string, string>();
+  private pendingCalls = new Map<string, PendingCall>();
+  // userId -> the socket that joined their current group call, so closing
+  // one of their other devices does not take them out of the call.
+  private groupCallSockets = new Map<string, string>();
   // FR-038: extended to track recorders, start time and call type (data-model.md §3a)
   private activeGroupCalls = new Map<
     string,
@@ -84,6 +124,11 @@ export class ChatGateway
     private statusService: StatusService,
     @Inject(forwardRef(() => LocationBatchService))
     private locationBatchService: LocationBatchService,
+    private presenceService: PresenceService,
+    // Lets the handshake refuse tokens of revoked sessions (logout, watch unlink).
+    private authSessions: AuthSessionsRepository,
+    // Lets logout end a revoked session's open sockets.
+    private wsSessions: WsSessionsService,
   ) {}
 
   /** 018-snap-map-realtime (FR-006a): batched fan-out reuses the room channels presence already targets. */
@@ -110,6 +155,127 @@ export class ChatGateway
     }
   }
 
+  onModuleDestroy() {
+    for (const timer of this.callGraceTimers.values()) clearTimeout(timer);
+    this.callGraceTimers.clear();
+    for (const timer of this.offlineTimers.values()) clearTimeout(timer);
+    this.offlineTimers.clear();
+  }
+
+  /**
+   * Run 5: shows [userId] offline after PRESENCE_OFFLINE_GRACE_MS, unless a
+   * socket of theirs (on any instance) is open by then.
+   */
+  private scheduleOffline(userId: string): void {
+    this.cancelOfflineTimer(userId);
+    const timer = setTimeout(() => {
+      this.offlineTimers.delete(userId);
+      void this.markOfflineIfGone(userId);
+    }, CHAT_CONFIG.PRESENCE_OFFLINE_GRACE_MS);
+    this.offlineTimers.set(userId, timer);
+  }
+
+  private async markOfflineIfGone(userId: string): Promise<void> {
+    try {
+      const open = await this.presenceService.count(userId).catch(() => 0);
+      if (open > 0 || this.userSockets.has(userId)) return;
+
+      await this.usersService.updateOnlineStatus(userId, false);
+      for (const roomId of this.userRoomIds.get(userId) ?? []) {
+        this.server.to(roomId).emit('userStatus', { userId, isOnline: false });
+      }
+      this.userRoomIds.delete(userId);
+    } catch (err) {
+      this.logger.warn(
+        `[Presence] offline update failed for ${userId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /** Returns true when an offline flip was pending (the user never looked offline). */
+  private cancelOfflineTimer(userId: string): boolean {
+    const timer = this.offlineTimers.get(userId);
+    if (!timer) return false;
+    clearTimeout(timer);
+    this.offlineTimers.delete(userId);
+    return true;
+  }
+
+  /**
+   * Run 4: a dropped socket no longer ends the 1-on-1 call at once (the app
+   * disconnects when minimized). The partner is told only if [userId] is still
+   * offline, and still in the same call, after CALL_RECONNECT_GRACE_MS.
+   * Same idea as the translation pipeline's grace timer.
+   *
+   * [droppedSocketId] is the call's socket that closed. A socket the user
+   * opens meanwhile takes the call over (see handleConnection), and then the
+   * timer leaves the call alone.
+   */
+  private startCallGrace(userId: string, droppedSocketId: string): void {
+    const partnerId = this.activeCalls.get(userId);
+    if (!partnerId) return;
+
+    this.cancelCallGrace(userId);
+    const timer = setTimeout(() => {
+      this.callGraceTimers.delete(userId);
+      if (this.activeCalls.get(userId) !== partnerId) return;
+      if (this.callSockets.get(userId) !== droppedSocketId) return;
+
+      this.emitToUser(partnerId, 'callEnded', { reason: 'peer_disconnected' });
+      this.clearCall(userId, partnerId);
+      this.logger.log(
+        `[Call] ${userId} did not reconnect; ended call with ${partnerId}`,
+      );
+    }, CHAT_CONFIG.CALL_RECONNECT_GRACE_MS);
+    this.callGraceTimers.set(userId, timer);
+  }
+
+  /** Forgets a 1-on-1 call between [a] and [b], with its sockets and timers. */
+  private clearCall(a: string, b: string): void {
+    for (const id of [a, b]) {
+      this.activeCalls.delete(id);
+      this.callSockets.delete(id);
+      this.cancelCallGrace(id);
+    }
+  }
+
+  /**
+   * Whether [userId] has an open socket, on any instance. Falls back to this
+   * instance's sockets when Redis is unreachable.
+   */
+  private async isOnline(userId: string): Promise<boolean> {
+    if (this.userSockets.has(userId)) return true;
+    const open = await this.presenceService.count(userId).catch(() => 0);
+    return open > 0;
+  }
+
+  /**
+   * Whether [userId] has a socket in the foreground, on any instance. A
+   * backgrounded app keeps its socket for a while (and iOS suspends it), so
+   * an open socket alone does not mean the user will see a message: they
+   * get a push unless one of their sockets is in the foreground.
+   */
+  private async hasForegroundSocket(userId: string): Promise<boolean> {
+    try {
+      const sockets = await this.server.in(`user:${userId}`).fetchSockets();
+      return sockets.some(
+        (s) => !(s.data as ChatSocketData | undefined)?.background,
+      );
+    } catch (err) {
+      this.logger.warn(
+        `fetchSockets(user:${userId}) failed: ${(err as Error).message}`,
+      );
+      return this.userSockets.has(userId);
+    }
+  }
+
+  private cancelCallGrace(userId: string): void {
+    const timer = this.callGraceTimers.get(userId);
+    if (!timer) return;
+    clearTimeout(timer);
+    this.callGraceTimers.delete(userId);
+  }
+
   /** Public accessor so MapService/MapGateway-adjacent code can target the same room channels presence uses. */
   getUserRoomIds(userId: string): string[] {
     return this.userRoomIds.get(userId) ?? [];
@@ -121,61 +287,79 @@ export class ChatGateway
     this.locationBatchService.cancel(userId);
   }
 
+  /**
+   * Run 3: sockets are authenticated in the handshake (ws-auth.middleware.ts),
+   * so a bad token reaches the client as `connect_error` with a reason it can
+   * act on, instead of a silent server-side disconnect.
+   */
+  afterInit(server: Server) {
+    installWsAuth(server, this.jwtService, this.authSessions);
+    this.wsSessions.attach(server);
+  }
+
   async handleConnection(client: AuthenticatedSocket) {
     try {
-      // --- 1. Authenticate the socket ---
-      const authHeader = client.handshake.headers.authorization;
-      const queryToken = client.handshake.query.token as string;
-      const authObjectToken = client.handshake.auth?.token;
+      // --- 1. The handshake middleware already verified the token ---
+      const user = getWsUser(client);
+      if (!user) throw new Error('Unauthenticated socket');
+      client.user = user;
 
-      let token = queryToken || authObjectToken;
-      if (authHeader && authHeader.startsWith('Bearer ')) {
-        token = authHeader.split(' ')[1];
+      // --- 2. Register the socket before any slow work (Run 5) ---
+      // Registering first means a disconnect of the user's previous socket,
+      // racing with this connect, already sees this one and never marks the
+      // user offline.
+      const local = this.userSockets.get(user.userId) ?? new Set<string>();
+      local.add(client.id);
+      this.userSockets.set(user.userId, local);
+      // Personal user-room so the server can target a specific user with events
+      // (calls, pushes-or-not, new chat rooms). Joined before the slow room
+      // lookup, so a message sent meanwhile already sees this socket.
+      await client.join(`user:${user.userId}`);
+      // A Redis outage must not reject the socket: assume first socket, which
+      // at worst repeats an "online" broadcast.
+      const isFirstSocket = await this.presenceService
+        .connect(user.userId, client.id)
+        .catch((err: Error) => {
+          this.logger.warn(`presence.connect failed: ${err.message}`);
+          return true;
+        });
+      // Back within the grace periods: no offline flip, the call carries on.
+      const offlinePending = this.cancelOfflineTimer(user.userId);
+      if (this.activeCalls.has(user.userId)) {
+        // The newest socket of a user in a call is taken to be the call's
+        // device coming back (a reconnect, or a new socket racing the old
+        // one's close), so it takes the call over.
+        this.callSockets.set(user.userId, client.id);
+        this.cancelCallGrace(user.userId);
       }
 
-      if (!token) throw new Error('Missing token');
-
-      const payload = await this.jwtService.verifyAsync(token);
-      client.user = { userId: payload.sub, phoneNumber: payload.phoneNumber };
-
-      // --- 2. Auto-join ALL of the user's rooms on connect (WhatsApp-style) ---
+      // --- 3. Auto-join ALL of the user's rooms on connect (WhatsApp-style) ---
       // Fetch all chat rooms the user is a participant in from MongoDB
       const userRooms = await this.chatService.getUserRoomsForSocket(
-        client.user.userId,
+        user.userId,
       );
 
       const roomIds = userRooms.map((room) => room._id.toString());
-      // Personal user-room so the server can target a specific user with events
-      // (e.g. notify them of a brand-new chat room they've been added to).
-      await client.join(`user:${client.user.userId}`);
       if (roomIds.length > 0) {
         // Use Socket.IO's join to subscribe this socket to all room channels at once
         await client.join(roomIds);
       }
+      this.userRoomIds.set(user.userId, roomIds);
 
       this.logger.log(
-        `[WS CONNECTED] User: ${client.user.userId} | Socket: ${client.id} | Auto-joined ${roomIds.length} room(s)`,
+        `[WS CONNECTED] User: ${user.userId} | Socket: ${client.id} | Auto-joined ${roomIds.length} room(s)`,
       );
 
-      // --- 3. Set user online in DB ---
-      await this.usersService.updateOnlineStatus(client.user.userId, true);
-      for (const room of userRooms) {
-        this.server.to(room._id.toString()).emit('userStatus', {
-          userId: client.user.userId,
-          isOnline: true,
-        });
-      }
-
-      // Track active socket and cache room membership for disconnect broadcast
-      this.activeSockets.set(client.user.userId, client);
-      this.userRoomIds.set(client.user.userId, roomIds);
-
-      // Broadcast online presence to all room members
-      for (const roomId of roomIds) {
-        client.to(roomId).emit('userStatus', {
-          userId: client.user.userId,
-          isOnline: true,
-        });
+      // --- 4. Online: only on the user's first socket, and only if they were
+      // not just about to be shown offline (then nobody saw them leave) ---
+      if (isFirstSocket && !offlinePending) {
+        await this.usersService.updateOnlineStatus(user.userId, true);
+        for (const roomId of roomIds) {
+          client.to(roomId).emit('userStatus', {
+            userId: user.userId,
+            isOnline: true,
+          });
+        }
       }
 
       // T090: FR-038 replay active group calls so the client can show Join Call pill immediately
@@ -197,7 +381,7 @@ export class ChatGateway
       });
     } catch (error) {
       this.logger.warn(
-        `[WS REJECTED] Socket: ${client.id} | Reason: ${error.message}`,
+        `[WS REJECTED] Socket: ${client.id} | Reason: ${(error as Error).message}`,
       );
       client.disconnect();
     }
@@ -205,47 +389,50 @@ export class ChatGateway
 
   async handleDisconnect(client: AuthenticatedSocket) {
     if (client.user) {
-      if (this.activeSockets.get(client.user.userId)?.id === client.id) {
-        this.activeSockets.delete(client.user.userId);
-        // --- Set user offline in DB ---
-        await this.usersService.updateOnlineStatus(client.user.userId, false);
+      const userId = client.user.userId;
+      const local = this.userSockets.get(userId);
+      local?.delete(client.id);
+      if (local?.size === 0) this.userSockets.delete(userId);
 
-        // Broadcast offline presence to all room members using cached room list
-        const roomIds = this.userRoomIds.get(client.user.userId) ?? [];
-        for (const roomId of roomIds) {
-          this.server.to(roomId).emit('userStatus', {
-            userId: client.user.userId,
-            isOnline: false,
-          });
-        }
-        this.userRoomIds.delete(client.user.userId);
+      // --- Presence (Run 5): offline only once the user's LAST socket, on any
+      // instance, has been gone for PRESENCE_OFFLINE_GRACE_MS ---
+      const remainingSockets = await this.presenceService
+        .disconnect(userId, client.id)
+        .catch((err: Error) => {
+          this.logger.warn(`presence.disconnect failed: ${err.message}`);
+          return 0;
+        });
+      if (remainingSockets === 0) {
+        this.scheduleOffline(userId);
       }
 
-      // --- Terminate active 1-on-1 call if disconnected during one ---
-      const partnerId = this.activeCalls.get(client.user.userId);
-      if (partnerId) {
-        const partnerSocket = this.activeSockets.get(partnerId);
-        if (partnerSocket) {
-          partnerSocket.emit('callEnded', { reason: 'peer_disconnected' });
-        }
-        this.activeCalls.delete(client.user.userId);
-        this.activeCalls.delete(partnerId);
+      // --- Active 1-on-1 call: give the user a grace period to reconnect ---
+      // Only when the call's own socket closed: a stale socket closing after
+      // the user already reconnected, or one of their other devices closing,
+      // must not touch the call.
+      if (this.callSockets.get(userId) === client.id) {
+        this.startCallGrace(userId, client.id);
       }
 
       // --- Cancel a pending (unanswered) outgoing call on disconnect ---
-      const pendingTarget = this.pendingCalls.get(client.user.userId);
-      if (pendingTarget) {
-        this.pendingCalls.delete(client.user.userId);
-        this.activeSockets
-          .get(pendingTarget)
-          ?.emit('callEnded', { reason: 'caller_disconnected' });
+      // Only when the socket that placed the call closed.
+      const pending = this.pendingCalls.get(userId);
+      if (pending?.callerSocketId === client.id) {
+        this.pendingCalls.delete(userId);
+        this.emitToUser(pending.targetId, 'callEnded', {
+          reason: 'caller_disconnected',
+        });
       }
 
       // --- FR-026: Clean up group calls on disconnect ---
-      for (const [chatRoomId, callEntry] of this.activeGroupCalls.entries()) {
-        if (callEntry.participants.has(client.user.userId)) {
-          this._handleGroupCallLeave(chatRoomId, client.user.userId);
-          break; // A user can only be in one group call at a time
+      // Only when the socket that joined the call closed (or it is unknown).
+      const groupSocket = this.groupCallSockets.get(userId);
+      if (groupSocket === undefined || groupSocket === client.id) {
+        for (const [chatRoomId, callEntry] of this.activeGroupCalls.entries()) {
+          if (callEntry.participants.has(userId)) {
+            this._handleGroupCallLeave(chatRoomId, userId);
+            break; // A user can only be in one group call at a time
+          }
         }
       }
 
@@ -274,6 +461,21 @@ export class ChatGateway
     return { event: 'joinedRoom', data: roomId };
   }
 
+  /**
+   * The app reports when it moves to the foreground or the background (and
+   * again after each connect). A user whose sockets are all in the
+   * background gets a push for new messages (see hasForegroundSocket).
+   */
+  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
+  @SubscribeMessage('appState')
+  handleAppState(
+    @ConnectedSocket() client: AuthenticatedSocket,
+    @MessageBody() payload: AppStateDto,
+  ) {
+    if (!client.user) return;
+    (client.data as ChatSocketData).background = payload.state === 'background';
+  }
+
   @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   @SubscribeMessage('uploadStatus')
   async handleUploadStatus(
@@ -293,8 +495,9 @@ export class ChatGateway
         createdAt: status.createdAt,
       });
     } catch (e) {
-      this.logger.error(`Upload Status Error: ${e.message}`);
-      client.emit('error', { message: e.message });
+      const message = (e as Error).message;
+      this.logger.error(`Upload Status Error: ${message}`);
+      client.emit('error', { message });
     }
   }
 
@@ -308,7 +511,7 @@ export class ChatGateway
     try {
       await this.statusService.recordView(statusId, client.user.userId);
     } catch (e) {
-      this.logger.error(`Status Viewed Error: ${e.message}`);
+      this.logger.error(`Status Viewed Error: ${(e as Error).message}`);
     }
   }
 
@@ -323,7 +526,9 @@ export class ChatGateway
     const user = client.user;
 
     try {
-      console.log('🚀 Payload received from Flutter:', payload);
+      this.logger.log(
+        `🚀 Payload received from Flutter: ${JSON.stringify(payload)}`,
+      );
 
       const { message, isNew } = await this.chatService.saveMessage(
         user.userId,
@@ -336,7 +541,8 @@ export class ChatGateway
       // needs this confirmation to promote the message from pending → sent.
       client.emit('messageSent', {
         clientMessageId: payload.clientMessageId,
-        createdAt: (message as any).createdAt,
+        createdAt: (message as MessageDocument & { createdAt?: Date })
+          .createdAt,
       });
 
       // ── Only broadcast on first delivery ─────────────────────────────────────
@@ -345,32 +551,44 @@ export class ChatGateway
       if (isNew) {
         client.broadcast.to(payload.chatRoomId).emit('newMessage', message);
 
-        // Notify participants who are not currently connected via push.
+        // Push to participants who have no socket in the foreground: closed
+        // apps, and backgrounded apps whose socket is still open (iOS
+        // suspends those, so the newMessage emit never reaches them).
         const room = await this.chatRoomsRepository.findById(
           payload.chatRoomId,
         );
         if (room) {
-          for (const participantId of room.participants as any[]) {
-            const id = participantId.toString();
-            if (id !== client.user.userId && !this.activeSockets.has(id)) {
+          const recipients = room.participants
+            .map((participantId) => participantId.toString())
+            .filter((id) => id !== user.userId);
+          // saveMessage populates senderId with { name, phoneNumber }.
+          const sender = message.senderId as unknown as
+            | { name?: string }
+            | undefined;
+          const senderName = sender?.name?.trim() || user.phoneNumber;
+          await Promise.all(
+            recipients.map(async (id) => {
+              if (await this.hasForegroundSocket(id)) return;
               this.pushService
                 .notifyOfflineUser(id, {
-                  content: (message as any).content ?? '',
-                  senderName: client.user.phoneNumber,
+                  content: message.content ?? '',
+                  senderName,
                   roomId: payload.chatRoomId,
+                  clientMessageId: payload.clientMessageId,
                 })
                 .catch(() => {});
-            }
-          }
+            }),
+          );
         }
       } else {
-        console.log(
+        this.logger.log(
           `⚡ Duplicate suppressed for clientMessageId: ${payload.clientMessageId}`,
         );
       }
     } catch (e) {
-      console.error('Send Message Error:', e.message);
-      client.emit('error', { message: e.message });
+      const errorMessage = (e as Error).message;
+      console.error('Send Message Error:', errorMessage);
+      client.emit('error', { message: errorMessage });
     }
   }
 
@@ -463,7 +681,9 @@ export class ChatGateway
     if (!client.user) return;
 
     try {
-      console.log('🚀 Payload received from Flutter(markDelivered):', payload);
+      this.logger.log(
+        `🚀 Payload received from Flutter(markDelivered): ${JSON.stringify(payload)}`,
+      );
       const idsToMark = payload.clientMessageIds
         ? payload.clientMessageIds
         : payload.clientMessageId
@@ -477,15 +697,11 @@ export class ChatGateway
         idsToMark,
       );
 
-      // Determine sender's identity. For now broadcast locally to everyone except this user but ideate targeted soon.
-      // Wait, we need to find the specific sender's socket. In a 1-on-1 chat, the "other" person is the target.
-      client.broadcast.to(payload.chatRoomId).emit('messageDelivered', {
-        chatRoomId: payload.chatRoomId,
-        clientMessageIds: idsToMark,
-        deliveredTo: client.user.userId,
-      });
+      // Same as the REST path (emitDelivered): the room, except every socket
+      // of the receiver, so their other devices get no echo.
+      this.emitDelivered(payload.chatRoomId, idsToMark, client.user.userId);
     } catch (e) {
-      console.error('🛡️ Mark Delivered Error:', e.message);
+      console.error('🛡️ Mark Delivered Error:', (e as Error).message);
     }
   }
 
@@ -514,24 +730,32 @@ export class ChatGateway
         idsToMark,
       );
 
-      client.broadcast.to(payload.chatRoomId).emit('messageRead', {
-        chatRoomId: payload.chatRoomId,
-        clientMessageIds: idsToMark,
-        readBy: client.user.userId,
-        ...(counts.readByCount !== undefined && {
-          readByCount: counts.readByCount,
-          participantCount: counts.participantCount,
-        }),
-      });
+      // The room, except every socket of the reader (no echo to their other
+      // devices).
+      this.server
+        .to(payload.chatRoomId)
+        .except(`user:${client.user.userId}`)
+        .emit('messageRead', {
+          chatRoomId: payload.chatRoomId,
+          clientMessageIds: idsToMark,
+          readBy: client.user.userId,
+          ...(counts.readByCount !== undefined && {
+            readByCount: counts.readByCount,
+            participantCount: counts.participantCount,
+          }),
+        });
+
+      this.logger.debug(payload);
     } catch (e) {
-      console.error('🛡️ Mark Read Error:', e.message);
+      console.error('🛡️ Mark Read Error:', (e as Error).message);
     }
   }
 
+  @UsePipes(new ValidationPipe({ transform: true, whitelist: true }))
   @SubscribeMessage('deleteForEveryone')
   async handleDeleteForEveryone(
     @ConnectedSocket() client: AuthenticatedSocket,
-    @MessageBody() payload: { clientMessageId: string; chatRoomId: string },
+    @MessageBody() payload: DeleteForEveryoneDto,
   ) {
     if (!client.user) return;
 
@@ -542,14 +766,29 @@ export class ChatGateway
         CHAT_CONFIG.DELETE_WINDOW_MINUTES,
       );
 
-      if (!deleted) return;
+      if (!deleted) {
+        // Not the sender, past the delete window, or already deleted. Tell the
+        // sender so it can undo its optimistic local delete.
+        client.emit('messageDeleteFailed', {
+          clientMessageId: payload.clientMessageId,
+          reason: 'not_allowed',
+        });
+        return;
+      }
 
-      this.server.to(payload.chatRoomId).emit('messageDeleted', {
+      // Route by the room stored on the message: the client may not send
+      // chatRoomId, and must not be trusted to name the room.
+      const chatRoomId = deleted.chatRoomId.toString();
+      this.server.to(chatRoomId).emit('messageDeleted', {
         clientMessageId: payload.clientMessageId,
-        chatRoomId: payload.chatRoomId,
+        chatRoomId,
       });
     } catch (e) {
-      console.error('🛡️ Delete For Everyone Error:', e.message);
+      this.logger.error(`Delete For Everyone Error: ${(e as Error).message}`);
+      client.emit('messageDeleteFailed', {
+        clientMessageId: payload.clientMessageId,
+        reason: 'server_error',
+      });
     }
   }
 
@@ -575,11 +814,16 @@ export class ChatGateway
         return;
       }
 
-      const targetSocket = this.activeSockets.get(targetUser._id.toString());
-      if (targetSocket) {
+      const targetId = targetUser._id.toString();
+      if (await this.isOnline(targetId)) {
         // Target is online — track as pending so a pre-answer cancel can notify it.
-        this.pendingCalls.set(client.user.userId, targetUser._id.toString());
-        targetSocket.emit('incomingCall', {
+        this.pendingCalls.set(client.user.userId, {
+          targetId,
+          callerSocketId: client.id,
+        });
+        // Rings on every device of the target; the one that answers wins
+        // (handleAcceptCall tells the others).
+        this.emitToUser(targetId, 'incomingCall', {
           callerId: client.user.phoneNumber,
           callerName: caller.name,
           callerAvatar: '', // Set when user schema has an avatar
@@ -596,7 +840,7 @@ export class ChatGateway
         );
       }
     } catch (e) {
-      this.logger.warn(`[Call] requestCall error: ${e.message}`);
+      this.logger.warn(`[Call] requestCall error: ${(e as Error).message}`);
     }
   }
 
@@ -620,14 +864,36 @@ export class ChatGateway
     const callerDbId = callerUser._id.toString();
     const receiverDbId = client.user.userId;
 
+    const pending = this.pendingCalls.get(callerDbId);
+    const alreadyAccepted = this.activeCalls.get(receiverDbId) === callerDbId;
+    if (alreadyAccepted && this.callSockets.get(receiverDbId) !== client.id) {
+      // Another device of the receiver answered first. Two devices with the
+      // same LiveKit identity would kick each other out of the room.
+      client.emit('callEnded', { reason: 'answered_elsewhere' });
+      return;
+    }
+    if (!alreadyAccepted && pending?.targetId !== receiverDbId) {
+      // The caller hung up or dropped before the answer, and the receiver's
+      // devices were told so (callEnded): there is no call to join.
+      client.emit('callEnded', { reason: 'caller_canceled' });
+      return;
+    }
+    // A repeated accept from the answering socket gets fresh tokens, as before.
+    const callerSocketId =
+      pending?.callerSocketId ?? this.callSockets.get(callerDbId);
+
     // Call is being answered — no longer pending.
     this.pendingCalls.delete(callerDbId);
 
-    // Establish active call link (bidirectional)
+    // A grace timer left over from an earlier call must not end this one.
+    this.cancelCallGrace(callerDbId);
+    this.cancelCallGrace(receiverDbId);
+
+    // Establish active call link (bidirectional), on the two sockets in it.
     this.activeCalls.set(callerDbId, receiverDbId);
     this.activeCalls.set(receiverDbId, callerDbId);
-
-    const callerSocket = this.activeSockets.get(callerDbId);
+    if (callerSocketId) this.callSockets.set(callerDbId, callerSocketId);
+    this.callSockets.set(receiverDbId, client.id);
 
     // Generate a unique room name for the call
     const roomName = `call_${callerDbId}_${receiverDbId}`;
@@ -657,9 +923,10 @@ export class ChatGateway
       canSubscribe: true,
     });
 
-    if (callerSocket) {
-      // Notify caller
-      callerSocket.emit('callAccepted', {
+    if (callerSocketId) {
+      // Notify the caller's socket that placed the call (a socket id is also
+      // a room, reached on any instance). Their other devices never rang.
+      this.server.to(callerSocketId).emit('callAccepted', {
         receiverId: receiverDbId,
         roomName,
         livekitUrl,
@@ -674,6 +941,14 @@ export class ChatGateway
       livekitUrl,
       livekitToken: await receiverToken.toJwt(),
     });
+
+    // The receiver's other devices are still ringing: stop them.
+    if (!alreadyAccepted) {
+      this.server
+        .to(`user:${receiverDbId}`)
+        .except(client.id)
+        .emit('callEnded', { reason: 'answered_elsewhere' });
+    }
 
     this.logger.log(
       `[Call] User ${receiverDbId} accepted call from ${callerDbId}. Room: ${roomName}`,
@@ -693,35 +968,39 @@ export class ChatGateway
     );
     if (!callerUser) return;
 
-    // Call was declined — clear any pending entry for this caller.
-    this.pendingCalls.delete(callerUser._id.toString());
+    // Call was declined — clear the pending entry, if it is a call to us.
+    const callerId = callerUser._id.toString();
+    const pending = this.pendingCalls.get(callerId);
+    if (pending?.targetId !== client.user.userId) return;
+    this.pendingCalls.delete(callerId);
 
-    const callerSocket = this.activeSockets.get(callerUser._id.toString());
-    if (callerSocket) {
-      // Notify caller
-      callerSocket.emit('callRejected', { receiverId: client.user.userId });
-    }
+    // Only the caller's socket that placed the call, then the receiver's
+    // other devices, which are still ringing.
+    this.server
+      .to(pending.callerSocketId)
+      .emit('callRejected', { receiverId: client.user.userId });
+    this.server
+      .to(`user:${client.user.userId}`)
+      .except(client.id)
+      .emit('callEnded', { reason: 'declined_elsewhere' });
     this.logger.log(
       `[Call] User ${client.user.userId} rejected call from ${callerUser._id.toString()}`,
     );
   }
 
   @SubscribeMessage('endCall')
-  async handleEndCall(@ConnectedSocket() client: AuthenticatedSocket) {
+  handleEndCall(@ConnectedSocket() client: AuthenticatedSocket) {
     if (!client.user) return;
 
     const userId = client.user.userId;
     const partnerId = this.activeCalls.get(userId);
 
     if (partnerId) {
-      const partnerSocket = this.activeSockets.get(partnerId);
-      if (partnerSocket) {
-        partnerSocket.emit('callEnded', { reason: 'user_ended' });
-      }
+      // Every device of the partner: the app ignores it where no call runs.
+      this.emitToUser(partnerId, 'callEnded', { reason: 'user_ended' });
 
-      // Clean up map
-      this.activeCalls.delete(userId);
-      this.activeCalls.delete(partnerId);
+      // Clean up maps
+      this.clearCall(userId, partnerId);
 
       this.logger.log(`[Call] Call ended between ${userId} and ${partnerId}`);
       return;
@@ -729,15 +1008,14 @@ export class ChatGateway
 
     // Pre-answer cancel: the caller hung up before the callee accepted, so there
     // is no activeCalls link yet. Notify the pending callee so it stops ringing.
-    const pendingTarget = this.pendingCalls.get(userId);
-    if (pendingTarget) {
+    const pending = this.pendingCalls.get(userId);
+    if (pending) {
       this.pendingCalls.delete(userId);
-      const targetSocket = this.activeSockets.get(pendingTarget);
-      if (targetSocket) {
-        targetSocket.emit('callEnded', { reason: 'caller_canceled' });
-      }
+      this.emitToUser(pending.targetId, 'callEnded', {
+        reason: 'caller_canceled',
+      });
       this.logger.log(
-        `[Call] User ${userId} canceled call to ${pendingTarget}`,
+        `[Call] User ${userId} canceled call to ${pending.targetId}`,
       );
     }
   }
@@ -775,6 +1053,7 @@ export class ChatGateway
       });
     }
     this.activeGroupCalls.get(chatRoomId)!.participants.add(client.user.userId);
+    this.groupCallSockets.set(client.user.userId, client.id);
 
     const caller = await this.usersService.findById(client.user.userId);
     const callerName = caller?.phoneNumber ?? client.user.phoneNumber;
@@ -791,13 +1070,12 @@ export class ChatGateway
       startedAt: startedAt.toISOString(),
     };
 
-    for (const participantId of room.participants as any[]) {
+    // Every device of each member (offline members have no sockets to reach).
+    for (const participantId of room.participants) {
       const id = participantId.toString();
-      const participantSocket = this.activeSockets.get(id);
-      if (!participantSocket) continue;
 
       if (id !== client.user.userId) {
-        participantSocket.emit('incomingGroupCall', {
+        this.emitToUser(id, 'incomingGroupCall', {
           chatRoomId,
           callerUserId: client.user.userId,
           callerName,
@@ -807,7 +1085,7 @@ export class ChatGateway
         });
       }
       // groupCallActive to everyone including caller (FR-038)
-      participantSocket.emit('groupCallActive', groupCallActivePayload);
+      this.emitToUser(id, 'groupCallActive', groupCallActivePayload);
     }
 
     // Issue a LiveKit token for the caller so they can join the room immediately.
@@ -862,6 +1140,7 @@ export class ChatGateway
     }
 
     callEntry.participants.add(client.user.userId);
+    this.groupCallSockets.set(client.user.userId, client.id);
 
     // Issue a LiveKit token using the chatRoomId as the LiveKit room name
     const livekitUrl = this.configService.get<string>('LIVEKIT_WS_URL');
@@ -891,14 +1170,11 @@ export class ChatGateway
     // Broadcast to existing participants that someone joined
     for (const existingId of callEntry.participants) {
       if (existingId === client.user.userId) continue;
-      const s = this.activeSockets.get(existingId);
-      if (s) {
-        s.emit('groupCallParticipantJoined', {
-          chatRoomId,
-          userId: client.user.userId,
-          phoneNumber: client.user.phoneNumber,
-        });
-      }
+      this.emitToUser(existingId, 'groupCallParticipantJoined', {
+        chatRoomId,
+        userId: client.user.userId,
+        phoneNumber: client.user.phoneNumber,
+      });
     }
 
     this.logger.log(
@@ -950,15 +1226,12 @@ export class ChatGateway
 
     // T091: forward hasVideo so recipients can show the correct recording type banner
     for (const userId of callEntry.participants) {
-      const s = this.activeSockets.get(userId);
-      if (s) {
-        s.emit('groupCallRecordingStateChanged', {
-          chatRoomId,
-          isRecording,
-          hasVideo,
-          recorderId: client.user.userId,
-        });
-      }
+      this.emitToUser(userId, 'groupCallRecordingStateChanged', {
+        chatRoomId,
+        isRecording,
+        hasVideo,
+        recorderId: client.user.userId,
+      });
     }
   }
 
@@ -969,26 +1242,25 @@ export class ChatGateway
 
     callEntry.participants.delete(userId);
     callEntry.recorders.delete(userId);
+    this.groupCallSockets.delete(userId);
 
-    // Notify remaining participants
+    // Notify remaining participants (the app ignores it where no group call runs)
     for (const remainingId of callEntry.participants) {
-      const s = this.activeSockets.get(remainingId);
-      if (s) {
-        s.emit('groupCallParticipantLeft', { chatRoomId, userId });
-      }
+      this.emitToUser(remainingId, 'groupCallParticipantLeft', {
+        chatRoomId,
+        userId,
+      });
     }
 
     // FR-026 / T089: If only one participant left, end the call for them;
     //   then broadcast groupCallEnded to ALL room members (FR-038).
     if (callEntry.participants.size === 1) {
       const lastId = callEntry.participants.values().next().value as string;
-      const lastSocket = this.activeSockets.get(lastId);
-      if (lastSocket) {
-        lastSocket.emit('callEnded', {
-          chatRoomId,
-          reason: 'last-participant',
-        });
-      }
+      this.emitToUser(lastId, 'callEnded', {
+        chatRoomId,
+        reason: 'last-participant',
+      });
+      this.groupCallSockets.delete(lastId);
       this.activeGroupCalls.delete(chatRoomId);
       // Broadcast groupCallEnded to the entire room channel (FR-038)
       this.server.to(chatRoomId).emit('groupCallEnded', {
@@ -1056,9 +1328,7 @@ export class ChatGateway
           ? await this.usersService.findById(activeSharerUserId)
           : null;
         const activeSharerName: string =
-          (activeSharer as any)?.name ??
-          (activeSharer as any)?.phoneNumber ??
-          '';
+          activeSharer?.name ?? activeSharer?.phoneNumber ?? '';
         client.emit('screenShareRejected', {
           chatRoomId,
           activeSharerUserId,
@@ -1118,6 +1388,23 @@ export class ChatGateway
   }
 
   /**
+   * Tells the room that [deliveredTo] received these messages. Used by
+   * `POST /chat/messages/delivered`, which the app calls from its background
+   * push handler when it has no socket. Same payload as the `markDelivered`
+   * socket path; the receiver's own sockets are left out, as there.
+   */
+  emitDelivered(
+    chatRoomId: string,
+    clientMessageIds: string[],
+    deliveredTo: string,
+  ): void {
+    this.server
+      .to(chatRoomId)
+      .except(`user:${deliveredTo}`)
+      .emit('messageDelivered', { chatRoomId, clientMessageIds, deliveredTo });
+  }
+
+  /**
    * Notifies each user in [userIds] that a new chat room (group) has been
    * created and they are a participant. Each connected socket also joins
    * the new Socket.IO room so subsequent messages arrive immediately.
@@ -1132,7 +1419,7 @@ export class ChatGateway
       // Subscribe every currently-connected socket of this user to the new room
       const sockets = await this.server.in(personal).fetchSockets();
       for (const s of sockets) {
-        await s.join(roomId);
+        s.join(roomId);
       }
       this.server.to(personal).emit('newChatRoom', data);
     }

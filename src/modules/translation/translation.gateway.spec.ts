@@ -4,6 +4,8 @@ import type { Server } from 'socket.io';
 import { TranslationGateway, AuthenticatedSocket } from './translation.gateway';
 import { ChatRoomsRepository } from '../chat/chat-rooms.repository';
 import { TranslationManagerService } from './services/translation-manager.service';
+import { AuthSessionsRepository } from '../auth/auth-sessions.repository';
+import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 
 describe('TranslationGateway', () => {
   let gateway: TranslationGateway;
@@ -41,6 +43,14 @@ describe('TranslationGateway', () => {
           provide: TranslationManagerService,
           useValue: translationManagerService,
         },
+        {
+          provide: AuthSessionsRepository,
+          useValue: { isActive: jest.fn().mockResolvedValue(true) },
+        },
+        {
+          provide: WsSessionsService,
+          useValue: { attach: jest.fn(), disconnectSession: jest.fn() },
+        },
       ],
     }).compile();
 
@@ -55,9 +65,105 @@ describe('TranslationGateway', () => {
     );
   });
 
+  describe('afterInit', () => {
+    it('installs the handshake auth middleware on the server', () => {
+      const use = jest.fn();
+      gateway.afterInit({ use } as unknown as Server);
+      expect(use).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('handleConnection', () => {
+    it('takes the user the handshake middleware attached and joins the personal room', async () => {
+      const socket = {
+        id: 'sock-3',
+        data: { user: { userId: 'listener-1', phoneNumber: '+123' } },
+        join: jest.fn(),
+        disconnect: jest.fn(),
+      } as unknown as AuthenticatedSocket;
+
+      await gateway.handleConnection(socket);
+
+      expect(socket.user).toEqual({
+        userId: 'listener-1',
+        phoneNumber: '+123',
+      });
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(socket.join).toHaveBeenCalledWith('user:listener-1');
+      expect(jwtService.verifyAsync).not.toHaveBeenCalled();
+    });
+
+    it('disconnects a socket that has no authenticated user', async () => {
+      const socket = {
+        id: 'sock-4',
+        data: {},
+        join: jest.fn(),
+        disconnect: jest.fn(),
+      } as unknown as AuthenticatedSocket;
+
+      await gateway.handleConnection(socket);
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(socket.disconnect).toHaveBeenCalledWith(true);
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(socket.join).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('assertRoomMember via handleSubscribe (call rooms)', () => {
+    const caller = '6b2937560cb8b870a43d0984';
+    const receiver = '6b1ec3af7ab2730241797ef3';
+    const callRoomId = `call_${caller}_${receiver}`;
+
+    it('lets a party of a 1-to-1 call room subscribe without a ChatRoom lookup', async () => {
+      (translationManagerService.subscribe as jest.Mock).mockResolvedValue({
+        status: 'subscribed',
+        targetLanguage: 'es',
+        remainingSeconds: 90,
+      });
+      const socket = {
+        id: 'sock-5',
+        user: { userId: receiver, phoneNumber: '+1' },
+        emit: jest.fn(),
+      } as unknown as AuthenticatedSocket;
+
+      await gateway.handleSubscribe(socket, {
+        roomId: callRoomId,
+        speakerId: caller,
+        targetLanguage: 'es',
+      });
+
+      expect(chatRoomsRepository.findOne).not.toHaveBeenCalled();
+      expect(translationManagerService.subscribe).toHaveBeenCalled();
+    });
+
+    it('denies a user who is not one of the two ids in the call room name', async () => {
+      const socket = {
+        id: 'sock-6',
+        user: { userId: '6b0000000000000000000001', phoneNumber: '+1' },
+        emit: jest.fn(),
+      } as unknown as AuthenticatedSocket;
+
+      await gateway.handleSubscribe(socket, {
+        roomId: callRoomId,
+        speakerId: caller,
+        targetLanguage: 'es',
+      });
+
+      // eslint-disable-next-line @typescript-eslint/unbound-method
+      expect(socket.emit).toHaveBeenCalledWith('translation:denied', {
+        roomId: callRoomId,
+        speakerId: caller,
+        reason: 'not_a_participant',
+      });
+      expect(translationManagerService.subscribe).not.toHaveBeenCalled();
+    });
+  });
+
   describe('handleSubscribe', () => {
+    // A ChatRoom ObjectId: ids that are neither this nor a call room are denied.
     const payload = {
-      roomId: 'room-1',
+      roomId: '6b29375600000000000000aa',
       speakerId: 'speaker-1',
       targetLanguage: 'es',
     };
@@ -113,7 +219,7 @@ describe('TranslationGateway', () => {
       await gateway.handleSubscribe(mockSocket, payload);
 
       expect(translationManagerService.subscribe).toHaveBeenCalledWith(
-        'room-1',
+        payload.roomId,
         'speaker-1',
         'listener-1',
         'es',

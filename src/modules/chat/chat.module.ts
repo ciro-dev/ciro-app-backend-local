@@ -12,6 +12,7 @@ import { ChatController } from './chat.controller';
 import { JwtModule } from '@nestjs/jwt';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { MessagesRepository } from './messages.repository';
+import { PresenceService } from './presence.service';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { RedisModule } from '../redis/redis.module';
 import { MapModule } from '../map/map.module';
@@ -40,6 +41,7 @@ import { MapModule } from '../map/map.module';
     ChatGateway,
     ChatRoomsRepository,
     MessagesRepository,
+    PresenceService,
   ],
   exports: [ChatService, ChatGateway, ChatRoomsRepository, MessagesRepository],
   controllers: [ChatController],

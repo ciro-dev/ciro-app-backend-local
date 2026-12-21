@@ -19,13 +19,17 @@ import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import * as bcrypt from 'bcrypt';
 import { AuthSessionsRepository } from './auth-sessions.repository';
-import { SessionRevokedReason } from './schemas/auth-session.schema';
+import {
+  SessionDeviceType,
+  SessionRevokedReason,
+} from './schemas/auth-session.schema';
 import {
   FamilyLink,
   FamilyLinkDocument,
 } from '../family-core/schemas/family-link.schema';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 import { watchRequiresLinkedChild } from '../family-core/allowance-errors';
+import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 
 // Load-bearing per Flutter contract (specs/009-persistent-session): the Flutter
 // client treats these two 401 message strings as the only terminal session signals.
@@ -49,6 +53,8 @@ export class AuthService {
     @Optional()
     @InjectModel(FamilyLink.name)
     private familyLinks?: Model<FamilyLinkDocument>,
+    // Ends a logged-out phone's open sockets. Optional for older test setups.
+    @Optional() private wsSessions?: WsSessionsService,
   ) {}
 
   async sendOtp(sendOtpDto: SendOtpDto): Promise<{ message: string }> {
@@ -153,20 +159,78 @@ export class AuthService {
       throw new UnauthorizedException(AUTH_ERR_REVOKED);
     }
 
+    // A token issued before phone sessions existed: move it to a session of
+    // its own and retire it, so it cannot be replayed.
+    if (this.authSessions) {
+      await this.usersService.updateRefreshToken(user._id.toString(), null);
+    }
     return this.generateAuthResponse(user);
+  }
+
+  /**
+   * Phone logout. Ends only the session the refresh token belongs to; the
+   * user's other phones and watch stay signed in. Idempotent: a session that
+   * is already revoked or rotated past this token is left as it is. An
+   * expired token still logs out (the session record is closed either way).
+   * A token issued before phone sessions clears `user.refreshToken` instead.
+   */
+  async logout(refreshToken: string, deviceToken?: string): Promise<void> {
+    let payload: { sub?: string; sid?: string; typ?: string };
+    try {
+      payload = await this.jwtService.verifyAsync(refreshToken, {
+        secret:
+          this.configService.get<string>('JWT_SECRET') || 'default-secret',
+        ignoreExpiration: true,
+      });
+    } catch {
+      throw new UnauthorizedException(AUTH_ERR_INVALID_OR_EXPIRED);
+    }
+    if (!payload.sub || payload.typ !== 'refresh') {
+      throw new UnauthorizedException(AUTH_ERR_INVALID_OR_EXPIRED);
+    }
+    const userId = payload.sub;
+
+    if (payload.sid) {
+      const revoked = await this.authSessions?.revokePhoneSession(
+        payload.sid,
+        userId,
+        this.sha256(refreshToken),
+      );
+      // Only after a real revoke: an old rotated token must not be able to
+      // drop the phone's live sockets.
+      if (revoked) this.wsSessions?.disconnectSession(payload.sid, 'logout');
+    } else {
+      const user = await this.usersService.findById(userId);
+      if (user?.refreshToken === refreshToken) {
+        await this.usersService.updateRefreshToken(userId, null);
+      }
+    }
+
+    if (deviceToken) {
+      await this.deviceTokens?.deleteTokenForUser(userId, deviceToken);
+    }
   }
 
   private sha256(value: string): string {
     return createHash('sha256').update(value).digest('hex');
   }
 
-  /** Signs an access/refresh pair that carries the session id and a unique `jti`. */
-  private async signSessionTokens(user: any, sessionId: string) {
+  /**
+   * Signs an access/refresh pair that carries the session id and a unique
+   * `jti`. Phone tokens also carry `dev: 'phone'` (see JwtStrategy); watch
+   * tokens are unchanged.
+   */
+  private async signSessionTokens(
+    user: any,
+    sessionId: string,
+    deviceType: SessionDeviceType = 'watch',
+  ) {
     const payload = {
       sub: user._id.toString(),
       phoneNumber: user.phoneNumber,
       name: user.name,
       sid: sessionId,
+      ...(deviceType === 'phone' ? { dev: 'phone' } : {}),
     };
     const accessTokenExpiresIn =
       this.configService.get<string>('JWT_ACCESS_EXPIRES_IN') || '15m';
@@ -212,14 +276,23 @@ export class AuthService {
   }
 
   /**
-   * Idempotent. Also deletes the user's `apns-watch` device tokens so a
-   * signed-out watch gets no more background pushes.
+   * Idempotent. Also disconnects the revoked watch session's open sockets
+   * (`sessionRevoked { reason }` first), and deletes the user's `apns-watch`
+   * device tokens so a signed-out watch gets no more background pushes.
    */
   async revokeDeviceSession(
     userId: string,
     reason: SessionRevokedReason,
   ): Promise<void> {
-    await this.authSessions!.revokeActiveForUser(userId, reason);
+    const revoked = await this.authSessions!.revokeActiveForUser(
+      userId,
+      reason,
+    );
+    // End the revoked watch session's open sockets (unlink, sign-out, or a
+    // new watch session replacing it).
+    for (const sessionId of revoked) {
+      this.wsSessions?.disconnectSession(sessionId, reason);
+    }
     await this.deviceTokens!.deleteByUserAndPlatform(userId, 'apns-watch');
   }
 
@@ -240,11 +313,16 @@ export class AuthService {
     if (session.refreshTokenHash !== presentedHash) {
       throw new UnauthorizedException(AUTH_ERR_REVOKED);
     }
-    const tokens = await this.signSessionTokens(user, sid);
+    const tokens = await this.signSessionTokens(
+      user,
+      sid,
+      session.deviceType ?? 'watch',
+    );
     const rotated = await this.authSessions!.rotate(
       session._id,
       presentedHash,
       this.sha256(tokens.refreshToken),
+      jwtExpiry(tokens.refreshToken),
     );
     if (!rotated) throw new UnauthorizedException(AUTH_ERR_REVOKED);
     const userObj = user.toObject();
@@ -276,7 +354,15 @@ export class AuthService {
     return this.generateAuthResponse(user);
   }
 
+  /**
+   * Tokens for a phone login (OTP, register, password login, legacy refresh).
+   * Each login gets its own `phone` session, so logging in on a second phone
+   * leaves the first one signed in. Without the sessions repository (older
+   * test setups) it falls back to the single `user.refreshToken`.
+   */
   private async generateAuthResponse(user: any) {
+    if (this.authSessions) return this.createPhoneSession(user);
+
     const payload = {
       sub: user._id.toString(),
       phoneNumber: user.phoneNumber,
@@ -313,5 +399,45 @@ export class AuthService {
       refreshToken,
       user: userObj,
     };
+  }
+
+  private async createPhoneSession(user: {
+    _id: Types.ObjectId | string;
+    toObject(): Record<string, unknown>;
+  }) {
+    const sessionId = new Types.ObjectId();
+    const tokens = await this.signSessionTokens(
+      user,
+      sessionId.toString(),
+      'phone',
+    );
+    await this.authSessions!.create(
+      user._id.toString(),
+      this.sha256(tokens.refreshToken),
+      sessionId,
+      'phone',
+      jwtExpiry(tokens.refreshToken),
+    );
+    const userObj = user.toObject();
+    delete userObj.password;
+    delete userObj.refreshToken;
+    return { ...tokens, user: userObj };
+  }
+}
+
+/**
+ * The `exp` of a JWT we just signed, or undefined if it has none. Decodes
+ * the payload only: the signature is ours.
+ */
+function jwtExpiry(token: string): Date | undefined {
+  const payload = token.split('.')[1];
+  if (!payload) return undefined;
+  try {
+    const { exp } = JSON.parse(
+      Buffer.from(payload, 'base64url').toString('utf8'),
+    ) as { exp?: unknown };
+    return typeof exp === 'number' ? new Date(exp * 1000) : undefined;
+  } catch {
+    return undefined;
   }
 }

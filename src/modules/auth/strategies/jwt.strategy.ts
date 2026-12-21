@@ -9,8 +9,10 @@ export interface JwtPayload {
   phoneNumber: string;
   /** 026 (F5): set on refresh tokens, which must never be accepted as bearer tokens. */
   typ?: string;
-  /** 026: device session id (watch). */
+  /** 026: device session id (watch, or phone since Run 7). */
   sid?: string;
+  /** Set to 'phone' on phone-session tokens; absent on watch tokens. */
+  dev?: string;
 }
 
 @Injectable()
@@ -31,7 +33,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     if (!payload.sub || payload.typ === 'refresh') {
       throw new UnauthorizedException();
     }
-    // A watch token dies the moment its session is revoked, not 15 minutes later.
+    // A session token (watch or phone) dies the moment its session is revoked
+    // (watch unlink, POST /auth/logout), not 15 minutes later.
     if (
       payload.sid &&
       this.authSessions &&
