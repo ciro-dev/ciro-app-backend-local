@@ -4,10 +4,12 @@ import {
   Inject,
   ConflictException,
   Optional,
+  Logger,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { createHash, randomUUID } from 'crypto';
+import { createHash, randomInt, randomUUID } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { SendOtpDto } from './dto/send-otp.dto';
@@ -30,6 +32,8 @@ import {
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 import { watchRequiresLinkedChild } from '../family-core/allowance-errors';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
+import { SMS_SENDER } from '../../common/sms/sms-sender.port';
+import type { SmsSender } from '../../common/sms/sms-sender.port';
 
 // Load-bearing per Flutter contract (specs/009-persistent-session): the Flutter
 // client treats these two 401 message strings as the only terminal session signals.
@@ -37,13 +41,34 @@ import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 export const AUTH_ERR_REVOKED = 'Refresh token revoked';
 export const AUTH_ERR_INVALID_OR_EXPIRED = 'Invalid or expired refresh token';
 
+/** How long a login code stays valid. The SMS text below states it in minutes. */
+const OTP_TTL_SECONDS = 180;
+
+/**
+ * Used only when SMS_PROVIDER=none: no SMS leaves the server, so testers
+ * need a code they already know.
+ */
+const DEV_OTP = '123456';
+
+/**
+ * Must match the template approved in the Taqnyat dashboard ("ciro auth sms
+ * otp") character for character, line breaks included; only the code may
+ * differ. Change both together. The code sits on its own line so it stands
+ * out: SMS is plain text, so it cannot be made bigger or bold.
+ */
+const otpMessage = (code: string) =>
+  `Your Ciro verification code is:\n${code}\nIt expires in 3 minutes. Do not share it with anyone.`;
+
 @Injectable()
 export class AuthService {
+  private readonly logger = new Logger(AuthService.name);
+
   constructor(
     private usersService: UsersService,
     private jwtService: JwtService,
     private configService: ConfigService,
     @Inject('REDIS_CLIENT') private redisClient: Redis,
+    @Inject(SMS_SENDER) private smsSender: SmsSender,
     // 026 (research R8): per-device watch sessions. Optional so the phone-only
     // flows (and their older tests) keep working without them.
     @Optional() private authSessions?: AuthSessionsRepository,
@@ -60,18 +85,25 @@ export class AuthService {
   async sendOtp(sendOtpDto: SendOtpDto): Promise<{ message: string }> {
     const { phoneNumber } = sendOtpDto;
 
-    // TODO: TEMPORARY WORKAROUND - REMOVE BEFORE PRODUCTION
-    // Hardcode OTP to 123456 and log to specific fixed email for testing
-    const otp = '123456';
-    const fixedEmail = 'zeyadmostafa201@gmail.com';
+    const otp =
+      (this.configService.get<string>('SMS_PROVIDER') ?? 'none') === 'none'
+        ? DEV_OTP
+        : randomInt(0, 1_000_000).toString().padStart(6, '0');
 
-    // Save to Redis with 3-minute expiration (180 seconds)
-    await this.redisClient.set(phoneNumber, otp, 'EX', 180);
+    // A new request replaces any earlier code for this number.
+    await this.redisClient.set(phoneNumber, otp, 'EX', OTP_TTL_SECONDS);
 
-    // In a real app, integrate SMS provider (Twilio/Firebase)
-    console.log(
-      `[OTP GENERATED] sending to fixed email: ${fixedEmail} (requested for: ${phoneNumber}), code: ${otp}`,
-    );
+    try {
+      await this.smsSender.send(phoneNumber, otpMessage(otp));
+    } catch (err) {
+      // Never report a code as sent when the provider rejected it: drop the
+      // stored code so it cannot be guessed, and tell the app to retry.
+      await this.redisClient.del(phoneNumber);
+      this.logger.warn(
+        `OTP SMS failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+      throw new ServiceUnavailableException('Failed to send OTP');
+    }
 
     return { message: 'OTP sent successfully' };
   }

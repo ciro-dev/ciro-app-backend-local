@@ -117,6 +117,37 @@ const DEV_MODULES = devModules();
           .optional()
           .allow(''),
         OPS_ALERT_WEBHOOK_URL: Joi.string().uri().optional().allow(''),
+
+        // SMS (login OTP). 'none' logs the message and uses the fixed dev
+        // code 123456; 'taqnyat' sends real SMS and needs a key and sender.
+        // 'none' is refused in production: there every login code would be
+        // the known 123456 and no SMS would ever be sent.
+        SMS_PROVIDER: Joi.string()
+          .valid('none', 'taqnyat')
+          .default('none')
+          .when('NODE_ENV', {
+            is: 'production',
+            then: Joi.string().invalid('none').required(),
+          }),
+        // `.invalid('')` is needed: the base `.allow('')` survives the
+        // conditional merge and would let an empty string satisfy `.required()`.
+        SMS_API_KEY: Joi.string()
+          .allow('')
+          .default('')
+          .when('SMS_PROVIDER', {
+            is: 'taqnyat',
+            then: Joi.string().min(1).invalid('').required(),
+          }),
+        SMS_SENDER_ID: Joi.string()
+          .allow('')
+          .default('')
+          .when('SMS_PROVIDER', {
+            is: 'taqnyat',
+            then: Joi.string().min(1).invalid('').required(),
+          }),
+        SMS_ENDPOINT_URL: Joi.string()
+          .uri()
+          .default('https://api.taqnyat.sa/v1/messages'),
       }),
     }),
 

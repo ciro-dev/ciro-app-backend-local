@@ -15,12 +15,14 @@ import {
   FamilyLink,
   FamilyLinkSchema,
 } from '../family-core/schemas/family-link.schema';
+import { SmsModule } from '../../common/sms/sms.module';
 
 @Module({
   imports: [
     UsersModule,
     PassportModule,
     NotificationsModule,
+    SmsModule,
     // 026: registers the schemas it needs directly. It must NOT import
     // FamilyCoreModule (FamilyCore → Chat → Auth would be a module cycle).
     MongooseModule.forFeature([

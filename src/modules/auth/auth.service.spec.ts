@@ -1,9 +1,14 @@
 import { Test, TestingModule } from '@nestjs/testing';
+import { SMS_SENDER } from '../../common/sms/sms-sender.port';
 import { AuthService } from './auth.service';
 import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
-import { ConflictException, UnauthorizedException } from '@nestjs/common';
+import {
+  ConflictException,
+  ServiceUnavailableException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 
 // Mock bcrypt
@@ -15,6 +20,7 @@ describe('AuthService', () => {
   let jwtService: any;
   let configService: any;
   let redisClientMock: any;
+  let smsSenderMock: { send: jest.Mock };
 
   const mockUser = {
     _id: 'user123',
@@ -63,6 +69,8 @@ describe('AuthService', () => {
       del: jest.fn(),
     };
 
+    smsSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         AuthService,
@@ -70,6 +78,7 @@ describe('AuthService', () => {
         { provide: JwtService, useValue: jwtService },
         { provide: ConfigService, useValue: configService },
         { provide: 'REDIS_CLIENT', useValue: redisClientMock },
+        { provide: SMS_SENDER, useValue: smsSenderMock },
       ],
     }).compile();
 
@@ -188,6 +197,45 @@ describe('AuthService', () => {
 
       expect(redisClientMock.set).toHaveBeenCalled();
       expect(result).toEqual({ message: 'OTP sent successfully' });
+    });
+
+    it('uses the fixed dev code when SMS_PROVIDER is none', async () => {
+      await authService.sendOtp({ phoneNumber: '+1234567890' });
+
+      expect(redisClientMock.set).toHaveBeenCalledWith(
+        '+1234567890',
+        '123456',
+        'EX',
+        180,
+      );
+      expect(smsSenderMock.send).toHaveBeenCalledWith(
+        '+1234567890',
+        'Your Ciro verification code is:\n123456\nIt expires in 3 minutes. Do not share it with anyone.',
+      );
+    });
+
+    it('sends a random 6-digit code when SMS_PROVIDER is taqnyat', async () => {
+      configService.get.mockImplementation((key: string) =>
+        key === 'SMS_PROVIDER' ? 'taqnyat' : null,
+      );
+
+      await authService.sendOtp({ phoneNumber: '+966500000000' });
+
+      const stored = redisClientMock.set.mock.calls[0][1];
+      expect(stored).toMatch(/^\d{6}$/);
+      expect(smsSenderMock.send).toHaveBeenCalledWith(
+        '+966500000000',
+        expect.stringContaining(`is:\n${stored}\n`),
+      );
+    });
+
+    it('drops the stored code and throws when the SMS fails', async () => {
+      smsSenderMock.send.mockRejectedValue(new Error('rejected'));
+
+      await expect(
+        authService.sendOtp({ phoneNumber: '+1234567890' }),
+      ).rejects.toThrow(ServiceUnavailableException);
+      expect(redisClientMock.del).toHaveBeenCalledWith('+1234567890');
     });
   });
 

@@ -5,6 +5,7 @@ import { ConfigService } from '@nestjs/config';
 import { UnauthorizedException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { Types } from 'mongoose';
+import { SMS_SENDER } from '../../common/sms/sms-sender.port';
 import { AuthService, AUTH_ERR_REVOKED } from './auth.service';
 import { AuthModule } from './auth.module';
 import { JwtStrategy } from './strategies/jwt.strategy';
@@ -102,6 +103,7 @@ describe('AuthService device sessions (026)', () => {
             del: jest.fn().mockResolvedValue(1),
           },
         },
+        { provide: SMS_SENDER, useValue: { send: jest.fn() } },
         { provide: AuthSessionsRepository, useValue: sessions },
         { provide: DeviceTokensRepository, useValue: tokens },
         { provide: getModelToken(FamilyLink.name), useValue: familyLinks },
