@@ -103,6 +103,31 @@ export class UsersController {
   }
 
   /**
+   * GET /users/ciro-id/:ciroId/:code
+   *
+   * Opens a profile link (a scanned QR code): `profileLink` ends with
+   * `/u/:ciroId/:code`. Same response as GET /users/ciro-id/:ciroId, and also
+   * 404 once the user has changed the ciroId the link was made for, even if
+   * someone else has that ciroId now.
+   *
+   * Protected: requires a valid JWT (logged-in users only).
+   */
+  @UseGuards(JwtAuthGuard)
+  @Get('ciro-id/:ciroId/:code')
+  async getByProfileLink(
+    @Request() req: AuthedRequest,
+    @Param('ciroId') ciroId: string,
+    @Param('code') code: string,
+  ) {
+    const user = await this.usersService.getByCiroId(
+      req.user.userId,
+      ciroId,
+      code,
+    );
+    return { message: 'User retrieved.', data: user };
+  }
+
+  /**
    * POST /users/me/avatar
    *
    * Multipart upload, field `file`: JPEG, PNG, WebP or HEIC, at most 5 MB.

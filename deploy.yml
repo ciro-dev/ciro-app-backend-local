@@ -17,6 +17,8 @@
 #   LIVEKIT_API_KEY, LIVEKIT_API_SECRET, LIVEKIT_WS_URL
 #   FIREBASE_SERVICE_ACCOUNT
 #   EDFAPAY_MERCHANT_ID, EDFAPAY_PASSWORD, EDFAPAY_BASE_URL
+#   ANDROID_CERT_SHA256      - optional; Android signing certificate fingerprint(s),
+#                              needed for profile links to open the Android app
 
 name: Build & Deploy to Hostinger VPS
 
@@ -167,12 +169,13 @@ jobs:
           EDFAPAY_MERCHANT_ID: ${{ secrets.EDFAPAY_MERCHANT_ID }}
           EDFAPAY_PASSWORD: ${{ secrets.EDFAPAY_PASSWORD }}
           EDFAPAY_BASE_URL: ${{ secrets.EDFAPAY_BASE_URL }}
+          ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
-          envs: GHCR_IMAGE,MONGO_ROOT_USERNAME,MONGO_ROOT_PASSWORD,MONGO_DB_NAME,JWT_SECRET,JWT_ACCESS_EXPIRES_IN,JWT_REFRESH_EXPIRES_IN,FRONTEND_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVEKIT_WS_URL,FIREBASE_SERVICE_ACCOUNT,EDFAPAY_MERCHANT_ID,EDFAPAY_PASSWORD,EDFAPAY_BASE_URL
+          envs: GHCR_IMAGE,MONGO_ROOT_USERNAME,MONGO_ROOT_PASSWORD,MONGO_DB_NAME,JWT_SECRET,JWT_ACCESS_EXPIRES_IN,JWT_REFRESH_EXPIRES_IN,FRONTEND_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVEKIT_WS_URL,FIREBASE_SERVICE_ACCOUNT,EDFAPAY_MERCHANT_ID,EDFAPAY_PASSWORD,EDFAPAY_BASE_URL,ANDROID_CERT_SHA256
           script: |
             set -euo pipefail
             cd "${{ secrets.VPS_APP_PATH }}"
@@ -198,6 +201,7 @@ jobs:
             EDFAPAY_MERCHANT_ID=${EDFAPAY_MERCHANT_ID}
             EDFAPAY_PASSWORD=${EDFAPAY_PASSWORD}
             EDFAPAY_BASE_URL=${EDFAPAY_BASE_URL}
+            ANDROID_CERT_SHA256=${ANDROID_CERT_SHA256}
             EOF
 
             # Override the base build with the pulled GHCR image.

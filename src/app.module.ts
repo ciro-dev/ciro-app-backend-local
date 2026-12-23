@@ -16,6 +16,7 @@ import { MapModule } from './modules/map/map.module';
 import { PaymentModule } from './modules/payment/payment.module';
 import { TranslationModule } from './modules/translation/translation.module';
 import { ReelsModule } from './modules/reels/reels.module';
+import { AppLinksModule } from './modules/app-links/app-links.module';
 import { FuelPricesModule } from './modules/ciro-fuel/fuel-prices/fuel-prices.module';
 import { StationsModule } from './modules/ciro-fuel/stations/stations.module';
 import { CarsModule } from './modules/ciro-fuel/cars/cars.module';
@@ -148,6 +149,13 @@ const DEV_MODULES = devModules();
         SMS_ENDPOINT_URL: Joi.string()
           .uri()
           .default('https://api.taqnyat.sa/v1/messages'),
+
+        // Links that open the app (profile QR code). Defaults are in
+        // src/modules/app-links/app-links.util.ts.
+        APP_LINK_BASE_URL: Joi.string().uri().optional().allow(''),
+        IOS_APP_ID: Joi.string().optional().allow(''),
+        ANDROID_PACKAGE_NAME: Joi.string().optional().allow(''),
+        ANDROID_CERT_SHA256: Joi.string().optional().allow(''),
       }),
     }),
 
@@ -209,6 +217,7 @@ const DEV_MODULES = devModules();
     PaymentModule,
     TranslationModule,
     ReelsModule,
+    AppLinksModule,
     FuelPricesModule,
     StationsModule,
     CarsModule,

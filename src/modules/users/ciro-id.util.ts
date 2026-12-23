@@ -1,5 +1,8 @@
 import { randomInt } from 'crypto';
 
+/** A valid `ciroId`, as stored (lowercase). */
+export const CIRO_ID_PATTERN = /^[a-z0-9_]{3,30}$/;
+
 const MAX_LENGTH = 30;
 const SUFFIX_LENGTH = 5;
 const SUFFIX_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';

@@ -10,6 +10,7 @@ import { UsersRepository } from './users.repository';
 import { PrivacyAudience, UserLanguage } from './schemas/user.schema';
 import { removeAvatarFile } from './avatar-storage';
 import { UserSettingsReader } from './settings/user-settings.reader';
+import { profileCodeFor, profileLinkFor } from '../app-links/app-links.util';
 
 // Keep tests off the disk: only the file delete is replaced.
 jest.mock('./avatar-storage', () => ({
@@ -89,6 +90,19 @@ describe('UsersService', () => {
         completionPercentage: 20,
       });
       expect(usersRepository.findProfileById).toHaveBeenCalledWith(userId);
+    });
+
+    it('adds the QR code link only when the user has a ciroId', async () => {
+      const userId = new Types.ObjectId().toString();
+      (usersRepository.findProfileById as jest.Mock)
+        .mockResolvedValueOnce({ _id: userId, ciroId: 'alice' })
+        .mockResolvedValueOnce({ _id: userId });
+
+      expect(await service.getMe(userId)).toHaveProperty(
+        'profileLink',
+        profileLinkFor(userId, 'alice'),
+      );
+      expect(await service.getMe(userId)).not.toHaveProperty('profileLink');
     });
 
     it('throws NotFoundException when the user no longer exists', async () => {
@@ -215,12 +229,15 @@ describe('UsersService', () => {
         ciroId: 'new_user_a1b2',
       });
       (usersRepository.changeCiroId as jest.Mock).mockResolvedValue({
+        _id: userId,
         ciroId: 'alice',
       });
 
       await expect(service.changeCiroId(userId, 'Alice')).resolves.toEqual({
+        _id: userId,
         ciroId: 'alice',
         completionPercentage: 20,
+        profileLink: profileLinkFor(userId, 'alice'),
       });
       expect(usersRepository.changeCiroId).toHaveBeenCalledWith(
         userId,
@@ -312,6 +329,32 @@ describe('UsersService', () => {
 
       await expect(
         service.getByCiroId(viewerId.toString(), 'nobody'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('opens a QR code only for the user it was made for, not the next owner of the ciroId', async () => {
+      const previousOwnerId = new Types.ObjectId().toString();
+      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
+        ...profile,
+        blockedUsers: [],
+      });
+      (usersRepository.findById as jest.Mock).mockResolvedValue({
+        blockedUsers: [],
+      });
+
+      await expect(
+        service.getByCiroId(
+          viewerId.toString(),
+          'Alice',
+          profileCodeFor(ownerId.toString(), 'alice'),
+        ),
+      ).resolves.toEqual(profile);
+      await expect(
+        service.getByCiroId(
+          viewerId.toString(),
+          'alice',
+          profileCodeFor(previousOwnerId, 'alice'),
+        ),
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 

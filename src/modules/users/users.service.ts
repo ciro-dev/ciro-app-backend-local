@@ -12,6 +12,7 @@ import {
   User,
   UserDocument,
 } from './schemas/user.schema';
+import type { Types } from 'mongoose';
 import * as bcrypt from 'bcrypt';
 import { EditableProfileFields, UsersRepository } from './users.repository';
 import { UpdateMeDto } from './dto/update-me.dto';
@@ -19,6 +20,7 @@ import { UpdatePrivacyDto } from './dto/update-privacy.dto';
 import { UpdateNotificationSettingsDto } from './dto/update-notification-settings.dto';
 import { AVATAR_PUBLIC_PREFIX, removeAvatarFile } from './avatar-storage';
 import { ciroIdChangeTooSoon, ciroIdTaken } from './ciro-id-errors';
+import { profileCodeFor, profileLinkFor } from '../app-links/app-links.util';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_PRIVACY,
@@ -56,12 +58,22 @@ export function profileCompletionPercentage(profile: {
   return Math.round((steps.filter(Boolean).length / steps.length) * 100);
 }
 
-function withCompletion<
-  T extends Parameters<typeof profileCompletionPercentage>[0],
->(profile: T): T & { completionPercentage: number } {
+/**
+ * Adds the computed fields of the caller's own profile. `profileLink` is what
+ * their QR code holds: it changes with the ciroId, and is absent while they
+ * have none.
+ */
+function withComputedFields<
+  T extends Parameters<typeof profileCompletionPercentage>[0] & {
+    _id: Types.ObjectId;
+  },
+>(profile: T): T & { completionPercentage: number; profileLink?: string } {
   return {
     ...profile,
     completionPercentage: profileCompletionPercentage(profile),
+    ...(profile.ciroId
+      ? { profileLink: profileLinkFor(String(profile._id), profile.ciroId) }
+      : {}),
   };
 }
 
@@ -121,15 +133,15 @@ export class UsersService {
   }
 
   /**
-   * The caller's own profile (no secrets), with `completionPercentage`.
-   * 404 if the account no longer exists.
+   * The caller's own profile (no secrets), with `completionPercentage` and
+   * `profileLink`. 404 if the account no longer exists.
    */
   async getMe(userId: string) {
     const user = await this.usersRepository.findProfileById(userId);
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return withCompletion(user);
+    return withComputedFields(user);
   }
 
   /**
@@ -167,7 +179,7 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return withCompletion(user);
+    return withComputedFields(user);
   }
 
   /**
@@ -194,7 +206,7 @@ export class UsersService {
         if ((error as { code?: number })?.code === 11000) throw ciroIdTaken();
         throw error;
       });
-    if (updated) return withCompletion(updated);
+    if (updated) return withComputedFields(updated);
 
     // Refused by the 15-day filter, or the account was deleted meanwhile
     // (then getMe throws 404). Read again: a parallel request may have made
@@ -209,13 +221,20 @@ export class UsersService {
    * `GET /users/ciro-id/:ciroId`: another user's public profile, with their
    * photo and bio privacy settings applied. 404 if there is no such user or
    * either user blocked the other.
+   *
+   * With `code` (`GET /users/ciro-id/:ciroId/:code`, a scanned profile link)
+   * also 404 if the link was made for a previous owner of this ciroId.
    */
-  async getByCiroId(viewerId: string, ciroId: string) {
-    const found = await this.usersRepository.findByCiroId(ciroId.toLowerCase());
+  async getByCiroId(viewerId: string, requestedCiroId: string, code?: string) {
+    const ciroId = requestedCiroId.toLowerCase();
+    const found = await this.usersRepository.findByCiroId(ciroId);
     if (!found) throw new NotFoundException('User not found');
 
     const { blockedUsers, ...profile } = found;
     const ownerId = String(profile._id);
+    if (code !== undefined && code !== profileCodeFor(ownerId, ciroId)) {
+      throw new NotFoundException('User not found');
+    }
     if (ownerId === viewerId) return profile;
 
     const blocked =
