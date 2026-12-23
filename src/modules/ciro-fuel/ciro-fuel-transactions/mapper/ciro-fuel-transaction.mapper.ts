@@ -6,7 +6,6 @@ import {
 } from '../interface/ciro-fuel-transaction-response.dto';
 import { CarMapper } from '../../cars/mapper/car.mapper';
 import { PaymentVerificationMapper } from '../../payment-verifications/mapper/payment-verification.mapper';
-import { PaymentVerification } from '../../payment-verifications/schemas/payment-verification.schema';
 import { Types } from 'mongoose';
 import { CiroFuelTransaction } from '../schemas/ciro-fuel-transaction.schema';
 

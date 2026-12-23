@@ -21,7 +21,9 @@ export class CreateStatusDto {
   @IsEnum(StatusContentType)
   contentType: StatusContentType;
 
-  @ValidateIf((dto) => dto.contentType === StatusContentType.TEXT)
+  @ValidateIf(
+    (dto: CreateStatusDto) => dto.contentType === StatusContentType.TEXT,
+  )
   @IsNotEmpty()
   @IsString()
   textContent?: string;
@@ -49,25 +51,29 @@ export class CreateStatusDto {
   // Device's current GPS position at the moment of posting — only required
   // for SHOW_ON_MAP, where it becomes the pin location on viewers' maps
   // (014-status-feature-integration map pin).
-  @ValidateIf((dto) => dto.privacy === StatusPrivacy.SHOW_ON_MAP)
+  @ValidateIf(
+    (dto: CreateStatusDto) => dto.privacy === StatusPrivacy.SHOW_ON_MAP,
+  )
   @IsNotEmpty()
   @IsNumber()
   @Min(-180)
   @Max(180)
   longitude?: number;
 
-  @ValidateIf((dto) => dto.privacy === StatusPrivacy.SHOW_ON_MAP)
+  @ValidateIf(
+    (dto: CreateStatusDto) => dto.privacy === StatusPrivacy.SHOW_ON_MAP,
+  )
   @IsNotEmpty()
   @IsNumber()
   @Min(-90)
   @Max(90)
   latitude?: number;
 
-  @ValidateIf((dto) => dto.privacy === StatusPrivacy.PRIVATE)
-  @Transform(({ value }) => {
+  @ValidateIf((dto: CreateStatusDto) => dto.privacy === StatusPrivacy.PRIVATE)
+  @Transform(({ value }: { value: unknown }) => {
     if (typeof value === 'string') {
       try {
-        return JSON.parse(value);
+        return JSON.parse(value) as unknown;
       } catch {
         return value;
       }

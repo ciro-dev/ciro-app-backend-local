@@ -1,4 +1,4 @@
-import { IsMongoId, IsNotEmpty, IsString, Matches } from 'class-validator';
+import { IsNotEmpty, IsString, Matches } from 'class-validator';
 import { TRANSLATION_ROOM_ID_PATTERN } from './change-target-language.dto';
 
 /** BCP-47-ish language tag, e.g. `en`, `en-US`, `zh-Hans-CN`. */

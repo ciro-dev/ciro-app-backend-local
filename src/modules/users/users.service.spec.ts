@@ -1,7 +1,21 @@
+import {
+  BadRequestException,
+  ConflictException,
+  NotFoundException,
+} from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types } from 'mongoose';
-import { UsersService } from './users.service';
+import { UsersService, profileCompletionPercentage } from './users.service';
 import { UsersRepository } from './users.repository';
+import { PrivacyAudience, UserLanguage } from './schemas/user.schema';
+import { removeAvatarFile } from './avatar-storage';
+import { UserSettingsReader } from './settings/user-settings.reader';
+
+// Keep tests off the disk: only the file delete is replaced.
+jest.mock('./avatar-storage', () => ({
+  ...jest.requireActual<typeof import('./avatar-storage')>('./avatar-storage'),
+  removeAvatarFile: jest.fn().mockResolvedValue(undefined),
+}));
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -13,9 +27,18 @@ describe('UsersService', () => {
       findByPhoneNumbers: jest.fn(),
       findMutualContactIds: jest.fn(),
       findById: jest.fn(),
+      findProfileById: jest.fn(),
+      updateProfile: jest.fn(),
+      findByCiroId: jest.fn(),
+      changeCiroId: jest.fn(),
+      replaceAvatarUrl: jest.fn(),
+      findSettings: jest.fn(),
+      updateSettings: jest.fn(),
+      updatePhoneNumber: jest.fn(),
       findManyByIds: jest.fn(),
       getNearbyUsers: jest.fn(),
     };
+    (removeAvatarFile as jest.Mock).mockClear();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -52,6 +75,479 @@ describe('UsersService', () => {
         phoneNumbers,
       );
       expect(result).toBe(matched);
+    });
+  });
+
+  describe('getMe', () => {
+    it('returns the caller profile from the repository', async () => {
+      const userId = new Types.ObjectId().toString();
+      const profile = { _id: new Types.ObjectId(userId), name: 'Alice' };
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue(profile);
+
+      await expect(service.getMe(userId)).resolves.toEqual({
+        ...profile,
+        completionPercentage: 20,
+      });
+      expect(usersRepository.findProfileById).toHaveBeenCalledWith(userId);
+    });
+
+    it('throws NotFoundException when the user no longer exists', async () => {
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.getMe(new Types.ObjectId().toString()),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('updateMe', () => {
+    it('sets only the sent fields, normalized, and returns the updated profile', async () => {
+      const userId = new Types.ObjectId().toString();
+      const updated = { _id: new Types.ObjectId(userId), name: 'Alice' };
+      (usersRepository.updateProfile as jest.Mock).mockResolvedValue(updated);
+
+      const result = await service.updateMe(userId, {
+        name: '  Alice  ',
+        email: ' Alice@Example.com ',
+      });
+
+      expect(usersRepository.updateProfile).toHaveBeenCalledWith(userId, {
+        name: 'Alice',
+        email: 'alice@example.com',
+      });
+      expect(result).toEqual({ ...updated, completionPercentage: 20 });
+    });
+
+    it('passes a language through unchanged', async () => {
+      const userId = new Types.ObjectId().toString();
+      (usersRepository.updateProfile as jest.Mock).mockResolvedValue({});
+
+      await service.updateMe(userId, { language: UserLanguage.AR });
+
+      expect(usersRepository.updateProfile).toHaveBeenCalledWith(userId, {
+        language: 'ar',
+      });
+    });
+
+    it('allows clearing avatarUrl and bio with empty strings', async () => {
+      const userId = new Types.ObjectId().toString();
+      (usersRepository.updateProfile as jest.Mock).mockResolvedValue({});
+
+      await service.updateMe(userId, { avatarUrl: '', bio: '' });
+
+      expect(usersRepository.updateProfile).toHaveBeenCalledWith(userId, {
+        avatarUrl: '',
+        bio: '',
+      });
+    });
+
+    it('returns the current profile without writing when the body is empty', async () => {
+      const userId = new Types.ObjectId().toString();
+      const profile = { _id: new Types.ObjectId(userId) };
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue(profile);
+
+      await expect(service.updateMe(userId, {})).resolves.toEqual({
+        ...profile,
+        completionPercentage: 0,
+      });
+      expect(usersRepository.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('rejects a name that is only whitespace', async () => {
+      await expect(
+        service.updateMe(new Types.ObjectId().toString(), { name: '   ' }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(usersRepository.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when the user no longer exists', async () => {
+      (usersRepository.updateProfile as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.updateMe(new Types.ObjectId().toString(), { bio: 'hi' }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('changeCiroId', () => {
+    const DAY_MS = 24 * 60 * 60 * 1000;
+    const now = new Date('2026-12-23T10:00:00.000Z');
+    const userId = new Types.ObjectId().toString();
+
+    beforeEach(() => {
+      jest.useFakeTimers().setSystemTime(now.getTime());
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it('stores the lowercase id with a 15-day cutoff and returns the profile', async () => {
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
+        ciroId: 'new_user_a1b2',
+      });
+      (usersRepository.changeCiroId as jest.Mock).mockResolvedValue({
+        ciroId: 'alice',
+      });
+
+      await expect(service.changeCiroId(userId, 'Alice')).resolves.toEqual({
+        ciroId: 'alice',
+        completionPercentage: 20,
+      });
+      expect(usersRepository.changeCiroId).toHaveBeenCalledWith(
+        userId,
+        'alice',
+        new Date(now.getTime() - 15 * DAY_MS),
+        now,
+      );
+    });
+
+    it('refuses a second change within 15 days and says when it is allowed', async () => {
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
+        ciroId: 'alice',
+        ciroIdChangedAt: new Date(now.getTime() - 14 * DAY_MS),
+      });
+      (usersRepository.changeCiroId as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.changeCiroId(userId, 'alice2'),
+      ).rejects.toMatchObject({
+        status: 409,
+        response: {
+          error: 'CIRO_ID_CHANGE_TOO_SOON',
+          data: {
+            nextChangeAt: new Date(now.getTime() + DAY_MS).toISOString(),
+          },
+        },
+      });
+    });
+
+    it('does not write when the id is the current one, in any letter case', async () => {
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
+        ciroId: 'alice',
+      });
+
+      await expect(
+        service.changeCiroId(userId, 'ALICE'),
+      ).resolves.toMatchObject({ ciroId: 'alice' });
+      expect(usersRepository.changeCiroId).not.toHaveBeenCalled();
+    });
+
+    it('maps a duplicate id to CIRO_ID_TAKEN', async () => {
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({});
+      (usersRepository.changeCiroId as jest.Mock).mockRejectedValue(
+        Object.assign(new Error('E11000 duplicate key'), { code: 11000 }),
+      );
+
+      await expect(service.changeCiroId(userId, 'taken')).rejects.toMatchObject(
+        { status: 409, response: { error: 'CIRO_ID_TAKEN' } },
+      );
+    });
+
+    it('throws NotFoundException when the user no longer exists', async () => {
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.changeCiroId(userId, 'alice'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('getByCiroId', () => {
+    const viewerId = new Types.ObjectId();
+    const ownerId = new Types.ObjectId();
+    const profile = {
+      _id: ownerId,
+      name: 'Alice',
+      ciroId: 'alice',
+      avatarUrl: '/uploads/avatars/a.jpg',
+      bio: 'Hi',
+    };
+
+    it('finds the user in any letter case, without the block list', async () => {
+      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
+        ...profile,
+        blockedUsers: [new Types.ObjectId()],
+      });
+      (usersRepository.findById as jest.Mock).mockResolvedValue({
+        blockedUsers: [],
+      });
+
+      await expect(
+        service.getByCiroId(viewerId.toString(), 'Alice'),
+      ).resolves.toEqual(profile);
+      expect(usersRepository.findByCiroId).toHaveBeenCalledWith('alice');
+    });
+
+    it('throws NotFoundException for an unknown id', async () => {
+      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.getByCiroId(viewerId.toString(), 'nobody'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it.each([
+      ['the found user blocked the viewer', [viewerId], []],
+      ['the viewer blocked the found user', [], [ownerId]],
+    ])('throws NotFoundException when %s', async (_, byOwner, byViewer) => {
+      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
+        ...profile,
+        blockedUsers: byOwner,
+      });
+      (usersRepository.findById as jest.Mock).mockResolvedValue({
+        blockedUsers: byViewer,
+      });
+
+      await expect(
+        service.getByCiroId(viewerId.toString(), 'alice'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+
+    it('hides the photo and bio the user does not show to the viewer', async () => {
+      const visibilityOf = jest.fn().mockResolvedValue({
+        profilePhoto: false,
+        about: false,
+        lastSeen: true,
+        status: true,
+      });
+      const withPrivacy = new UsersService(
+        usersRepository as unknown as UsersRepository,
+        { visibilityOf } as unknown as UserSettingsReader,
+      );
+      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
+        ...profile,
+        blockedUsers: [],
+      });
+      (usersRepository.findById as jest.Mock).mockResolvedValue({
+        blockedUsers: [],
+      });
+
+      await expect(
+        withPrivacy.getByCiroId(viewerId.toString(), 'alice'),
+      ).resolves.toEqual({ ...profile, avatarUrl: '', bio: '' });
+      expect(visibilityOf).toHaveBeenCalledWith(
+        viewerId.toString(),
+        ownerId.toString(),
+      );
+    });
+  });
+
+  describe('profileCompletionPercentage', () => {
+    it('is 0 for a fresh OTP account', () => {
+      expect(profileCompletionPercentage({ name: 'New User' })).toBe(0);
+    });
+
+    it('gives 20% per completed step', () => {
+      expect(
+        profileCompletionPercentage({
+          name: 'Alice',
+          avatarUrl: '/uploads/avatars/a.jpg',
+          bio: '   ',
+          ciroId: 'alice',
+        }),
+      ).toBe(60);
+    });
+
+    it('is 100 when every step is done', () => {
+      expect(
+        profileCompletionPercentage({
+          name: 'Alice',
+          avatarUrl: 'https://cdn.example.com/a.jpg',
+          bio: 'Hi',
+          ciroId: 'alice',
+          email: 'a@example.com',
+        }),
+      ).toBe(100);
+    });
+  });
+
+  describe('setAvatar', () => {
+    it('stores the upload path, deletes the previous avatar file and returns the profile', async () => {
+      const userId = new Types.ObjectId().toString();
+      (usersRepository.replaceAvatarUrl as jest.Mock).mockResolvedValue({
+        previousAvatarUrl: '/uploads/avatars/old.jpg',
+      });
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
+        name: 'Alice',
+        avatarUrl: '/uploads/avatars/new.jpg',
+      });
+
+      const result = await service.setAvatar(userId, 'new.jpg');
+
+      expect(usersRepository.replaceAvatarUrl).toHaveBeenCalledWith(
+        userId,
+        '/uploads/avatars/new.jpg',
+      );
+      expect(removeAvatarFile).toHaveBeenCalledWith('/uploads/avatars/old.jpg');
+      expect(removeAvatarFile).not.toHaveBeenCalledWith(
+        '/uploads/avatars/new.jpg',
+      );
+      expect(result.avatarUrl).toBe('/uploads/avatars/new.jpg');
+    });
+
+    it('deletes the new file and throws NotFoundException when the user is gone', async () => {
+      (usersRepository.replaceAvatarUrl as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.setAvatar(new Types.ObjectId().toString(), 'new.jpg'),
+      ).rejects.toBeInstanceOf(NotFoundException);
+      expect(removeAvatarFile).toHaveBeenCalledWith('/uploads/avatars/new.jpg');
+    });
+
+    it('deletes the new file when the database write fails', async () => {
+      (usersRepository.replaceAvatarUrl as jest.Mock).mockRejectedValue(
+        new Error('db down'),
+      );
+
+      await expect(
+        service.setAvatar(new Types.ObjectId().toString(), 'new.jpg'),
+      ).rejects.toThrow('db down');
+      expect(removeAvatarFile).toHaveBeenCalledWith('/uploads/avatars/new.jpg');
+    });
+  });
+
+  describe('privacy settings', () => {
+    it('fills defaults for an account that never saved privacy', async () => {
+      (usersRepository.findSettings as jest.Mock).mockResolvedValue({
+        value: undefined,
+      });
+
+      await expect(
+        service.getPrivacy(new Types.ObjectId().toString()),
+      ).resolves.toEqual({
+        lastSeen: 'contacts',
+        profilePhoto: 'everyone',
+        about: 'contacts',
+        status: 'contacts',
+      });
+    });
+
+    it('writes only the keys sent and returns all four', async () => {
+      const userId = new Types.ObjectId().toString();
+      (usersRepository.updateSettings as jest.Mock).mockResolvedValue({
+        value: { lastSeen: 'nobody' },
+      });
+
+      const result = await service.updatePrivacy(userId, {
+        lastSeen: PrivacyAudience.NOBODY,
+      });
+
+      expect(usersRepository.updateSettings).toHaveBeenCalledWith(
+        userId,
+        'privacy',
+        { lastSeen: 'nobody' },
+      );
+      expect(result).toEqual({
+        lastSeen: 'nobody',
+        profilePhoto: 'everyone',
+        about: 'contacts',
+        status: 'contacts',
+      });
+    });
+
+    it('does not write for an empty body', async () => {
+      (usersRepository.findSettings as jest.Mock).mockResolvedValue({
+        value: {},
+      });
+
+      await service.updatePrivacy(new Types.ObjectId().toString(), {});
+
+      expect(usersRepository.updateSettings).not.toHaveBeenCalled();
+    });
+
+    it('throws NotFoundException when the user is gone', async () => {
+      (usersRepository.findSettings as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.getPrivacy(new Types.ObjectId().toString()),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('notification settings', () => {
+    it('defaults every switch to on', async () => {
+      (usersRepository.findSettings as jest.Mock).mockResolvedValue({
+        value: undefined,
+      });
+
+      await expect(
+        service.getNotificationSettings(new Types.ObjectId().toString()),
+      ).resolves.toEqual({
+        messages: true,
+        calls: true,
+        status: true,
+        app: true,
+      });
+    });
+
+    it('writes only the switches sent, including false', async () => {
+      const userId = new Types.ObjectId().toString();
+      (usersRepository.updateSettings as jest.Mock).mockResolvedValue({
+        value: { calls: false },
+      });
+
+      const result = await service.updateNotificationSettings(userId, {
+        calls: false,
+      });
+
+      expect(usersRepository.updateSettings).toHaveBeenCalledWith(
+        userId,
+        'notificationSettings',
+        { calls: false },
+      );
+      expect(result).toEqual({
+        messages: true,
+        calls: false,
+        status: true,
+        app: true,
+      });
+    });
+
+    it('throws NotFoundException when the user is gone', async () => {
+      (usersRepository.updateSettings as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.updateNotificationSettings(new Types.ObjectId().toString(), {
+          app: false,
+        }),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    });
+  });
+
+  describe('changePhoneNumber', () => {
+    it('stores the new number and returns the updated user', async () => {
+      const userId = new Types.ObjectId().toString();
+      const updated = { _id: userId, phoneNumber: '+966500000002' };
+      (usersRepository.updatePhoneNumber as jest.Mock).mockResolvedValue(
+        updated,
+      );
+
+      await expect(
+        service.changePhoneNumber(userId, '+966500000002'),
+      ).resolves.toBe(updated);
+      expect(usersRepository.updatePhoneNumber).toHaveBeenCalledWith(
+        userId,
+        '+966500000002',
+      );
+    });
+
+    it('maps a duplicate number to ConflictException', async () => {
+      (usersRepository.updatePhoneNumber as jest.Mock).mockRejectedValue(
+        Object.assign(new Error('E11000 duplicate key'), { code: 11000 }),
+      );
+
+      await expect(
+        service.changePhoneNumber(new Types.ObjectId().toString(), '+1'),
+      ).rejects.toBeInstanceOf(ConflictException);
+    });
+
+    it('throws NotFoundException when the user is gone', async () => {
+      (usersRepository.updatePhoneNumber as jest.Mock).mockResolvedValue(null);
+
+      await expect(
+        service.changePhoneNumber(new Types.ObjectId().toString(), '+1'),
+      ).rejects.toBeInstanceOf(NotFoundException);
     });
   });
 

@@ -7,6 +7,7 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { PaymentService } from './payment.service';
+import type { EdfaPayWebhook } from './payment.service';
 import { ChargeDto } from './dto/charge.dto';
 import { GlobalResponseInterceptor } from '../../common/interceptors/global-response.interceptor';
 
@@ -25,7 +26,7 @@ export class PaymentController {
 
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
-  async webhook(@Body() webhookData: any) {
+  async webhook(@Body() webhookData: EdfaPayWebhook) {
     const result = await this.paymentService.handleWebhook(webhookData);
     return result;
   }

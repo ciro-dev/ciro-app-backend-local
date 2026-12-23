@@ -3,10 +3,8 @@ import {
   IsNotEmpty,
   IsArray,
   ArrayMinSize,
-  IsPhoneNumber,
   IsOptional,
   IsUrl,
-  IsMongoId,
 } from 'class-validator';
 
 export class CreateGroupDto {

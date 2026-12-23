@@ -1,6 +1,7 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { generateCiroId } from '../users/ciro-id.util';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { Reel, ReelDocument, ReelStatus } from './schemas/reel.schema';
 import { ReelLike, ReelLikeDocument } from './schemas/reel-like.schema';
@@ -31,24 +32,24 @@ const SAMPLE_VIDEO_URLS = [
 ];
 
 const CREATORS = [
-  { name: 'Lina K', username: 'lina.k', bio: 'Filmmaker. Cairo → Berlin.' },
-  { name: 'Omar R', username: 'omar', bio: 'Home cook & content creator.' },
+  { name: 'Lina K', ciroId: 'lina_k', bio: 'Filmmaker. Cairo → Berlin.' },
+  { name: 'Omar R', ciroId: 'omar', bio: 'Home cook & content creator.' },
   {
     name: 'Sara M',
-    username: 'sara.m',
+    ciroId: 'sara_m',
     bio: 'Travel diaries, one reel at a time.',
   },
   {
     name: 'Yusuf A',
-    username: 'yusuf.a',
+    ciroId: 'yusuf_a',
     bio: 'Car enthusiast. Weekend racer.',
   },
-  { name: 'Nour E', username: 'nour.e', bio: 'Music producer & DJ.' },
-  { name: 'Karim S', username: 'karim.s', bio: 'Comedy sketches, no script.' },
-  { name: 'Dina H', username: 'dina.h', bio: 'Fitness coach, 5am club.' },
+  { name: 'Nour E', ciroId: 'nour_e', bio: 'Music producer & DJ.' },
+  { name: 'Karim S', ciroId: 'karim_s', bio: 'Comedy sketches, no script.' },
+  { name: 'Dina H', ciroId: 'dina_h', bio: 'Fitness coach, 5am club.' },
   {
     name: 'Tarek B',
-    username: 'tarek.b',
+    ciroId: 'tarek_b',
     bio: 'Street photography & short films.',
   },
 ];
@@ -86,7 +87,7 @@ export class ReelsSeedService implements OnModuleInit {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    await this.backfillUsernames();
+    await this.backfillCiroIds();
     await this.backfillStatus();
 
     const existingReels = await this.reelModel.countDocuments().exec();
@@ -118,31 +119,24 @@ export class ReelsSeedService implements OnModuleInit {
     }
   }
 
-  /** Real (non-seeded) users predate `username` — backfill so they can be @mentioned/searched. */
-  private async backfillUsernames(): Promise<void> {
-    const usernameless = await this.userModel
-      .find({ username: { $exists: false } })
+  /** Real (non-seeded) users start without a `ciroId` — backfill so they can be @mentioned/searched. */
+  private async backfillCiroIds(): Promise<void> {
+    const withoutCiroId = await this.userModel
+      .find({ ciroId: { $exists: false } })
       .select('_id name')
       .exec();
-    for (const user of usernameless) {
-      const base =
-        user.name
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '.')
-          .replace(/^\.+|\.+$/g, '') || 'user';
-      let candidate = base;
-      let suffix = 1;
-
-      while (await this.userModel.exists({ username: candidate })) {
-        candidate = `${base}${suffix++}`;
+    for (const user of withoutCiroId) {
+      let candidate = generateCiroId(user.name);
+      while (await this.userModel.exists({ ciroId: candidate })) {
+        candidate = generateCiroId(user.name);
       }
-      user.username = candidate;
+      user.ciroId = candidate;
 
       await user.save();
     }
-    if (usernameless.length > 0) {
+    if (withoutCiroId.length > 0) {
       this.logger.log(
-        `Backfilled username for ${usernameless.length} existing user(s)`,
+        `Backfilled ciroId for ${withoutCiroId.length} existing user(s)`,
       );
     }
   }
@@ -153,12 +147,12 @@ export class ReelsSeedService implements OnModuleInit {
     const creators = await Promise.all(
       CREATORS.map(async (c, i) => {
         const existing = await this.userModel
-          .findOne({ username: c.username })
+          .findOne({ ciroId: c.ciroId })
           .exec();
         if (existing) return existing;
         return this.userModel.create({
           name: c.name,
-          username: c.username,
+          ciroId: c.ciroId,
           phoneNumber: `+100000000${i}`,
           bio: c.bio,
           avatarUrl: `https://picsum.photos/seed/reels-avatar-${i + 1}/200/200`,
@@ -174,7 +168,7 @@ export class ReelsSeedService implements OnModuleInit {
       const mentionTarget = creators[(i + 1) % creators.length];
       const tag1 = HASHTAG_POOL[i % HASHTAG_POOL.length];
       const tag2 = HASHTAG_POOL[(i + 3) % HASHTAG_POOL.length];
-      const description = `Reel #${i + 1} moments #${tag1} #${tag2} feat. @${mentionTarget.username}`;
+      const description = `Reel #${i + 1} moments #${tag1} #${tag2} feat. @${mentionTarget.ciroId}`;
 
       const { hashtags, mentions } = await parseHashtagsAndMentions(
         description,
@@ -190,7 +184,7 @@ export class ReelsSeedService implements OnModuleInit {
         hashtags,
         mentions: mentions.map((m) => ({
           userId: new Types.ObjectId(m.userId),
-          username: m.username,
+          ciroId: m.ciroId,
         })),
         // v3 (FR-061): demo catalog is vetted at seed time — enters
         // directly as published, never through the moderation pipeline.

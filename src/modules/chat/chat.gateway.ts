@@ -8,7 +8,7 @@ import {
   MessageBody,
   ConnectedSocket,
 } from '@nestjs/websockets';
-import { OnModuleDestroy, OnModuleInit } from '@nestjs/common';
+import { OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -43,6 +43,8 @@ import { getWsUser, installWsAuth } from '../../common/ws/ws-auth.middleware';
 import { PresenceService } from './presence.service';
 import { AuthSessionsRepository } from '../auth/auth-sessions.repository';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
+import { UserSettingsReader } from '../users/settings/user-settings.reader';
+import { PrivacyAudience } from '../users/schemas/user.schema';
 
 interface AuthenticatedSocket extends Socket {
   user?: { userId: string; phoneNumber: string };
@@ -129,7 +131,70 @@ export class ChatGateway
     private authSessions: AuthSessionsRepository,
     // Lets logout end a revoked session's open sockets.
     private wsSessions: WsSessionsService,
+    // The user's "last seen" privacy setting for presence events. Optional
+    // for older test setups: without it presence goes to every room member.
+    @Optional() private settingsReader?: UserSettingsReader,
   ) {}
+
+  /**
+   * Sends `userStatus { userId, isOnline }` to the people allowed to see
+   * [userId]'s presence (their "last seen" privacy setting):
+   * - `everyone`: every room of theirs, as before (minus [exceptSocket]'s
+   *   own copy, when given);
+   * - `contacts`: only room partners whose number is in [userId]'s address
+   *   book, through their personal `user:` rooms;
+   * - `nobody`: no one.
+   * Never throws.
+   */
+  private async emitPresence(
+    userId: string,
+    isOnline: boolean,
+    roomIds: string[],
+    exceptSocket?: AuthenticatedSocket,
+  ): Promise<void> {
+    const payload = { userId, isOnline };
+    try {
+      const audience = this.settingsReader
+        ? await this.settingsReader.audienceOf(userId, 'lastSeen')
+        : PrivacyAudience.EVERYONE;
+      if (audience === PrivacyAudience.NOBODY) return;
+      if (audience === PrivacyAudience.EVERYONE) {
+        for (const roomId of roomIds) {
+          (exceptSocket ?? this.server).to(roomId).emit('userStatus', payload);
+        }
+        return;
+      }
+      const partners = await this.chatRoomsRepository.getRoomPartnerIds(userId);
+      const contacts = await this.settingsReader!.contactIdsAmong(
+        userId,
+        partners,
+      );
+      for (const id of contacts) {
+        this.server.to(`user:${id}`).emit('userStatus', payload);
+      }
+    } catch (err) {
+      this.logger.warn(
+        `[Presence] userStatus for ${userId} failed: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * `isOnline` for a location update that goes to whole rooms: true only
+   * when [userId] shows last seen to everyone (a room broadcast cannot be
+   * filtered per viewer).
+   */
+  private async publicIsOnline(userId: string): Promise<boolean> {
+    if (!this.settingsReader) return true;
+    try {
+      return (
+        (await this.settingsReader.audienceOf(userId, 'lastSeen')) ===
+        PrivacyAudience.EVERYONE
+      );
+    } catch {
+      return false;
+    }
+  }
 
   /** 018-snap-map-realtime (FR-006a): batched fan-out reuses the room channels presence already targets. */
   onModuleInit() {
@@ -181,9 +246,11 @@ export class ChatGateway
       if (open > 0 || this.userSockets.has(userId)) return;
 
       await this.usersService.updateOnlineStatus(userId, false);
-      for (const roomId of this.userRoomIds.get(userId) ?? []) {
-        this.server.to(roomId).emit('userStatus', { userId, isOnline: false });
-      }
+      await this.emitPresence(
+        userId,
+        false,
+        this.userRoomIds.get(userId) ?? [],
+      );
       this.userRoomIds.delete(userId);
     } catch (err) {
       this.logger.warn(
@@ -354,12 +421,7 @@ export class ChatGateway
       // not just about to be shown offline (then nobody saw them leave) ---
       if (isFirstSocket && !offlinePending) {
         await this.usersService.updateOnlineStatus(user.userId, true);
-        for (const roomId of roomIds) {
-          client.to(roomId).emit('userStatus', {
-            userId: user.userId,
-            isOnline: true,
-          });
-        }
+        await this.emitPresence(user.userId, true, roomIds, client);
       }
 
       // T090: FR-038 replay active group calls so the client can show Join Call pill immediately
@@ -634,12 +696,14 @@ export class ChatGateway
     if (isGhost) return;
 
     const roomIds = this.userRoomIds.get(userId) ?? [];
+    // Whole-room fan-out: online only if shown to everyone ("last seen").
+    const isOnline = roomIds.length ? await this.publicIsOnline(userId) : true;
     for (const roomId of roomIds) {
       this.locationBatchService.enqueue(roomId, userId, {
         userId,
         longitude,
         latitude,
-        isOnline: true,
+        isOnline,
         lastUpdatedAt: lastUpdatedAt.toISOString(),
       });
     }

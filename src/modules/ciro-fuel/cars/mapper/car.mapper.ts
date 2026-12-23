@@ -89,7 +89,7 @@ export class CarMapper {
       id: toIdString(user._id),
       name: user.name,
       avatarUrl: user.avatarUrl,
-      username: user.username,
+      ciroId: user.ciroId,
     };
   }
 

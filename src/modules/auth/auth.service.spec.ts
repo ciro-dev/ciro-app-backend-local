@@ -38,11 +38,6 @@ describe('AuthService', () => {
     }),
   };
 
-  const mockTokens = {
-    accessToken: 'access-token',
-    refreshToken: 'refresh-token',
-  };
-
   beforeEach(async () => {
     usersService = {
       findByPhoneNumber: jest.fn(),

@@ -30,6 +30,7 @@ import {
 import { ResolvePrivateChatDto } from './dto/resolve-private-chat.dto';
 import { MarkDeliveredHttpDto } from './dto/mark-delivered-http.dto';
 import { SyncStatusesDto } from './dto/sync-statuses.dto';
+import type { AuthedRequest } from '../../common/types/authed-request';
 
 @UseGuards(JwtAuthGuard)
 @Controller('chat')
@@ -45,7 +46,7 @@ export class ChatController {
 
   @Get('rooms')
   async getUserRooms(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Query('limit') limit?: number,
     @Query('cursor') cursor?: string,
   ) {
@@ -75,7 +76,7 @@ export class ChatController {
   @Post('private/resolve')
   @HttpCode(HttpStatus.OK)
   async resolvePrivateChat(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Body() dto: ResolvePrivateChatDto,
   ) {
     const { roomId, room, isNew, targetId } =
@@ -177,7 +178,7 @@ export class ChatController {
       },
     }),
   )
-  async uploadFile(@UploadedFile() file: Express.Multer.File) {
+  uploadFile(@UploadedFile() file: Express.Multer.File) {
     if (!file) throw new BadRequestException('No file provided');
     return {
       fileUrl: `/uploads/${file.filename}`,
@@ -193,18 +194,24 @@ export class ChatController {
 
   @Post('block/:targetId')
   @HttpCode(HttpStatus.OK)
-  async blockUser(@Request() req: any, @Param('targetId') targetId: string) {
+  async blockUser(
+    @Request() req: AuthedRequest,
+    @Param('targetId') targetId: string,
+  ) {
     return this.chatService.blockUser(req.user.userId, targetId);
   }
 
   @Delete('block/:targetId')
   @HttpCode(HttpStatus.OK)
-  async unblockUser(@Request() req: any, @Param('targetId') targetId: string) {
+  async unblockUser(
+    @Request() req: AuthedRequest,
+    @Param('targetId') targetId: string,
+  ) {
     return this.chatService.unblockUser(req.user.userId, targetId);
   }
 
   @Get('block-list')
-  async getBlockList(@Request() req: any) {
+  async getBlockList(@Request() req: AuthedRequest) {
     return this.chatService.getBlockList(req.user.userId);
   }
 
@@ -218,15 +225,18 @@ export class ChatController {
    */
   @Post('group/create')
   @HttpCode(HttpStatus.CREATED)
-  async createGroup(@Request() req: any, @Body() dto: CreateGroupDto) {
+  async createGroup(
+    @Request() req: AuthedRequest,
+    @Body() dto: CreateGroupDto,
+  ) {
     const { userId, phoneNumber } = req.user;
     const group = await this.chatService.createGroup(phoneNumber, userId, dto);
 
     // Notify the other participants (creator already has the room in their
     // response). The gateway also joins their live sockets to the new room
     // so subsequent messages arrive immediately.
-    const otherParticipantIds = (group.participants as any[])
-      .map((p) => (p?._id ?? p)?.toString?.() ?? String(p))
+    const otherParticipantIds = (group.participants as unknown[])
+      .map((p) => participantIdOf(p))
       .filter((id) => id && id !== userId);
 
     if (otherParticipantIds.length > 0) {
@@ -250,7 +260,7 @@ export class ChatController {
   @Post('group/:roomId/add')
   @HttpCode(HttpStatus.OK)
   async addParticipants(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('roomId') roomId: string,
     @Body() dto: AddParticipantsDto,
   ) {
@@ -273,7 +283,7 @@ export class ChatController {
   @Post('group/:roomId/remove')
   @HttpCode(HttpStatus.OK)
   async removeParticipant(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('roomId') roomId: string,
     @Body() dto: RemoveParticipantDto,
   ) {
@@ -296,7 +306,10 @@ export class ChatController {
    */
   @Post('group/:roomId/leave')
   @HttpCode(HttpStatus.OK)
-  async leaveGroup(@Request() req: any, @Param('roomId') roomId: string) {
+  async leaveGroup(
+    @Request() req: AuthedRequest,
+    @Param('roomId') roomId: string,
+  ) {
     const { userId, phoneNumber } = req.user;
     return this.chatService.leaveGroup(phoneNumber, userId, roomId);
   }
@@ -309,7 +322,7 @@ export class ChatController {
   @Patch('group/:roomId')
   @HttpCode(HttpStatus.OK)
   async updateGroup(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('roomId') roomId: string,
     @Body() dto: { name?: string; avatarUrl?: string },
   ) {
@@ -326,4 +339,16 @@ export class ChatController {
     });
     return updated;
   }
+}
+
+/**
+ * A participant's id as a string, whether `participants` holds ObjectIds or
+ * populated user documents.
+ */
+function participantIdOf(p: unknown): string {
+  const ref = (p as { _id?: unknown } | null | undefined)?._id ?? p;
+  const id = (
+    ref as { toString?: () => string } | null | undefined
+  )?.toString?.();
+  return id ?? String(p);
 }

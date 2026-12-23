@@ -22,7 +22,10 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
     limit: number,
     cursor?: string,
   ): Promise<MessageDocument[]> {
-    const query: any = { chatRoomId: new Types.ObjectId(roomId) };
+    const query: {
+      chatRoomId: Types.ObjectId;
+      _id?: { $lt: Types.ObjectId };
+    } = { chatRoomId: new Types.ObjectId(roomId) };
     if (cursor) {
       query._id = { $lt: new Types.ObjectId(cursor) };
     }
@@ -143,14 +146,14 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
     clientMessageIds: string[],
     chatRoomIds: Types.ObjectId[],
   ): Promise<{ clientMessageId: string; status: MessageStatus }[]> {
-    return this.messageModel
+    return (await this.messageModel
       .find({
         clientMessageId: { $in: clientMessageIds },
         chatRoomId: { $in: chatRoomIds },
       })
       .select('clientMessageId status')
       .lean()
-      .exec() as unknown as {
+      .exec()) as unknown as {
       clientMessageId: string;
       status: MessageStatus;
     }[];

@@ -1,14 +1,14 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { User, UserDocument } from '../users/schemas/user.schema';
-import { Reel, ReelDocument, ReelStatus } from './schemas/reel.schema';
 import {
-  ReelReport,
-  ReelReportDocument,
-  ReelReportReason,
-} from './schemas/reel-report.schema';
+  ProfileVisibility,
+  UserSettingsReader,
+} from '../users/settings/user-settings.reader';
+import { Reel, ReelDocument, ReelStatus } from './schemas/reel.schema';
+import { ReelReport, ReelReportDocument } from './schemas/reel-report.schema';
 import { ReelRepost, ReelRepostDocument } from './schemas/reel-repost.schema';
 import {
   NotificationEvent,
@@ -36,11 +36,12 @@ import {
   ReelVideoRecord,
   UserSearchResultDto,
 } from './reels.repository';
+import { withCurrentCiroIds } from './reels-text.util';
 
 /** v6: one viewer-relevant reposter (followed ∪ self) for the badge stack. */
 interface RepostReposter {
   id: string;
-  username: string;
+  ciroId: string;
   name: string;
   avatarUrl: string;
 }
@@ -85,7 +86,30 @@ export class ReelsDbRepository implements ReelsRepository {
     @InjectModel(ReelRepost.name)
     private readonly repostModel: Model<ReelRepostDocument>,
     private readonly configService: ConfigService,
+    // Users' privacy settings ("profile photo", "about"). Optional for older
+    // test setups: without it every avatar and bio is shown.
+    @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
+
+  // ── Privacy (users' "profile photo" / "about" settings) ────────────────
+
+  /** What [viewerId] may see of each of [userIds]. Empty without a reader. */
+  private async privacyFor(
+    viewerId: string,
+    userIds: string[],
+  ): Promise<Map<string, ProfileVisibility>> {
+    if (!this.settingsReader || userIds.length === 0) return new Map();
+    return this.settingsReader.visibilityFor(viewerId, [...new Set(userIds)]);
+  }
+
+  /** [avatarUrl], or '' when [userId] hides their photo from this viewer. */
+  private shownAvatar(
+    privacy: Map<string, ProfileVisibility>,
+    userId: string,
+    avatarUrl: string | undefined,
+  ): string {
+    return privacy.get(userId)?.profilePhoto === false ? '' : (avatarUrl ?? '');
+  }
 
   // ── Id helpers ─────────────────────────────────────────────────────────
 
@@ -105,6 +129,15 @@ export class ReelsDbRepository implements ReelsRepository {
 
   // ── Hydration (raw docs -> ReelDto, batched to avoid N+1) ───────────────
 
+  /** Every user a page of reels shows by ciroId: creators and mentions. */
+  private creatorAndMentionedIds(reels: ReelDocument[]): Types.ObjectId[] {
+    const ids = reels.flatMap((r) => [
+      r.creatorId.toString(),
+      ...r.mentions.map((m) => m.userId.toString()),
+    ]);
+    return [...new Set(ids)].map((id) => new Types.ObjectId(id));
+  }
+
   private async hydrate(
     reels: ReelDocument[],
     viewerId: string,
@@ -114,70 +147,78 @@ export class ReelsDbRepository implements ReelsRepository {
     const creatorIds = [...new Set(reels.map((r) => r.creatorId.toString()))];
     const videoIds = reels.map((r) => r._id);
 
-    const [creators, followed, liked, saved, reposted] = await Promise.all([
-      this.userModel
-        .find({ _id: { $in: creatorIds.map((id) => new Types.ObjectId(id)) } })
-        .select('_id name username avatarUrl')
-        .lean()
-        .exec(),
-      viewerObjectId
-        ? this.followModel
-            .find({
-              followerId: viewerObjectId,
-              followeeId: {
-                $in: creatorIds.map((id) => new Types.ObjectId(id)),
-              },
-            })
-            .lean()
-            .exec()
-        : [],
-      viewerObjectId
-        ? this.likeModel
-            .find({ userId: viewerObjectId, videoId: { $in: videoIds } })
-            .lean()
-            .exec()
-        : [],
-      viewerObjectId
-        ? this.saveModel
-            .find({ userId: viewerObjectId, videoId: { $in: videoIds } })
-            .lean()
-            .exec()
-        : [],
-      // v4 (FR-073): whether the CALLER reposted this reel (drives the
-      // action-column button's active state) — independent of whether the
-      // item is a For You repost-injected copy (that's `repostedBy` below).
-      viewerObjectId
-        ? this.repostModel
-            .find({ reposterId: viewerObjectId, videoId: { $in: videoIds } })
-            .lean()
-            .exec()
-        : [],
-    ]);
+    const [users, followed, liked, saved, reposted, privacy] =
+      await Promise.all([
+        // Creators, and mentioned users for their current ciroId.
+        this.userModel
+          .find({ _id: { $in: this.creatorAndMentionedIds(reels) } })
+          .select('_id name ciroId avatarUrl')
+          .lean()
+          .exec(),
+        viewerObjectId
+          ? this.followModel
+              .find({
+                followerId: viewerObjectId,
+                followeeId: {
+                  $in: creatorIds.map((id) => new Types.ObjectId(id)),
+                },
+              })
+              .lean()
+              .exec()
+          : [],
+        viewerObjectId
+          ? this.likeModel
+              .find({ userId: viewerObjectId, videoId: { $in: videoIds } })
+              .lean()
+              .exec()
+          : [],
+        viewerObjectId
+          ? this.saveModel
+              .find({ userId: viewerObjectId, videoId: { $in: videoIds } })
+              .lean()
+              .exec()
+          : [],
+        // v4 (FR-073): whether the CALLER reposted this reel (drives the
+        // action-column button's active state) — independent of whether the
+        // item is a For You repost-injected copy (that's `repostedBy` below).
+        viewerObjectId
+          ? this.repostModel
+              .find({ reposterId: viewerObjectId, videoId: { $in: videoIds } })
+              .lean()
+              .exec()
+          : [],
+        this.privacyFor(viewerId, creatorIds),
+      ]);
 
-    const creatorById = new Map(creators.map((c) => [c._id.toString(), c]));
+    const userById = new Map(users.map((u) => [u._id.toString(), u]));
+    const currentCiroIds = new Map(
+      users.map((u) => [u._id.toString(), u.ciroId]),
+    );
     const followedSet = new Set(followed.map((f) => f.followeeId.toString()));
     const likedSet = new Set(liked.map((l) => l.videoId.toString()));
     const savedSet = new Set(saved.map((s) => s.videoId.toString()));
     const repostedSet = new Set(reposted.map((r) => r.videoId.toString()));
 
     return reels.map((r) => {
-      const creator = creatorById.get(r.creatorId.toString());
+      const creator = userById.get(r.creatorId.toString());
+      const { description, mentions } = withCurrentCiroIds(r, currentCiroIds);
       return {
         id: r._id.toString(),
         videoUrl: r.videoUrl,
         thumbnailUrl: r.thumbnailUrl,
         createdAt: (r.createdAt as Date).toISOString(),
-        description: r.description,
+        description,
         hashtags: r.hashtags,
-        mentions: r.mentions.map((m) => ({
-          userId: m.userId.toString(),
-          username: m.username,
-        })),
+        mentions,
         creator: {
           id: r.creatorId.toString(),
           name: creator?.name ?? 'Unknown',
-          username: creator?.username ?? '',
-          avatarUrl: creator?.avatarUrl ?? '',
+          ciroId: creator?.ciroId ?? '',
+          avatarUrl: this.shownAvatar(
+            privacy,
+            r.creatorId.toString(),
+            creator?.avatarUrl,
+          ),
           viewerFollowing: followedSet.has(r.creatorId.toString()),
         },
         status: r.status,
@@ -211,7 +252,7 @@ export class ReelsDbRepository implements ReelsRepository {
       hashtags: r.hashtags,
       mentions: r.mentions.map((m) => ({
         userId: m.userId.toString(),
-        username: m.username,
+        ciroId: m.ciroId,
       })),
       createdAt: (r.createdAt as Date).toISOString(),
     };
@@ -310,7 +351,7 @@ export class ReelsDbRepository implements ReelsRepository {
         .exec(),
       this.userModel
         .find({ _id: { $in: reposterIdsNeeded } })
-        .select('_id username name avatarUrl')
+        .select('_id ciroId name avatarUrl')
         .lean()
         .exec(),
     ]);
@@ -319,6 +360,7 @@ export class ReelsDbRepository implements ReelsRepository {
     const reposterById = new Map(
       reposterUsers.map((u) => [u._id.toString(), u]),
     );
+    const privacy = await this.privacyFor(viewerId, [...reposterById.keys()]);
 
     const attributions = new Map<string, RepostAttribution>();
     for (const [videoId, list] of repostsByVideo) {
@@ -331,9 +373,9 @@ export class ReelsDbRepository implements ReelsRepository {
         if (!reposter) continue;
         relevant.push({
           id: reposterId,
-          username: reposter.username ?? '',
+          ciroId: reposter.ciroId ?? '',
           name: reposter.name,
-          avatarUrl: reposter.avatarUrl ?? '',
+          avatarUrl: this.shownAvatar(privacy, reposterId, reposter.avatarUrl),
         });
       }
       if (relevant.length === 0) continue;
@@ -354,7 +396,7 @@ export class ReelsDbRepository implements ReelsRepository {
     thumbnailUrl: string;
     description: string;
     hashtags: string[];
-    mentions: { userId: string; username: string }[];
+    mentions: { userId: string; ciroId: string }[];
   }): Promise<ReelDto> {
     const doc = await this.reelModel.create({
       creatorId: new Types.ObjectId(params.creatorId),
@@ -364,7 +406,7 @@ export class ReelsDbRepository implements ReelsRepository {
       hashtags: params.hashtags,
       mentions: params.mentions.map((m) => ({
         userId: new Types.ObjectId(m.userId),
-        username: m.username,
+        ciroId: m.ciroId,
       })),
       status: ReelStatus.PENDING_MODERATION,
     });
@@ -607,7 +649,12 @@ export class ReelsDbRepository implements ReelsRepository {
 
   async listComments(
     id: string,
-    params: { cursor?: string; limit: number; excludeAuthorIds: string[] },
+    params: {
+      viewerId: string;
+      cursor?: string;
+      limit: number;
+      excludeAuthorIds: string[];
+    },
   ): Promise<{
     items: CommentDto[];
     nextCursor: string | null;
@@ -639,11 +686,16 @@ export class ReelsDbRepository implements ReelsRepository {
       .exec();
 
     const authorIds = [...new Set(docs.map((d) => d.authorId.toString()))];
-    const authors = await this.userModel
-      .find({ _id: { $in: authorIds.map((aid) => new Types.ObjectId(aid)) } })
-      .select('_id name avatarUrl')
-      .lean()
-      .exec();
+    const [authors, privacy] = await Promise.all([
+      this.userModel
+        .find({
+          _id: { $in: authorIds.map((aid) => new Types.ObjectId(aid)) },
+        })
+        .select('_id name avatarUrl')
+        .lean()
+        .exec(),
+      this.privacyFor(params.viewerId, authorIds),
+    ]);
     const authorById = new Map(authors.map((a) => [a._id.toString(), a]));
 
     const nextOffset = offset + params.limit;
@@ -654,7 +706,11 @@ export class ReelsDbRepository implements ReelsRepository {
           id: c._id.toString(),
           authorId: c.authorId.toString(),
           authorName: author?.name ?? 'Unknown',
-          authorAvatarUrl: author?.avatarUrl ?? '',
+          authorAvatarUrl: this.shownAvatar(
+            privacy,
+            c.authorId.toString(),
+            author?.avatarUrl,
+          ),
           text: c.text,
           createdAt: (c.createdAt as Date).toISOString(),
         };
@@ -753,14 +809,16 @@ export class ReelsDbRepository implements ReelsRepository {
             .exec(),
         )
       : false;
+    const privacy = await this.privacyFor(viewerId, [userId]);
+    const shown = privacy.get(userId);
 
     return {
       user: {
         id: user._id.toString(),
         name: user.name,
-        username: user.username ?? '',
-        avatarUrl: user.avatarUrl ?? '',
-        bio: user.bio ?? '',
+        ciroId: user.ciroId ?? '',
+        avatarUrl: this.shownAvatar(privacy, userId, user.avatarUrl),
+        bio: shown?.about === false ? '' : (user.bio ?? ''),
       },
       stats: {
         followers: user.followersCount,
@@ -983,14 +1041,19 @@ export class ReelsDbRepository implements ReelsRepository {
     // same video — so it matches the For You "N reposted" stack everywhere.
     const ownerUser = await this.userModel
       .findById(reposterId)
-      .select('username name avatarUrl')
+      .select('ciroId name avatarUrl')
       .lean()
       .exec();
+    const ownerPrivacy = await this.privacyFor(viewerId, [targetUserId]);
     const ownerReposter: RepostReposter = {
       id: targetUserId,
-      username: ownerUser?.username ?? '',
+      ciroId: ownerUser?.ciroId ?? '',
       name: ownerUser?.name ?? '',
-      avatarUrl: ownerUser?.avatarUrl ?? '',
+      avatarUrl: this.shownAvatar(
+        ownerPrivacy,
+        targetUserId,
+        ownerUser?.avatarUrl,
+      ),
     };
     const relevant = await this.getRelevantRepostersForVideos(
       viewerId,
@@ -1063,11 +1126,12 @@ export class ReelsDbRepository implements ReelsRepository {
     ].map((id) => this.toObjectId(id));
     const users = await this.userModel
       .find({ _id: { $in: neededUserIds } })
-      .select('username name avatarUrl')
+      .select('ciroId name avatarUrl')
       .lean()
       .exec();
     const userById = new Map(users.map((u) => [u._id.toString(), u]));
     const excludeSet = new Set(excludeCreatorIds);
+    const privacy = await this.privacyFor(viewerId, [...userById.keys()]);
 
     const byVideo = new Map<string, RepostReposter[]>();
     for (const r of reposts) {
@@ -1079,9 +1143,9 @@ export class ReelsDbRepository implements ReelsRepository {
       const list = byVideo.get(videoId);
       const entry: RepostReposter = {
         id: reposterId,
-        username: u.username ?? '',
+        ciroId: u.ciroId ?? '',
         name: u.name,
-        avatarUrl: u.avatarUrl ?? '',
+        avatarUrl: this.shownAvatar(privacy, reposterId, u.avatarUrl),
       };
       if (list) {
         list.push(entry);
@@ -1136,7 +1200,7 @@ export class ReelsDbRepository implements ReelsRepository {
     const filter = {
       _id: { $nin: excludeIds },
       $or: [
-        { username: { $regex: escaped, $options: 'i' } },
+        { ciroId: { $regex: escaped, $options: 'i' } },
         { name: { $regex: escaped, $options: 'i' } },
       ],
     };
@@ -1161,14 +1225,18 @@ export class ReelsDbRepository implements ReelsRepository {
           .exec()
       : [];
     const followedSet = new Set(followed.map((f) => f.followeeId.toString()));
+    const privacy = await this.privacyFor(
+      params.viewerId,
+      docs.map((d) => d._id.toString()),
+    );
 
     const nextOffset = offset + params.limit;
     return {
       items: docs.map((u) => ({
         id: u._id.toString(),
-        username: u.username ?? '',
+        ciroId: u.ciroId ?? '',
         name: u.name,
-        avatarUrl: u.avatarUrl ?? '',
+        avatarUrl: this.shownAvatar(privacy, u._id.toString(), u.avatarUrl),
         viewerFollowing: followedSet.has(u._id.toString()),
       })),
       nextCursor: nextOffset < total ? String(nextOffset) : null,
@@ -1214,19 +1282,20 @@ export class ReelsDbRepository implements ReelsRepository {
 
     const users = await this.userModel
       .find({ _id: { $in: follows.map((f) => f.followeeId) } })
-      .select('username name avatarUrl')
+      .select('ciroId name avatarUrl')
       .lean()
       .exec();
     const userById = new Map(users.map((u) => [u._id.toString(), u]));
+    const privacy = await this.privacyFor(params.viewerId, orderedFolloweeIds);
 
     const items: FollowedUserDto[] = orderedFolloweeIds
       .map((id) => userById.get(id))
       .filter((u): u is NonNullable<typeof u> => u !== undefined)
       .map((u) => ({
         id: u._id.toString(),
-        username: u.username ?? '',
+        ciroId: u.ciroId ?? '',
         name: u.name,
-        avatarUrl: u.avatarUrl ?? '',
+        avatarUrl: this.shownAvatar(privacy, u._id.toString(), u.avatarUrl),
       }));
 
     const nextOffset = offset + params.limit;
@@ -1284,19 +1353,20 @@ export class ReelsDbRepository implements ReelsRepository {
 
     const users = await this.userModel
       .find({ _id: { $in: reposts.map((r) => r.reposterId) } })
-      .select('username name avatarUrl')
+      .select('ciroId name avatarUrl')
       .lean()
       .exec();
     const userById = new Map(users.map((u) => [u._id.toString(), u]));
+    const privacy = await this.privacyFor(params.viewerId, orderedReposterIds);
 
     const items: FollowedUserDto[] = orderedReposterIds
       .map((id) => userById.get(id))
       .filter((u): u is NonNullable<typeof u> => u !== undefined)
       .map((u) => ({
         id: u._id.toString(),
-        username: u.username ?? '',
+        ciroId: u.ciroId ?? '',
         name: u.name,
-        avatarUrl: u.avatarUrl ?? '',
+        avatarUrl: this.shownAvatar(privacy, u._id.toString(), u.avatarUrl),
       }));
 
     const nextOffset = offset + params.limit;
@@ -1403,8 +1473,7 @@ export class ReelsDbRepository implements ReelsRepository {
         reporterId: userId,
         reason,
         // Only `other` carries a custom reason (data-model.md v4: "absent otherwise").
-        customReason:
-          reason === ReelReportReason.OTHER ? customReason : undefined,
+        customReason: reason === 'other' ? customReason : undefined,
       });
     } catch {
       // Duplicate-key race — another request already recorded this
@@ -1465,11 +1534,10 @@ export class ReelsDbRepository implements ReelsRepository {
       .exec();
 
     const reelIds = docs.map((d) => d._id);
-    const creatorIds = [...new Set(docs.map((d) => d.creatorId.toString()))];
-    const [creators, reports] = await Promise.all([
+    const [users, reports] = await Promise.all([
       this.userModel
-        .find({ _id: { $in: creatorIds.map((id) => new Types.ObjectId(id)) } })
-        .select('_id username')
+        .find({ _id: { $in: this.creatorAndMentionedIds(docs) } })
+        .select('_id ciroId')
         .lean()
         .exec(),
       this.reportModel
@@ -1478,7 +1546,9 @@ export class ReelsDbRepository implements ReelsRepository {
         .lean()
         .exec(),
     ]);
-    const creatorById = new Map(creators.map((c) => [c._id.toString(), c]));
+    const currentCiroIds = new Map(
+      users.map((u) => [u._id.toString(), u.ciroId]),
+    );
     const reportsByVideo = new Map<string, typeof reports>();
     for (const r of reports) {
       const key = r.videoId.toString();
@@ -1493,11 +1563,11 @@ export class ReelsDbRepository implements ReelsRepository {
         id: d._id.toString(),
         creator: {
           id: d.creatorId.toString(),
-          username: creatorById.get(d.creatorId.toString())?.username ?? '',
+          ciroId: currentCiroIds.get(d.creatorId.toString()) ?? '',
         },
         videoUrl: d.videoUrl,
         thumbnailUrl: d.thumbnailUrl,
-        description: d.description,
+        description: withCurrentCiroIds(d, currentCiroIds).description,
         hiddenAt: (d.updatedAt as Date).toISOString(),
         reportsCount: d.reportsCount,
         reports: (reportsByVideo.get(d._id.toString()) ?? []).map((r) => ({

@@ -119,11 +119,11 @@ describe('ReelsService', () => {
       // jest.fn() properties and Jest's asymmetric matchers are not
       // `this`-bound / are typed `any` by design — both are known
       // typescript-eslint false positives on jest mocks, not real issues.
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(repository.listFeed).toHaveBeenCalledWith(
         expect.objectContaining({
           viewerId,
-          // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment
+
           excludeCreatorIds: expect.arrayContaining([otherId]),
         }),
       );
@@ -158,7 +158,6 @@ describe('ReelsService', () => {
 
       await service.toggleLike(reelId, viewerId);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(notifications.notifyReelLike).toHaveBeenCalledWith({
         actorId: viewerId,
         recipientId: otherId,
@@ -184,7 +183,6 @@ describe('ReelsService', () => {
 
       await service.toggleLike(reelId, viewerId);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(notifications.notifyReelLike).not.toHaveBeenCalled();
     });
 
@@ -205,7 +203,6 @@ describe('ReelsService', () => {
 
       await service.toggleFollow(otherId, viewerId);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(notifications.notifyNewFollower).toHaveBeenCalledWith({
         actorId: viewerId,
         recipientId: otherId,
@@ -220,7 +217,6 @@ describe('ReelsService', () => {
 
       await service.toggleFollow(otherId, viewerId);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(notifications.notifyNewFollower).not.toHaveBeenCalled();
     });
 
@@ -428,7 +424,7 @@ describe('ReelsService', () => {
     // v5 (FR-084): mention-suggestion source.
     it('getFollowingUsers defaults to limit 50 and forwards the block set + repository page', async () => {
       const page = {
-        items: [{ id: otherId, username: 'sara', name: 'Sara', avatarUrl: '' }],
+        items: [{ id: otherId, ciroId: 'sara', name: 'Sara', avatarUrl: '' }],
         nextCursor: null,
       };
       repository.getFollowingUsers.mockResolvedValue(page);

@@ -1,7 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
 
-export type SessionRevokedReason = 'replaced' | 'logout' | 'unlinked';
+export type SessionRevokedReason =
+  | 'replaced'
+  | 'logout'
+  | 'unlinked'
+  // The user changed their phone number on another phone.
+  | 'phone_changed';
 
 export type SessionDeviceType = 'watch' | 'phone';
 
@@ -38,7 +43,10 @@ export class AuthSession {
   })
   status: 'active' | 'revoked';
 
-  @Prop({ type: String, enum: ['replaced', 'logout', 'unlinked'] })
+  @Prop({
+    type: String,
+    enum: ['replaced', 'logout', 'unlinked', 'phone_changed'],
+  })
   revokedReason?: SessionRevokedReason;
 
   @Prop({ type: Date })

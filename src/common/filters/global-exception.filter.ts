@@ -29,11 +29,16 @@ export class GlobalExceptionFilter implements ExceptionFilter {
         typeof exceptionResponse === 'object' &&
         exceptionResponse !== null
       ) {
+        const body = exceptionResponse as {
+          message?: string;
+          error?: string;
+          data?: unknown;
+        };
         // Typical structure from NestJS ValidationPipe errors
-        message = (exceptionResponse as any).message || exception.message;
-        errorType = (exceptionResponse as any).error || exception.name;
+        message = body.message || exception.message;
+        errorType = body.error || exception.name;
         // 026: some errors carry data the client needs (the pending or current request in 409s).
-        data = (exceptionResponse as any).data;
+        data = body.data;
       }
     } else if (exception instanceof Error) {
       // Unhandled errors (e.g. DB disconnects, logic flaws)

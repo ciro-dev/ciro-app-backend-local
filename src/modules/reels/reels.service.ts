@@ -183,6 +183,7 @@ export class ReelsService {
   async getComments(id: string, viewerId: string, query: CommentsQueryDto) {
     const excludeAuthorIds = await this.getBlockSet(viewerId);
     const result = await this.repository.listComments(id, {
+      viewerId,
       cursor: query.cursor,
       limit: query.limit ?? 20,
       excludeAuthorIds,
@@ -288,7 +289,7 @@ export class ReelsService {
     });
   }
 
-  /** FR-057: username/name substring search, excludes caller + block set (FR-059). */
+  /** FR-057: ciroId/name substring search, excludes caller + block set (FR-059). */
   async searchUsers(viewerId: string, query: SearchQueryDto) {
     const excludeUserIds = await this.getBlockSet(viewerId);
     return this.repository.searchUsers({

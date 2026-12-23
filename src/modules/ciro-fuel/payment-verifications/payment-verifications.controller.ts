@@ -144,7 +144,9 @@ export class PaymentVerificationsController {
   ) {
     return this.paymentVerificationsService
       .getReviewForOwner(id, req.user.userId)
-      .then(PaymentVerificationMapper.toResponseDto);
+      .then((verification) =>
+        PaymentVerificationMapper.toResponseDto(verification),
+      );
   }
 
   @Get(':id')
@@ -280,7 +282,9 @@ export class PaymentVerificationsController {
   ) {
     return this.paymentVerificationsService
       .requestManualReview(id, req.user.userId, dto)
-      .then(PaymentVerificationMapper.toResponseDto);
+      .then((verification) =>
+        PaymentVerificationMapper.toResponseDto(verification),
+      );
   }
 
   /** Car owner: approve with the liters read from the pump photo. */
@@ -293,7 +297,9 @@ export class PaymentVerificationsController {
   ) {
     return this.paymentVerificationsService
       .approveManualReview(id, req.user.userId, dto)
-      .then(PaymentVerificationMapper.toResponseDto);
+      .then((verification) =>
+        PaymentVerificationMapper.toResponseDto(verification),
+      );
   }
 
   /** Car owner: reject; nothing is charged. */
@@ -306,6 +312,8 @@ export class PaymentVerificationsController {
   ) {
     return this.paymentVerificationsService
       .rejectManualReview(id, req.user.userId, dto)
-      .then(PaymentVerificationMapper.toResponseDto);
+      .then((verification) =>
+        PaymentVerificationMapper.toResponseDto(verification),
+      );
   }
 }

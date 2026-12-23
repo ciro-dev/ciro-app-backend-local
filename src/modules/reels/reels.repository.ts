@@ -10,14 +10,14 @@
 export interface ReelCreatorRecord {
   id: string;
   name: string;
-  username: string;
+  ciroId: string;
   avatarUrl: string;
   bio: string;
 }
 
 export interface ReelMentionRecord {
   userId: string;
-  username: string;
+  ciroId: string;
 }
 
 export interface ReelVideoRecord {
@@ -50,7 +50,7 @@ export interface ReelDto {
   creator: {
     id: string;
     name: string;
-    username: string;
+    ciroId: string;
     avatarUrl: string;
     viewerFollowing: boolean;
   };
@@ -67,7 +67,7 @@ export interface ReelDto {
   // profile Reposts-list items). The primary/most-recent relevant reposter.
   repostedBy: {
     id: string;
-    username: string;
+    ciroId: string;
     name: string;
     avatarUrl: string;
   } | null;
@@ -78,7 +78,7 @@ export interface ReelDto {
   repostersCount: number;
   topReposters: {
     id: string;
-    username: string;
+    ciroId: string;
     name: string;
     avatarUrl: string;
   }[];
@@ -100,7 +100,7 @@ export interface CreatorProfileDto {
   user: {
     id: string;
     name: string;
-    username: string;
+    ciroId: string;
     avatarUrl: string;
     bio: string;
   };
@@ -118,7 +118,7 @@ export interface CreatorProfileDto {
 
 export interface UserSearchResultDto {
   id: string;
-  username: string;
+  ciroId: string;
   name: string;
   avatarUrl: string;
   viewerFollowing: boolean;
@@ -127,7 +127,7 @@ export interface UserSearchResultDto {
 /** v5 (FR-084): a followee entry for the mention-suggestion overlay. */
 export interface FollowedUserDto {
   id: string;
-  username: string;
+  ciroId: string;
   name: string;
   avatarUrl: string;
 }
@@ -153,7 +153,7 @@ export interface AdminReportSummary {
 /** v4 (FR-071): admin-only shape — never reaches a normal user-facing DTO. */
 export interface AdminHiddenReelDto {
   id: string;
-  creator: { id: string; username: string };
+  creator: { id: string; ciroId: string };
   videoUrl: string;
   thumbnailUrl: string;
   description: string;
@@ -178,7 +178,7 @@ export interface ReelsRepository {
     thumbnailUrl: string;
     description: string;
     hashtags: string[];
-    mentions: { userId: string; username: string }[];
+    mentions: { userId: string; ciroId: string }[];
   }): Promise<ReelDto>;
 
   /**
@@ -213,7 +213,13 @@ export interface ReelsRepository {
 
   listComments(
     id: string,
-    params: { cursor?: string; limit: number; excludeAuthorIds: string[] },
+    params: {
+      /** For the comment authors' privacy settings (avatar). */
+      viewerId: string;
+      cursor?: string;
+      limit: number;
+      excludeAuthorIds: string[];
+    },
   ): Promise<{
     items: CommentDto[];
     nextCursor: string | null;
@@ -284,7 +290,7 @@ export interface ReelsRepository {
     excludeCreatorIds: string[];
   }): Promise<{ items: ReelDto[]; nextCursor: string | null }>;
 
-  /** FR-057: users whose username/name contain `q`, excluding the caller + block set. */
+  /** FR-057: users whose ciroId/name contain `q`, excluding the caller + block set. */
   searchUsers(params: {
     viewerId: string;
     q: string;

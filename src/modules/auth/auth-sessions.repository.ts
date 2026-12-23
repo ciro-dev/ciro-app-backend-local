@@ -190,6 +190,75 @@ export class AuthSessionsRepository implements OnModuleInit {
     return res.modifiedCount > 0;
   }
 
+  /**
+   * Phone-number change: revokes every active phone session of the user
+   * except [keepSessionId] (the phone that made the change). Returns the ids
+   * that were active, so their open sockets can be ended. Watch sessions are
+   * left alone.
+   */
+  async revokeOtherPhoneSessions(
+    userId: string,
+    keepSessionId: string | undefined,
+    reason: SessionRevokedReason,
+  ): Promise<string[]> {
+    const filter = {
+      userId: new Types.ObjectId(userId),
+      deviceType: 'phone',
+      status: 'active',
+      ...(keepSessionId && Types.ObjectId.isValid(keepSessionId)
+        ? { _id: { $ne: new Types.ObjectId(keepSessionId) } }
+        : {}),
+    };
+    // Same read-then-revoke order as revokeActiveForUser.
+    const active = await this.model
+      .find(filter, { _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    await this.model
+      .updateMany(filter, {
+        $set: {
+          status: 'revoked',
+          revokedReason: reason,
+          revokedAt: new Date(),
+        },
+      })
+      .exec();
+    return active.map((s) => s._id.toString());
+  }
+
+  /**
+   * Re-issues an active phone session's refresh token without the old one
+   * (phone-number change: the caller is authenticated by its access token).
+   * The old refresh token stops working. Returns false if the session is no
+   * longer an active phone session of this user.
+   */
+  async replacePhoneRefreshHash(
+    id: string,
+    userId: string,
+    newHash: string,
+    expiresAt?: Date,
+  ): Promise<boolean> {
+    if (!Types.ObjectId.isValid(id)) return false;
+    const res = await this.model
+      .updateOne(
+        {
+          _id: new Types.ObjectId(id),
+          userId: new Types.ObjectId(userId),
+          deviceType: 'phone',
+          status: 'active',
+        },
+        {
+          $set: {
+            refreshTokenHash: newHash,
+            lastRefreshedAt: new Date(),
+            ...(expiresAt ? { expiresAt } : {}),
+          },
+        },
+      )
+      .exec();
+    return res.matchedCount > 0;
+  }
+
   async isActive(id: string): Promise<boolean> {
     const doc = await this.findById(id);
     return doc?.status === 'active';

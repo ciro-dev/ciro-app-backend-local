@@ -1,4 +1,4 @@
-import { IsMongoId, IsNotEmpty, IsString, Matches } from 'class-validator';
+import { IsNotEmpty, IsString, Matches } from 'class-validator';
 import { BCP47_PATTERN } from './subscribe-translation.dto';
 
 /** A ChatRoom ObjectId, or a 1-to-1 LiveKit call room `call_<callerId>_<receiverId>`. */

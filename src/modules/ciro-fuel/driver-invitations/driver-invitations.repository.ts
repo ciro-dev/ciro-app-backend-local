@@ -89,7 +89,7 @@ export class DriverInvitationsRepository implements OnModuleInit {
     return this.driverInvitationsModel
       .find({ driver: new Types.ObjectId(driverId) })
       .sort({ createdAt: -1, _id: -1 })
-      .populate('owner', 'name avatarUrl username')
+      .populate('owner', 'name avatarUrl ciroId')
       .populate('car')
       .lean<DriverInvitationLean[]>()
       .exec();
@@ -100,7 +100,7 @@ export class DriverInvitationsRepository implements OnModuleInit {
     return this.driverInvitationsModel
       .find({ owner: new Types.ObjectId(ownerId) })
       .sort({ createdAt: -1, _id: -1 })
-      .populate('driver', 'name avatarUrl username')
+      .populate('driver', 'name avatarUrl ciroId')
       .populate('car')
       .lean<DriverInvitationLean[]>()
       .exec();

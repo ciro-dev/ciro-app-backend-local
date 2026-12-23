@@ -228,6 +228,88 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
     });
   });
 
+  describe('notification settings (/users/me/notification-settings)', () => {
+    const tokens = [
+      { token: 'phone-1', platform: 'fcm', locale: 'en' },
+      { token: 'watch-1', platform: 'apns-watch', locale: 'en' },
+    ];
+    const makeGated = (enabled: Record<string, boolean>) => {
+      const apns = { sendBackground: jest.fn().mockResolvedValue('sent') };
+      const reader = {
+        pushEnabled: jest.fn((_userId: string, category: string) =>
+          Promise.resolve(enabled[category] !== false),
+        ),
+      };
+      const service = new PushService(
+        {
+          getTokens: jest.fn().mockResolvedValue(tokens),
+        } as unknown as DeviceTokensRepository,
+        apns as never,
+        reader as never,
+      );
+      return { service, apns, reader };
+    };
+    const message = {
+      type: 't',
+      data: { childId: 'c1' },
+      render: () => ({ title: 'a', body: 'b' }),
+    };
+
+    beforeEach(() => send.mockClear());
+
+    it('sendToUser checks the `app` switch by default and skips the phone when it is off', async () => {
+      const { service, reader } = makeGated({ app: false });
+      await service.sendToUser('u1', message, { audience: 'phone' });
+      expect(reader.pushEnabled).toHaveBeenCalledWith('u1', 'app');
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('sendToUser uses the category it is given', async () => {
+      const { service, reader } = makeGated({ app: false });
+      await service.sendToUser('u1', message, {
+        audience: 'phone',
+        category: 'messages',
+      });
+      expect(reader.pushEnabled).toHaveBeenCalledWith('u1', 'messages');
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+
+    it('never gates the watch background refresh', async () => {
+      const { service, apns } = makeGated({ app: false });
+      await service.sendToUser('u1', message, { audience: 'all' });
+      expect(send).not.toHaveBeenCalled();
+      expect(apns.sendBackground).toHaveBeenCalledTimes(1);
+    });
+
+    it('notifyOfflineUser sends nothing when `messages` is off', async () => {
+      const { service, reader } = makeGated({ messages: false });
+      await service.notifyOfflineUser('u1', { content: 'hi', roomId: 'r1' });
+      expect(reader.pushEnabled).toHaveBeenCalledWith('u1', 'messages');
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('notifyStatusReaction sends nothing when `status` is off', async () => {
+      const { service } = makeGated({ status: false });
+      await service.notifyStatusReaction('u1', {
+        reactorName: 'A',
+        statusId: 's1',
+      });
+      expect(send).not.toHaveBeenCalled();
+    });
+
+    it('notifyStatusReaction sends to phones only when `status` is on', async () => {
+      const { service } = makeGated({});
+      await service.notifyStatusReaction('u1', {
+        reactorName: 'A',
+        statusId: 's1',
+      });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ token: 'phone-1' }),
+      );
+    });
+  });
+
   it('stringifyData drops null/undefined and stringifies values', () => {
     expect(stringifyData('x', { a: 1, b: null, c: true })).toEqual({
       type: 'x',

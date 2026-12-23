@@ -108,7 +108,7 @@ describe('ws-auth middleware', () => {
       expect(isActive).toHaveBeenCalledWith('s1');
       expect(getWsUser(socket)).toEqual({ userId: 'u1', phoneNumber: '+1' });
       // So that logout can find and disconnect it.
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(socket.join).toHaveBeenCalledWith('session:s1');
     });
 
@@ -121,7 +121,7 @@ describe('ws-auth middleware', () => {
         WS_AUTH_UNAUTHORIZED,
       );
       expect(getWsUser(socket)).toBeUndefined();
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(socket.join).not.toHaveBeenCalled();
     });
 
@@ -132,7 +132,7 @@ describe('ws-auth middleware', () => {
 
       expect(await runWith(withSessions(isActive), socket)).toBeUndefined();
       expect(isActive).not.toHaveBeenCalled();
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(socket.join).not.toHaveBeenCalled();
     });
 

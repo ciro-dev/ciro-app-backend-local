@@ -14,6 +14,31 @@ import {
   StatusPrivacy,
 } from '../status/schemas/status.schema';
 
+/** Profile fields the user may change through `PUT /users/me`. */
+export type EditableProfileFields = Partial<
+  Pick<User, 'name' | 'bio' | 'avatarUrl' | 'email' | 'language'>
+>;
+
+/** User sub-documents edited through their own `/users/me/...` routes. */
+export type SettingsField = 'privacy' | 'notificationSettings';
+
+/** A settings sub-document from a lean read; possibly partial or missing. */
+function settingsOf<K extends SettingsField>(
+  user: object,
+  field: K,
+): Partial<User[K]> | undefined {
+  return (user as Partial<Pick<User, K>>)[field];
+}
+
+/** Fields of the caller's own profile (`GET`/`PUT /users/me`). */
+const OWN_PROFILE_PROJECTION =
+  '_id name phoneNumber email avatarUrl ciroId ciroIdChangedAt bio language ' +
+  'followersCount followingCount totalLikes isPhoneVerified isOnline ' +
+  'isGhostMode isSharingLocation ' +
+  'subscription.tier subscription.status ' +
+  'subscription.translationSecondsBalance subscription.expiresAt ' +
+  'createdAt updatedAt';
+
 @Injectable()
 export class UsersRepository extends BaseRepository<UserDocument> {
   constructor(
@@ -44,6 +69,156 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .find({ phoneNumber: { $in: phoneNumbers } })
       .select('_id name phoneNumber avatarUrl isOnline updatedAt')
       .lean()
+      .exec();
+  }
+
+  /**
+   * The caller's own profile for `GET /users/me`.
+   * SECURITY: secrets and internal lists are never projected: password,
+   * refreshToken, fcmToken, subscription.paymentCustomerId, syncedContacts,
+   * blockedUsers and defaultStatusAudience stay out.
+   */
+  async findProfileById(id: string) {
+    return this.userModel
+      .findById(id)
+      .select(OWN_PROFILE_PROJECTION)
+      .lean()
+      .exec();
+  }
+
+  /**
+   * `PUT /users/me`: applies `set` and returns the updated own profile
+   * (same projection as `findProfileById`), or null if the user is gone.
+   */
+  async updateProfile(id: string, set: EditableProfileFields) {
+    return this.userModel
+      .findByIdAndUpdate(
+        id,
+        { $set: set },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .select(OWN_PROFILE_PROJECTION)
+      .lean()
+      .exec();
+  }
+
+  /**
+   * `GET /users/ciro-id/:ciroId`: public profile fields only. `blockedUsers`
+   * is for the caller's block check and must not be returned to the client.
+   */
+  async findByCiroId(ciroId: string) {
+    return this.userModel
+      .findOne({ ciroId })
+      .select('_id name ciroId avatarUrl bio blockedUsers')
+      .lean()
+      .exec();
+  }
+
+  /**
+   * `PUT /users/me/ciro-id`: sets a new `ciroId` and returns the updated own
+   * profile, or null if the user is gone or last changed it after
+   * `changedBefore`. The limit is part of the filter, so two simultaneous
+   * requests cannot both pass. A taken ciroId surfaces as a Mongo
+   * duplicate-key error (code 11000).
+   */
+  async changeCiroId(
+    id: string,
+    ciroId: string,
+    changedBefore: Date,
+    now: Date,
+  ) {
+    return this.userModel
+      .findOneAndUpdate(
+        {
+          _id: id,
+          $or: [
+            { ciroIdChangedAt: { $exists: false } },
+            { ciroIdChangedAt: { $lte: changedBefore } },
+          ],
+        },
+        { $set: { ciroId, ciroIdChangedAt: now } },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .select(OWN_PROFILE_PROJECTION)
+      .lean()
+      .exec();
+  }
+
+  /**
+   * `POST /users/me/avatar`: stores the new avatar path and returns the
+   * previous `avatarUrl`, or null if the user is gone. `UsersService.setAvatar`
+   * uses it to delete the old file on the server; the app never deletes files.
+   */
+  async replaceAvatarUrl(
+    id: string,
+    avatarUrl: string,
+  ): Promise<{ previousAvatarUrl: string } | null> {
+    const before = await this.userModel
+      .findByIdAndUpdate(
+        id,
+        { $set: { avatarUrl } },
+        { returnDocument: 'before' },
+      )
+      .select('avatarUrl')
+      .lean()
+      .exec();
+    return before ? { previousAvatarUrl: before.avatarUrl ?? '' } : null;
+  }
+
+  /**
+   * Reads one settings sub-document (`privacy` or `notificationSettings`).
+   * Lean reads skip schema defaults, so older users may get `undefined` or a
+   * partial object here: the service fills in the defaults.
+   */
+  async findSettings<K extends SettingsField>(
+    id: string,
+    field: K,
+  ): Promise<{ value: Partial<User[K]> | undefined } | null> {
+    const user = await this.userModel.findById(id).select(field).lean().exec();
+    return user ? { value: settingsOf(user, field) } : null;
+  }
+
+  /**
+   * Sets only the given keys of a settings sub-document (dotted `$set`, so
+   * keys not sent keep their value) and returns the stored sub-document, or
+   * null if the user is gone.
+   */
+  async updateSettings<K extends SettingsField>(
+    id: string,
+    field: K,
+    values: Partial<User[K]>,
+  ): Promise<{ value: Partial<User[K]> | undefined } | null> {
+    const set: Record<string, unknown> = {};
+    for (const [key, value] of Object.entries(values)) {
+      set[`${field}.${key}`] = value;
+    }
+    const user = await this.userModel
+      .findByIdAndUpdate(
+        id,
+        { $set: set },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .select(field)
+      .lean()
+      .exec();
+    return user ? { value: settingsOf(user, field) } : null;
+  }
+
+  /**
+   * Phone-number change: sets the new number (verified) and returns the
+   * updated document, or null if the user is gone. A number another account
+   * holds surfaces as a duplicate-key error (code 11000).
+   */
+  async updatePhoneNumber(
+    id: string,
+    phoneNumber: string,
+  ): Promise<UserDocument | null> {
+    return this.userModel
+      .findByIdAndUpdate(
+        id,
+        { $set: { phoneNumber, isPhoneVerified: true } },
+        { returnDocument: 'after', runValidators: true },
+      )
       .exec();
   }
 

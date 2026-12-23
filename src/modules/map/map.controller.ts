@@ -12,6 +12,7 @@ import { UpdateLocationDto } from './dto/update-location.dto';
 import { NearbyUsersDto } from './dto/nearby-users.dto';
 import { SetGhostModeDto } from './dto/set-ghost-mode.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import type { AuthedRequest } from '../../common/types/authed-request';
 
 @UseGuards(JwtAuthGuard)
 @Controller('map')
@@ -20,7 +21,7 @@ export class MapController {
 
   @Patch('location')
   async updateLocation(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Body() updateLocationDto: UpdateLocationDto,
   ) {
     const { userId } = req.user;
@@ -32,7 +33,10 @@ export class MapController {
   }
 
   @Get('nearby')
-  async getNearbyUsers(@Request() req: any, @Query() query: NearbyUsersDto) {
+  async getNearbyUsers(
+    @Request() req: AuthedRequest,
+    @Query() query: NearbyUsersDto,
+  ) {
     const { userId } = req.user;
     const { longitude, latitude, radius } = query;
 
@@ -48,7 +52,7 @@ export class MapController {
 
   /** Full authorized set (non-distance-limited) — "All Locations" filter (FR-018). */
   @Get('visible')
-  async getVisibleUsers(@Request() req: any) {
+  async getVisibleUsers(@Request() req: AuthedRequest) {
     const { userId } = req.user;
     const users = await this.mapService.getVisibleUsers(userId);
     return { users };
@@ -56,7 +60,7 @@ export class MapController {
 
   /** Explore tab: SHOW_ON_MAP statuses, coarse for non-contacts (FR-001a/b). */
   @Get('explore')
-  async getExploreUsers(@Request() req: any) {
+  async getExploreUsers(@Request() req: AuthedRequest) {
     const { userId } = req.user;
     const users = await this.mapService.getExploreUsers(userId);
     return { users };
@@ -64,20 +68,23 @@ export class MapController {
 
   /** The caller's GROUP chat rooms, for the group filter (FR-017/023). */
   @Get('groups')
-  async getGroups(@Request() req: any) {
+  async getGroups(@Request() req: AuthedRequest) {
     const { userId } = req.user;
     const groups = await this.mapService.getGroups(userId);
     return { groups };
   }
 
   @Patch('ghost-mode')
-  async setGhostMode(@Request() req: any, @Body() dto: SetGhostModeDto) {
+  async setGhostMode(
+    @Request() req: AuthedRequest,
+    @Body() dto: SetGhostModeDto,
+  ) {
     const { userId } = req.user;
     return this.mapService.setGhostMode(userId, dto.enabled);
   }
 
   @Get('ghost-mode')
-  async getGhostMode(@Request() req: any) {
+  async getGhostMode(@Request() req: AuthedRequest) {
     const { userId } = req.user;
     return this.mapService.getGhostMode(userId);
   }

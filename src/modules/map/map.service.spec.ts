@@ -266,4 +266,126 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
       );
     });
   });
+
+  describe('privacy settings (profile photo, last seen, status)', () => {
+    const hidden = {
+      profilePhoto: false,
+      about: false,
+      lastSeen: false,
+      status: false,
+    };
+    const visible = {
+      profilePhoto: true,
+      about: true,
+      lastSeen: true,
+      status: true,
+    };
+    let reader: {
+      visibilityFor: jest.Mock;
+      audienceOf: jest.Mock;
+      audiencesOf: jest.Mock;
+    };
+
+    beforeEach(() => {
+      reader = {
+        visibilityFor: jest.fn(),
+        audienceOf: jest.fn().mockResolvedValue('everyone'),
+        audiencesOf: jest.fn().mockResolvedValue(new Map()),
+      };
+      mapService = new MapService(
+        usersService as UsersService,
+        mapRepository as MapRepository,
+        chatGateway as ChatGateway,
+        reader as never,
+      );
+    });
+
+    it('hides the avatar, online state and status ring the owner hides', async () => {
+      (
+        mapRepository.getSharedRoomParticipantIds as jest.Mock
+      ).mockResolvedValue(['private-user']);
+      (
+        mapRepository.getActiveShowOnMapAuthorIds as jest.Mock
+      ).mockResolvedValue(['private-user']);
+      (usersService.findManyByIds as jest.Mock).mockResolvedValue([
+        {
+          _id: 'private-user',
+          avatarUrl: '/uploads/avatars/a.jpg',
+          isGhostMode: false,
+          isSharingLocation: true,
+          isOnline: true,
+          location: { coordinates: [31.2, 30.05] },
+          locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
+        },
+      ]);
+      reader.visibilityFor.mockResolvedValue(
+        new Map([['private-user', hidden]]),
+      );
+
+      const [user] = await mapService.getVisibleUsers('viewer');
+
+      expect(reader.visibilityFor).toHaveBeenCalledWith('viewer', [
+        'private-user',
+      ]);
+      expect(user.avatarUrl).toBe('');
+      expect(user.isOnline).toBe(false);
+      expect(user.hasActiveStatus).toBeUndefined();
+    });
+
+    it('leaves Explore without an author whose "status" setting is nobody, keeps "contacts"', async () => {
+      const ids = ['nobody-author', 'contacts-author', 'open-author'];
+      (
+        mapRepository.getActiveShowOnMapAuthorIds as jest.Mock
+      ).mockResolvedValue(ids);
+      (usersService.findManyByIds as jest.Mock).mockResolvedValue(
+        ids.map((_id) => ({
+          _id,
+          avatarUrl: 'a.jpg',
+          location: { coordinates: [31.2, 30.05] },
+          locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
+        })),
+      );
+      reader.audiencesOf.mockResolvedValue(
+        new Map([
+          ['nobody-author', 'nobody'],
+          ['contacts-author', 'contacts'],
+          ['open-author', 'everyone'],
+        ]),
+      );
+      reader.visibilityFor.mockResolvedValue(
+        new Map([
+          ['nobody-author', hidden],
+          ['contacts-author', hidden],
+          ['open-author', visible],
+        ]),
+      );
+
+      const result = await mapService.getExploreUsers('viewer');
+
+      expect(reader.audiencesOf).toHaveBeenCalledWith(ids, 'status');
+      expect(result.map((u) => u._id)).toEqual([
+        'contacts-author',
+        'open-author',
+      ]);
+      // Still on Explore, but the photo stays hidden; the pin keeps its ring.
+      expect(result[0]).toMatchObject({ avatarUrl: '', hasActiveStatus: true });
+    });
+
+    it('sends isOnline false on the ghost-mode re-broadcast unless last seen is public', async () => {
+      (chatGateway.getUserRoomIds as jest.Mock).mockReturnValue(['room-1']);
+      (usersService.findById as jest.Mock).mockResolvedValue({
+        location: { coordinates: [31.2, 30.05] },
+        locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
+        isOnline: true,
+      });
+      reader.audienceOf.mockResolvedValue('contacts');
+
+      await mapService.setGhostMode('user-1', false);
+
+      expect(reader.audienceOf).toHaveBeenCalledWith('user-1', 'lastSeen');
+      expect(chatGateway.server!.emit).toHaveBeenCalledWith('locationUpdate', {
+        updates: [expect.objectContaining({ isOnline: false })],
+      });
+    });
+  });
 });

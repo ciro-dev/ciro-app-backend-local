@@ -98,7 +98,7 @@ export class ReelsNotificationsService {
   async notifyMentions(params: {
     actorId: string;
     reelId: string;
-    mentions: { userId: string; username: string }[];
+    mentions: { userId: string; ciroId: string }[];
   }): Promise<void> {
     for (const mention of params.mentions) {
       if (mention.userId === params.actorId) continue;
@@ -177,10 +177,15 @@ export class ReelsNotificationsService {
     }
   }
 
+  /**
+   * The in-app event row is always recorded; only the push follows the
+   * recipient's `app` notification switch.
+   */
   private async push(
     recipientId: string,
     payload: { title: string; body: string; data: Record<string, string> },
   ): Promise<void> {
+    if (!(await this.pushService.isPushEnabled(recipientId, 'app'))) return;
     const tokens = await this.deviceTokens.getTokens(recipientId);
     for (const doc of tokens) {
       await this.pushService.sendPush(doc.token, payload);

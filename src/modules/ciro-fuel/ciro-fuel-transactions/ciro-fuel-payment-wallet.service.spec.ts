@@ -39,7 +39,7 @@ describe('CiroFuelPaymentWalletService', () => {
       runInTransaction: jest.fn(
         (fn: (session: ClientSession) => Promise<unknown>) => fn(session),
       ),
-      transfer: jest.fn(async (input) => {
+      transfer: jest.fn((input) => {
         const entry = {
           type: input.type,
           debitAccountId: input.fromAccountId,
@@ -47,7 +47,7 @@ describe('CiroFuelPaymentWalletService', () => {
           amountHalalas: input.amountHalalas,
         };
         ledgerEntries.set(input.idempotencyKey, entry);
-        return { entry, replayed: false };
+        return Promise.resolve({ entry, replayed: false });
       }),
     };
     entries = {

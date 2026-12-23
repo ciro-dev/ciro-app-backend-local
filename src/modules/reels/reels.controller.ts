@@ -37,6 +37,7 @@ import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreateReelDto } from './dto/create-reel.dto';
 import { SearchQueryDto } from './dto/search-query.dto';
 import { ReportReelDto } from './dto/report-reel.dto';
+import type { AuthedRequest } from '../../common/types/authed-request';
 
 const REELS_UPLOAD_DIR = './uploads/reels';
 // FR-060: 100 MB Multer cap (higher than the chat/status 20 MB cap — video).
@@ -61,31 +62,34 @@ export class ReelsController {
   // otherwise swallow these paths (e.g. GET /api/reels/liked -> getReel('liked')).
 
   @Get('liked')
-  getLiked(@Request() req: any, @Query() query: FeedQueryDto) {
+  getLiked(@Request() req: AuthedRequest, @Query() query: FeedQueryDto) {
     return this.reelsService.getLiked(req.user.userId, query);
   }
 
   @Get('saved')
-  getSaved(@Request() req: any, @Query() query: FeedQueryDto) {
+  getSaved(@Request() req: AuthedRequest, @Query() query: FeedQueryDto) {
     return this.reelsService.getSaved(req.user.userId, query);
   }
 
   // v6: public Reposts profile tab — `?userId=` selects whose reposts (defaults
   // to the caller). Static route, same ordering rule as liked/saved above.
   @Get('reposted')
-  getReposted(@Request() req: any, @Query() query: FeedQueryDto) {
+  getReposted(@Request() req: AuthedRequest, @Query() query: FeedQueryDto) {
     return this.reelsService.getReposted(req.user.userId, query);
   }
 
   @Get('search')
-  searchReels(@Request() req: any, @Query() query: SearchQueryDto) {
+  searchReels(@Request() req: AuthedRequest, @Query() query: SearchQueryDto) {
     return this.reelsService.searchReels(req.user.userId, query);
   }
 
   // v4 (FR-075): Following tab — static route, same ordering rule as
   // liked/saved/search above.
   @Get('following')
-  getFollowingFeed(@Request() req: any, @Query() query: FeedQueryDto) {
+  getFollowingFeed(
+    @Request() req: AuthedRequest,
+    @Query() query: FeedQueryDto,
+  ) {
     return this.reelsService.getFollowingFeed(req.user.userId, query);
   }
 
@@ -93,14 +97,14 @@ export class ReelsController {
   // static route, same ordering rule as liked/saved/search/following above.
   @Get('me/following')
   getFollowingUsers(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Query() query: FollowingUsersQueryDto,
   ) {
     return this.reelsService.getFollowingUsers(req.user.userId, query);
   }
 
   @Get()
-  getFeed(@Request() req: any, @Query() query: FeedQueryDto) {
+  getFeed(@Request() req: AuthedRequest, @Query() query: FeedQueryDto) {
     return this.reelsService.getFeed(req.user.userId, query);
   }
 
@@ -147,7 +151,7 @@ export class ReelsController {
     ),
   )
   async uploadReel(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Body() dto: CreateReelDto,
     @UploadedFiles() files: UploadFiles,
   ) {
@@ -182,23 +186,23 @@ export class ReelsController {
   }
 
   @Delete(':id')
-  deleteReel(@Request() req: any, @Param('id') id: string) {
+  deleteReel(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.deleteReel(id, req.user.userId);
   }
 
   @Get(':id')
-  getReel(@Request() req: any, @Param('id') id: string) {
+  getReel(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.getReel(id, req.user.userId);
   }
 
   @Post(':id/like')
-  toggleLike(@Request() req: any, @Param('id') id: string) {
+  toggleLike(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.toggleLike(id, req.user.userId);
   }
 
   @Get(':id/comments')
   getComments(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('id') id: string,
     @Query() query: CommentsQueryDto,
   ) {
@@ -207,7 +211,7 @@ export class ReelsController {
 
   @Post(':id/comments')
   addComment(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('id') id: string,
     @Body() dto: CreateCommentDto,
   ) {
@@ -215,24 +219,24 @@ export class ReelsController {
   }
 
   @Post(':id/share')
-  recordShare(@Request() req: any, @Param('id') id: string) {
+  recordShare(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.recordShare(id, req.user.userId);
   }
 
   @Post(':id/view')
-  recordView(@Request() req: any, @Param('id') id: string) {
+  recordView(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.recordView(id, req.user.userId);
   }
 
   @Post(':id/save')
-  toggleSave(@Request() req: any, @Param('id') id: string) {
+  toggleSave(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.toggleSave(id, req.user.userId);
   }
 
   // v4 (FR-068/FR-069): report a reel (preset reason or 'other' + custom text).
   @Post(':id/report')
   reportReel(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('id') id: string,
     @Body() dto: ReportReelDto,
   ) {
@@ -241,19 +245,19 @@ export class ReelsController {
 
   // v4 (FR-073): explicit repost/un-repost — not a toggle (separate verbs).
   @Post(':id/repost')
-  repostReel(@Request() req: any, @Param('id') id: string) {
+  repostReel(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.repostReel(id, req.user.userId);
   }
 
   @Delete(':id/repost')
-  unrepostReel(@Request() req: any, @Param('id') id: string) {
+  unrepostReel(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.reelsService.unrepostReel(id, req.user.userId);
   }
 
   // v6: everyone who reposted this reel — the reposters bottom sheet.
   @Get(':id/reposters')
   getReposters(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('id') id: string,
     @Query() query: FeedQueryDto,
   ) {

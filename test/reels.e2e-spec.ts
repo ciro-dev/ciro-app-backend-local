@@ -58,7 +58,7 @@ function makeTestVideoBuffer(durationSeconds: number): Buffer {
 interface FeedBody {
   items: {
     id: string;
-    creator: { id: string; username: string };
+    creator: { id: string; ciroId: string };
     hashtags: string[];
     viewerSaved: boolean;
   }[];
@@ -80,7 +80,7 @@ interface ViewBody {
   viewsCount: number;
 }
 interface ProfileBody {
-  user: { id: string; username: string };
+  user: { id: string; ciroId: string };
   stats: { followers: number };
 }
 interface FollowBody {
@@ -91,7 +91,7 @@ interface BlockBody {
   blocked: boolean;
 }
 interface UserSearchBody {
-  items: { id: string; username: string; name: string }[];
+  items: { id: string; ciroId: string; name: string }[];
 }
 interface CommentPostBody {
   comment: { text: string };
@@ -249,7 +249,7 @@ describe('Reels module (e2e)', () => {
       expect(feedBody.items).toHaveLength(5);
       expect(feedBody.nextCursor).not.toBeNull();
       // v2 fields present on the feed DTO:
-      expect(feedBody.items[0].creator.username).toEqual(expect.any(String));
+      expect(feedBody.items[0].creator.ciroId).toEqual(expect.any(String));
       expect(Array.isArray(feedBody.items[0].hashtags)).toBe(true);
       const reelId = feedBody.items[0].id;
       const creatorId = feedBody.items[0].creator.id;
@@ -449,7 +449,7 @@ describe('Reels module (e2e)', () => {
         .expect(200);
       expect(
         (userSearch.body as UserSearchBody).items.some((u) =>
-          u.username.includes('lina'),
+          u.ciroId.includes('lina'),
         ),
       ).toBe(true);
     });
@@ -1244,7 +1244,7 @@ describe('Reels module (e2e)', () => {
       const followeeToken = await tokenFor(followeeId);
       await tokenFor(creatorId);
       await userModel.findByIdAndUpdate(followeeId, {
-        username: 'friendly_follower',
+        ciroId: 'friendly_follower',
       });
       await followModel.create({
         followerId: new mongoose.Types.ObjectId(viewerId),
@@ -1268,9 +1268,9 @@ describe('Reels module (e2e)', () => {
       expect(
         (
           occurrences[0] as unknown as {
-            repostedBy: { username: string } | null;
+            repostedBy: { ciroId: string } | null;
           }
-        ).repostedBy?.username,
+        ).repostedBy?.ciroId,
       ).toBe('friendly_follower');
 
       const following = await request(app.getHttpServer())
@@ -1387,11 +1387,11 @@ describe('Reels module (e2e)', () => {
       const uploaderToken = await tokenFor(uploaderId);
       const otherToken = await tokenFor('000000000000000000000011');
 
-      // A real seeded creator to @mention (seed data guarantees 'lina.k').
+      // A real seeded creator to @mention (seed data guarantees 'lina_k').
       const upload = await request(app.getHttpServer())
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
-        .field('description', 'hello world #v3test feat. @lina.k')
+        .field('description', 'hello world #v3test feat. @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
           filename: 'clean.wav',
           contentType: 'video/mp4',
@@ -1420,7 +1420,7 @@ describe('Reels module (e2e)', () => {
         (publishedFetch.body as ReelBody & { status: string }).status,
       ).toBe('published');
 
-      const lina = await userModel.findOne({ username: 'lina.k' }).exec();
+      const lina = await userModel.findOne({ ciroId: 'lina_k' }).exec();
       // Mongoose's automatic string→ObjectId query casting doesn't apply
       // here (a pre-existing project-wide characteristic — every ObjectId
       // `@Prop` resolves to a `Mixed` schema path under this project's
@@ -1437,6 +1437,53 @@ describe('Reels module (e2e)', () => {
       expect(mentionEvents).toHaveLength(1);
     });
 
+    it('shows the current ciroId of a mentioned user after they change it', async () => {
+      const token = await tokenFor('000000000000000000000014');
+      const mentionedId = new mongoose.Types.ObjectId();
+      await userModel.create({
+        _id: mentionedId,
+        name: 'Renamed User',
+        phoneNumber: `+1999${phoneCounter++}`,
+        ciroId: 'Before_Change',
+      });
+      const reel = await reelModel.create({
+        creatorId: new mongoose.Types.ObjectId('000000000000000000000014'),
+        videoUrl: '/uploads/reels/videos/test.mp4',
+        thumbnailUrl: '/uploads/reels/thumbs/test.jpg',
+        description: 'feat. @before_change',
+        hashtags: [],
+        mentions: [{ userId: mentionedId, ciroId: 'before_change' }],
+        status: ReelStatus.PUBLISHED,
+      });
+      const fetchReel = async () =>
+        (
+          await request(app.getHttpServer())
+            .get(`/api/reels/${reel._id.toString()}`)
+            .set('Authorization', `Bearer ${token}`)
+            .expect(200)
+        ).body as {
+          description: string;
+          mentions: { userId: string; ciroId: string }[];
+        };
+
+      expect(await fetchReel()).toMatchObject({
+        description: 'feat. @before_change',
+        mentions: [{ userId: mentionedId.toString(), ciroId: 'before_change' }],
+      });
+
+      // Uppercase is stored as lowercase, on create and on update.
+      await userModel.updateOne(
+        { _id: mentionedId },
+        { $set: { ciroId: 'After_Change' } },
+      );
+
+      expect(await fetchReel()).toMatchObject({
+        description: 'feat. @after_change',
+        mentions: [{ userId: mentionedId.toString(), ciroId: 'after_change' }],
+      });
+      await reelModel.deleteOne({ _id: reel._id });
+    });
+
     it('rejects a flagged upload, never sends its mentions, and hides it from non-owners', async () => {
       const uploaderId = '000000000000000000000012';
       const uploaderToken = await tokenFor(uploaderId);
@@ -1451,7 +1498,7 @@ describe('Reels module (e2e)', () => {
       const upload = await request(app.getHttpServer())
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
-        .field('description', 'flagged upload nsfw-test feat. @lina.k')
+        .field('description', 'flagged upload nsfw-test feat. @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
           filename: 'clean3.wav',
           contentType: 'video/mp4',
@@ -1474,7 +1521,7 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${otherToken}`)
         .expect(404);
 
-      const lina = await userModel.findOne({ username: 'lina.k' }).exec();
+      const lina = await userModel.findOne({ ciroId: 'lina_k' }).exec();
       const mentionEvents = await notificationEventModel
         .find({
           type: 'reelMention',
@@ -1524,12 +1571,12 @@ describe('Reels module (e2e)', () => {
     it('suppresses a mention when the mentioned user blocks the uploader before the verdict lands', async () => {
       const uploaderId = '000000000000000000000016';
       const uploaderToken = await tokenFor(uploaderId);
-      const lina = await userModel.findOne({ username: 'lina.k' }).exec();
+      const lina = await userModel.findOne({ ciroId: 'lina_k' }).exec();
 
       const upload = await request(app.getHttpServer())
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
-        .field('description', 'shout out @lina.k')
+        .field('description', 'shout out @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
           filename: 'clean2.wav',
           contentType: 'video/mp4',
@@ -1537,7 +1584,7 @@ describe('Reels module (e2e)', () => {
         .expect(201);
       const reelId = (upload.body as ReelBody).id;
 
-      // lina.k blocks the uploader while the reel is still pending review.
+      // lina_k blocks the uploader while the reel is still pending review.
       const linaToken = await tokenFor(lina!._id.toString());
       await request(app.getHttpServer())
         .post(`/api/users/${uploaderId}/block`)
@@ -1555,7 +1602,7 @@ describe('Reels module (e2e)', () => {
         .exec();
       expect(mentionEvents).toHaveLength(0);
 
-      // Unblock so this test doesn't leak state into later ones re-using lina.k.
+      // Unblock so this test doesn't leak state into later ones re-using lina_k.
       await request(app.getHttpServer())
         .post(`/api/users/${uploaderId}/block`)
         .set('Authorization', `Bearer ${linaToken}`)
@@ -1623,7 +1670,7 @@ describe('Reels module (e2e)', () => {
     interface FollowingUsersBody {
       items: {
         id: string;
-        username: string;
+        ciroId: string;
         name: string;
         avatarUrl: string;
       }[];
@@ -1646,15 +1693,15 @@ describe('Reels module (e2e)', () => {
       await tokenFor(followeeBId);
       await tokenFor(blockedFolloweeId);
       await userModel.findByIdAndUpdate(followeeAId, {
-        username: 'alice',
+        ciroId: 'alice',
         name: 'Alice A',
       });
       await userModel.findByIdAndUpdate(followeeBId, {
-        username: 'bob',
+        ciroId: 'bob',
         name: 'Bob B',
       });
       await userModel.findByIdAndUpdate(blockedFolloweeId, {
-        username: 'blocked_user',
+        ciroId: 'blocked_user',
         name: 'Blocked User',
       });
 
@@ -1682,7 +1729,7 @@ describe('Reels module (e2e)', () => {
         .expect(200);
       const body1 = page1.body as FollowingUsersBody;
       expect(body1.items).toHaveLength(1);
-      expect(body1.items[0].username).toBe('bob');
+      expect(body1.items[0].ciroId).toBe('bob');
       expect(body1.nextCursor).not.toBeNull();
 
       const page2 = await request(app.getHttpServer())
@@ -1691,10 +1738,10 @@ describe('Reels module (e2e)', () => {
         .expect(200);
       const body2 = page2.body as FollowingUsersBody;
       expect(body2.items).toHaveLength(1);
-      expect(body2.items[0].username).toBe('alice');
+      expect(body2.items[0].ciroId).toBe('alice');
       // Blocked followee never appears across either page.
-      expect(body1.items.map((i) => i.username)).not.toContain('blocked_user');
-      expect(body2.items.map((i) => i.username)).not.toContain('blocked_user');
+      expect(body1.items.map((i) => i.ciroId)).not.toContain('blocked_user');
+      expect(body2.items.map((i) => i.ciroId)).not.toContain('blocked_user');
     });
 
     it('returns an empty page when the viewer follows no one', async () => {
@@ -1837,11 +1884,11 @@ describe('Reels module (e2e)', () => {
       const strangerToken = await tokenFor(strangerId);
       await tokenFor(creatorId);
       await userModel.findByIdAndUpdate(followeeAId, {
-        username: 'a_user',
+        ciroId: 'a_user',
         name: 'A User',
       });
       await userModel.findByIdAndUpdate(followeeBId, {
-        username: 'b_user',
+        ciroId: 'b_user',
         name: 'B User',
       });
       await followModel.create({

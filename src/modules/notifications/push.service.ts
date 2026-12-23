@@ -3,8 +3,13 @@ import * as admin from 'firebase-admin';
 import { DeviceTokensRepository } from './device-tokens.repository';
 import { ApnsWatchClient } from './apns-watch.client';
 import type { PushLocale } from './device-token.schema';
+import {
+  UserSettingsReader,
+  type PushCategory,
+} from '../users/settings/user-settings.reader';
 
 export type PushAudience = 'phone' | 'watch' | 'all';
+export type { PushCategory };
 
 /**
  * 026 (contracts/push-notifications.md): a typed, localized push. Text is
@@ -46,7 +51,22 @@ export class PushService implements OnModuleInit {
     private readonly deviceTokensRepository: DeviceTokensRepository,
     // Optional so older tests and phone-only setups can build the service without it.
     @Optional() private readonly apnsWatch?: ApnsWatchClient,
+    // The user's push switches (`/users/me/notification-settings`). Optional
+    // for older tests: without it every push is sent.
+    @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
+
+  /**
+   * Whether [userId] has the [category] switch on. Only visible phone pushes
+   * are gated; the watch's background refresh pushes never are.
+   */
+  async isPushEnabled(
+    userId: string,
+    category: PushCategory,
+  ): Promise<boolean> {
+    if (!this.settingsReader) return true;
+    return this.settingsReader.pushEnabled(userId, category);
+  }
 
   onModuleInit() {
     const serviceAccountJson = process.env.FIREBASE_SERVICE_ACCOUNT;
@@ -58,7 +78,9 @@ export class PushService implements OnModuleInit {
     }
     if (admin.apps.length > 0) return;
     admin.initializeApp({
-      credential: admin.credential.cert(JSON.parse(serviceAccountJson)),
+      credential: admin.credential.cert(
+        JSON.parse(serviceAccountJson) as admin.ServiceAccount,
+      ),
     });
     this.logger.log('Firebase Admin initialised');
   }
@@ -75,7 +97,9 @@ export class PushService implements OnModuleInit {
         data: payload.data ?? {},
       });
     } catch (err) {
-      this.logger.warn(`Failed to send push to ${deviceToken}: ${err.message}`);
+      this.logger.warn(
+        `Failed to send push to ${deviceToken}: ${(err as Error).message}`,
+      );
     }
   }
 
@@ -83,11 +107,16 @@ export class PushService implements OnModuleInit {
    * 026: sends one typed message to every device of `userId`. `phone`
    * covers FCM tokens (`fcm`, `apns`); `apns-watch` tokens get only
    * background refresh pushes (see `sendWatchRefresh`). Never throws.
+   *
+   * The phone part is skipped when the user turned off [options.category]
+   * (default `app`: allowance, family, Ciro Fuel and other app notices).
    */
   async sendToUser(
     userId: string,
     message: PushMessage,
-    options: { audience: PushAudience } = { audience: 'phone' },
+    options: { audience: PushAudience; category?: PushCategory } = {
+      audience: 'phone',
+    },
   ): Promise<void> {
     let tokens;
     try {
@@ -98,7 +127,9 @@ export class PushService implements OnModuleInit {
       );
       return;
     }
-    const wantPhone = options.audience !== 'watch';
+    const wantPhone =
+      options.audience !== 'watch' &&
+      (await this.isPushEnabled(userId, options.category ?? 'app'));
     const wantWatch =
       options.audience === 'watch' || options.audience === 'all';
     for (const doc of tokens) {
@@ -208,6 +239,9 @@ export class PushService implements OnModuleInit {
    * `content-available: 1` (sent at priority 10, as it also shows an alert)
    * and Android needs high priority. iOS still throttles these, so the ack is
    * best effort; the app's reconnect sync covers what it misses.
+   *
+   * Not sent when the user turned off `messages`. The message then shows as
+   * delivered only once the app reconnects and syncs.
    */
   async notifyOfflineUser(
     userId: string,
@@ -219,6 +253,7 @@ export class PushService implements OnModuleInit {
     },
   ): Promise<void> {
     if (admin.apps.length === 0) return;
+    if (!(await this.isPushEnabled(userId, 'messages'))) return;
     const data: Record<string, string> = {
       roomId: message.roomId,
       chatRoomId: message.roomId,
@@ -260,12 +295,16 @@ export class PushService implements OnModuleInit {
     }
   }
 
+  /** Not sent when the user turned off `status`. */
   async notifyStatusReaction(
     userId: string,
     message: { reactorName: string; statusId: string },
   ): Promise<void> {
+    if (!(await this.isPushEnabled(userId, 'status'))) return;
     const tokens = await this.deviceTokensRepository.getTokens(userId);
     for (const doc of tokens) {
+      // Watch tokens are raw APNs tokens, not FCM ones.
+      if (doc.platform === 'apns-watch') continue;
       await this.sendPush(doc.token, {
         title: message.reactorName || 'Someone',
         body: 'loved your status',

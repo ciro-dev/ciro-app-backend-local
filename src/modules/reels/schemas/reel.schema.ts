@@ -8,8 +8,10 @@ export class ReelMention {
   @Prop({ type: Types.ObjectId, ref: 'User', required: true })
   userId: Types.ObjectId;
 
+  // The ciroId as written in `description`. The user may have changed it since:
+  // reads replace it with the current one (`withCurrentCiroIds`).
   @Prop({ required: true })
-  username: string;
+  ciroId: string;
 }
 
 export const ReelMentionSchema = SchemaFactory.createForClass(ReelMention);

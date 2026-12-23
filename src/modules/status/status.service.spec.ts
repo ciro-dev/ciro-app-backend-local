@@ -537,4 +537,180 @@ describe('StatusService', () => {
       expect(result).toBe(status);
     });
   });
+
+  describe("the author's privacy settings (status, profile photo)", () => {
+    const visible = {
+      profilePhoto: true,
+      about: true,
+      lastSeen: true,
+      status: true,
+    };
+    const statusHidden = { ...visible, status: false };
+    const photoHidden = { ...visible, profilePhoto: false };
+    let reader: {
+      visibilityFor: jest.Mock;
+      visibilityOf: jest.Mock;
+      visibilityToViewers: jest.Mock;
+      publicVisibilityFor: jest.Mock;
+      audienceOf: jest.Mock;
+    };
+    let gated: StatusService;
+
+    beforeEach(() => {
+      reader = {
+        visibilityFor: jest.fn(),
+        visibilityOf: jest.fn().mockResolvedValue(visible),
+        visibilityToViewers: jest.fn(),
+        publicVisibilityFor: jest.fn(),
+        audienceOf: jest.fn().mockResolvedValue('contacts'),
+      };
+      gated = new StatusService(
+        statusRepository as unknown as StatusRepository,
+        usersRepository as unknown as UsersRepository,
+        chatService as unknown as ChatService,
+        chatGateway as unknown as ChatGateway,
+        { notifyStatusReaction: jest.fn() } as unknown as PushService,
+        reader as never,
+      );
+    });
+
+    it('drops statuses the author hides from the viewer and masks avatars', async () => {
+      const hiddenAuthor = new Types.ObjectId();
+      const photoless = new Types.ObjectId();
+      (statusRepository.findFeedForUser as jest.Mock).mockResolvedValue([
+        buildStatusDoc({
+          authorId: { _id: hiddenAuthor, name: 'H', avatarUrl: 'h.png' },
+        }),
+        buildStatusDoc({
+          authorId: { _id: photoless, name: 'P', avatarUrl: 'p.png' },
+        }),
+      ]);
+      reader.visibilityFor.mockResolvedValue(
+        new Map([
+          [hiddenAuthor.toString(), statusHidden],
+          [photoless.toString(), photoHidden],
+        ]),
+      );
+
+      const feed = await gated.getFeed(otherUserId.toString());
+
+      expect(feed).toHaveLength(1);
+      expect(feed[0]).toMatchObject({
+        authorId: photoless.toString(),
+        authorName: 'P',
+        authorAvatar: '',
+      });
+    });
+
+    it('refuses a reply to a status hidden by the "status" setting', async () => {
+      (statusRepository.findActiveById as jest.Mock).mockResolvedValue(
+        buildStatusDoc({ authorId }),
+      );
+      (usersRepository.findMutualContactIds as jest.Mock).mockResolvedValue([
+        otherUserId,
+      ]);
+      reader.visibilityOf.mockResolvedValue(statusHidden);
+
+      await expect(
+        gated.reply('status-1', otherUserId.toString(), { message: 'hi' }),
+      ).rejects.toThrow(ForbiddenException);
+      expect(reader.visibilityOf).toHaveBeenCalledWith(
+        otherUserId.toString(),
+        authorId.toString(),
+      );
+    });
+
+    describe('Explore broadcast of a "Show on Map" status', () => {
+      const postOnMap = async () => {
+        (statusRepository.findByClientStatusId as jest.Mock).mockResolvedValue(
+          null,
+        );
+        (statusRepository.create as jest.Mock).mockResolvedValue(
+          buildStatusDoc({ authorId, privacy: StatusPrivacy.SHOW_ON_MAP }),
+        );
+        (usersRepository.findById as jest.Mock).mockResolvedValue({
+          name: 'Author',
+          avatarUrl: 'author.png',
+          isOnline: true,
+          location: { coordinates: [31.2, 30.05] },
+        });
+        reader.visibilityToViewers.mockResolvedValue(new Map());
+        // The default privacy, as everyone (not a contact) sees it.
+        reader.publicVisibilityFor.mockResolvedValue(
+          new Map([
+            [
+              authorId.toString(),
+              { ...statusHidden, about: false, lastSeen: false },
+            ],
+          ]),
+        );
+        await gated.createStatus(authorId.toString(), {
+          clientStatusId: 'client-map',
+          contentType: StatusContentType.TEXT,
+          textContent: 'here',
+          privacy: StatusPrivacy.SHOW_ON_MAP,
+        } as any);
+      };
+
+      it('is skipped when the "status" setting is nobody', async () => {
+        reader.audienceOf.mockResolvedValue('nobody');
+        await postOnMap();
+        expect(chatGateway.server.emit).not.toHaveBeenCalledWith(
+          'exploreStatusAdded',
+          expect.anything(),
+        );
+      });
+
+      it('carries only what the author shows to everyone', async () => {
+        await postOnMap();
+        expect(reader.audienceOf).toHaveBeenCalledWith(
+          authorId.toString(),
+          'status',
+        );
+        expect(chatGateway.server.emit).toHaveBeenCalledWith(
+          'exploreStatusAdded',
+          expect.objectContaining({
+            avatarUrl: 'author.png',
+            isOnline: false,
+            hasActiveStatus: true,
+          }),
+        );
+      });
+    });
+
+    it('skips fan-out to people the "status" setting hides it from', async () => {
+      (statusRepository.findByClientStatusId as jest.Mock).mockResolvedValue(
+        null,
+      );
+      const allowed = new Types.ObjectId();
+      const blockedOut = new Types.ObjectId();
+      (usersRepository.findMutualContactIds as jest.Mock).mockResolvedValue([
+        allowed,
+        blockedOut,
+      ]);
+      (statusRepository.create as jest.Mock).mockResolvedValue(
+        buildStatusDoc({ authorId }),
+      );
+      reader.visibilityToViewers.mockResolvedValue(
+        new Map([
+          [allowed.toString(), visible],
+          [blockedOut.toString(), statusHidden],
+        ]),
+      );
+
+      await gated.createStatus(authorId.toString(), {
+        clientStatusId: 'client-fan',
+        contentType: StatusContentType.TEXT,
+        textContent: 'hi',
+        privacy: StatusPrivacy.PUBLIC,
+      } as any);
+
+      expect(chatGateway.server.to).toHaveBeenCalledWith(
+        `user:${allowed.toString()}`,
+      );
+      expect(chatGateway.server.to).not.toHaveBeenCalledWith(
+        `user:${blockedOut.toString()}`,
+      );
+    });
+  });
 });

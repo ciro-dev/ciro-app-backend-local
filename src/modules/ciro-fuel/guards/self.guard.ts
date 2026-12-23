@@ -41,6 +41,9 @@ export class SelfGuard implements CanActivate {
       options.source === 'param'
         ? request.params?.[options.key]
         : request.body?.[options.key];
+    // A body value of any type is compared by its string form; an object never
+    // matches a user id, which is the intended outcome.
+    // eslint-disable-next-line @typescript-eslint/no-base-to-string
     if (!actor || value === undefined || String(value) !== String(actor)) {
       throw new ForbiddenException('Not allowed for this user');
     }

@@ -405,7 +405,7 @@ export class ChatService {
 
     if (isLastAdmin) {
       // Earliest-joining participant = participants[0] after excluding self
-      const otherParticipants = (room.participants as any[]).filter(
+      const otherParticipants = room.participants.filter(
         (p) => p.toString() !== requesterUserId,
       );
 

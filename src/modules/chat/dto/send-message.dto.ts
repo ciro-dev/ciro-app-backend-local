@@ -5,7 +5,6 @@ import {
   IsOptional,
   IsEnum,
   IsObject,
-  IsUrl,
 } from 'class-validator';
 import { MessageType } from '../schemas/message.schema';
 

@@ -24,7 +24,7 @@ export class GlobalResponseInterceptor<T> implements NestInterceptor<
     next: CallHandler,
   ): Observable<StandardResponse<T>> {
     return next.handle().pipe(
-      map((data) => {
+      map((data: unknown) => {
         // File streams and raw buffers are not JSON payloads (B-04).
         if (data instanceof StreamableFile || Buffer.isBuffer(data)) {
           return data as unknown as StandardResponse<T>;
@@ -41,8 +41,8 @@ export class GlobalResponseInterceptor<T> implements NestInterceptor<
 
         return {
           success: true,
-          message: returnedMessage,
-          data: returnedData,
+          message: returnedMessage as string,
+          data: returnedData as T,
         };
       }),
     );

@@ -23,7 +23,7 @@ describe('ReelsModerationService', () => {
       description: 'a test reel',
       status: ReelStatus.PENDING_MODERATION,
       createdAt: new Date(),
-      mentions: [] as { userId: Types.ObjectId; username: string }[],
+      mentions: [] as { userId: Types.ObjectId; ciroId: string }[],
       ...overrides,
     };
   }
@@ -117,18 +117,17 @@ describe('ReelsModerationService', () => {
   it('publishes on a clean verdict and fires mention notifications exactly once', async () => {
     const reelModel = buildReelModel(
       basePendingReel({
-        mentions: [
-          { userId: new Types.ObjectId(mentionedId), username: 'bob' },
-        ],
+        mentions: [{ userId: new Types.ObjectId(mentionedId), ciroId: 'bob' }],
       }),
       { _id: new Types.ObjectId(reelId) },
     );
     const userModel = buildUserModel();
     const notifications = buildNotifications();
     const provider: jest.Mocked<ModerationProvider> = {
-      analyze: jest.fn((_videoPath: string, _description: string) =>
-        Promise.resolve({ verdict: 'clean' as const }),
-      ),
+      analyze: jest.fn<
+        ReturnType<ModerationProvider['analyze']>,
+        Parameters<ModerationProvider['analyze']>
+      >(() => Promise.resolve({ verdict: 'clean' as const })),
     };
     const service = new ReelsModerationService(
       reelModel as never,
@@ -149,7 +148,7 @@ describe('ReelsModerationService', () => {
     expect(notifications.notifyMentions).toHaveBeenCalledWith({
       actorId: creatorId,
       reelId,
-      mentions: [{ userId: mentionedId, username: 'bob' }],
+      mentions: [{ userId: mentionedId, ciroId: 'bob' }],
     });
     expect(notifications.notifyReelRejected).not.toHaveBeenCalled();
   });
@@ -161,7 +160,10 @@ describe('ReelsModerationService', () => {
     const userModel = buildUserModel();
     const notifications = buildNotifications();
     const provider: jest.Mocked<ModerationProvider> = {
-      analyze: jest.fn((_videoPath: string, _description: string) =>
+      analyze: jest.fn<
+        ReturnType<ModerationProvider['analyze']>,
+        Parameters<ModerationProvider['analyze']>
+      >(() =>
         Promise.resolve({
           verdict: 'flagged' as const,
           flaggedSource: 'video' as const,
@@ -205,9 +207,10 @@ describe('ReelsModerationService', () => {
     const userModel = buildUserModel();
     const notifications = buildNotifications();
     const provider: jest.Mocked<ModerationProvider> = {
-      analyze: jest.fn((_videoPath: string, _description: string) =>
-        Promise.reject(new Error('provider unreachable')),
-      ),
+      analyze: jest.fn<
+        ReturnType<ModerationProvider['analyze']>,
+        Parameters<ModerationProvider['analyze']>
+      >(() => Promise.reject(new Error('provider unreachable'))),
     };
     const service = new ReelsModerationService(
       reelModel as never,
@@ -232,9 +235,10 @@ describe('ReelsModerationService', () => {
     const userModel = buildUserModel();
     const notifications = buildNotifications();
     const provider: jest.Mocked<ModerationProvider> = {
-      analyze: jest.fn((_videoPath: string, _description: string) =>
-        Promise.resolve({ verdict: 'clean' as const }),
-      ),
+      analyze: jest.fn<
+        ReturnType<ModerationProvider['analyze']>,
+        Parameters<ModerationProvider['analyze']>
+      >(() => Promise.resolve({ verdict: 'clean' as const })),
     };
     const service = new ReelsModerationService(
       reelModel as never,
@@ -251,9 +255,7 @@ describe('ReelsModerationService', () => {
   it('suppresses a mention notification when the mentioned user has blocked the creator', async () => {
     const reelModel = buildReelModel(
       basePendingReel({
-        mentions: [
-          { userId: new Types.ObjectId(mentionedId), username: 'bob' },
-        ],
+        mentions: [{ userId: new Types.ObjectId(mentionedId), ciroId: 'bob' }],
       }),
       { _id: new Types.ObjectId(reelId) },
     );
@@ -264,9 +266,10 @@ describe('ReelsModerationService', () => {
     );
     const notifications = buildNotifications();
     const provider: jest.Mocked<ModerationProvider> = {
-      analyze: jest.fn((_videoPath: string, _description: string) =>
-        Promise.resolve({ verdict: 'clean' as const }),
-      ),
+      analyze: jest.fn<
+        ReturnType<ModerationProvider['analyze']>,
+        Parameters<ModerationProvider['analyze']>
+      >(() => Promise.resolve({ verdict: 'clean' as const })),
     };
     const service = new ReelsModerationService(
       reelModel as never,

@@ -107,7 +107,7 @@ export class CarsRepository {
         isActive: true,
         deletedAt: null,
       })
-      .populate('owner', 'name avatarUrl username')
+      .populate('owner', 'name avatarUrl ciroId')
       .lean()
       .exec();
   }

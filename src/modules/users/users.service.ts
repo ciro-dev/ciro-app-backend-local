@@ -1,15 +1,84 @@
 import {
   Injectable,
+  BadRequestException,
   ConflictException,
   InternalServerErrorException,
+  NotFoundException,
+  Optional,
 } from '@nestjs/common';
-import { User, UserDocument } from './schemas/user.schema';
+import {
+  NotificationSettings,
+  PrivacySettings,
+  User,
+  UserDocument,
+} from './schemas/user.schema';
 import * as bcrypt from 'bcrypt';
-import { UsersRepository } from './users.repository';
+import { EditableProfileFields, UsersRepository } from './users.repository';
+import { UpdateMeDto } from './dto/update-me.dto';
+import { UpdatePrivacyDto } from './dto/update-privacy.dto';
+import { UpdateNotificationSettingsDto } from './dto/update-notification-settings.dto';
+import { AVATAR_PUBLIC_PREFIX, removeAvatarFile } from './avatar-storage';
+import { ciroIdChangeTooSoon, ciroIdTaken } from './ciro-id-errors';
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  DEFAULT_PRIVACY,
+} from './settings/user-settings.defaults';
+import {
+  UserSettingsReader,
+  maskProfile,
+} from './settings/user-settings.reader';
+
+/** The name `AuthService.verifyOtp` gives a new account. */
+const DEFAULT_USER_NAME = 'New User';
+
+/** A user may change their `ciroId` once per this interval: 15 days. */
+const CIRO_ID_CHANGE_INTERVAL_MS = 15 * 24 * 60 * 60 * 1000;
+
+/**
+ * Profile completion for the app's progress bar: 20% each for a chosen
+ * name, an avatar, a bio, a ciroId and an email. Identity verification
+ * and a bank account will join these once those modules exist.
+ */
+export function profileCompletionPercentage(profile: {
+  name?: string;
+  avatarUrl?: string;
+  bio?: string;
+  ciroId?: string;
+  email?: string;
+}): number {
+  const steps = [
+    !!profile.name?.trim() && profile.name.trim() !== DEFAULT_USER_NAME,
+    !!profile.avatarUrl,
+    !!profile.bio?.trim(),
+    !!profile.ciroId,
+    !!profile.email,
+  ];
+  return Math.round((steps.filter(Boolean).length / steps.length) * 100);
+}
+
+function withCompletion<
+  T extends Parameters<typeof profileCompletionPercentage>[0],
+>(profile: T): T & { completionPercentage: number } {
+  return {
+    ...profile,
+    completionPercentage: profileCompletionPercentage(profile),
+  };
+}
+
+/** Drops `undefined`/`null` keys, so only fields the client sent are written. */
+function definedOnly<T extends object>(dto: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(dto).filter(([, value]) => value != null),
+  ) as Partial<T>;
+}
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly usersRepository: UsersRepository) {}
+  constructor(
+    private readonly usersRepository: UsersRepository,
+    // Optional for older test setups: without it nothing is masked.
+    @Optional() private readonly settingsReader?: UserSettingsReader,
+  ) {}
 
   async create(createData: Partial<User>): Promise<UserDocument> {
     try {
@@ -44,11 +113,202 @@ export class UsersService {
   }
 
   async findByEmail(email: string): Promise<UserDocument | null> {
-    return this.usersRepository.findOne({ email } as any);
+    return this.usersRepository.findOne({ email });
   }
 
   async findById(id: string): Promise<UserDocument | null> {
     return this.usersRepository.findById(id);
+  }
+
+  /**
+   * The caller's own profile (no secrets), with `completionPercentage`.
+   * 404 if the account no longer exists.
+   */
+  async getMe(userId: string) {
+    const user = await this.usersRepository.findProfileById(userId);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return withCompletion(user);
+  }
+
+  /**
+   * Updates the caller's own editable profile fields and returns the new
+   * profile. Only fields present in `dto` change. 404 if the account no
+   * longer exists.
+   */
+  async updateMe(userId: string, dto: UpdateMeDto) {
+    const set: EditableProfileFields = {};
+    if (dto.name != null) {
+      const name = dto.name.trim();
+      if (!name) throw new BadRequestException('name must not be empty.');
+      set.name = name;
+    }
+    if (dto.bio != null) set.bio = dto.bio.trim();
+    if (dto.avatarUrl != null) set.avatarUrl = dto.avatarUrl;
+    if (dto.email != null) set.email = dto.email.trim().toLowerCase();
+    if (dto.language != null) set.language = dto.language;
+
+    if (Object.keys(set).length === 0) return this.getMe(userId);
+
+    const user = await this.usersRepository.updateProfile(userId, set);
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    return withCompletion(user);
+  }
+
+  /**
+   * `PUT /users/me/ciro-id`: at most one change per 15 days. The first change
+   * is allowed at once (also from a backfilled ciroId). Sending the current
+   * ciroId changes nothing and does not start the 15 days. 409
+   * `CIRO_ID_CHANGE_TOO_SOON` or `CIRO_ID_TAKEN`, 404 if the account no
+   * longer exists.
+   */
+  async changeCiroId(userId: string, requestedCiroId: string) {
+    const ciroId = requestedCiroId.toLowerCase();
+    const current = await this.getMe(userId);
+    if (current.ciroId === ciroId) return current;
+
+    const now = new Date();
+    const updated = await this.usersRepository
+      .changeCiroId(
+        userId,
+        ciroId,
+        new Date(now.getTime() - CIRO_ID_CHANGE_INTERVAL_MS),
+        now,
+      )
+      .catch((error: unknown) => {
+        if ((error as { code?: number })?.code === 11000) throw ciroIdTaken();
+        throw error;
+      });
+    if (updated) return withCompletion(updated);
+
+    // Refused by the 15-day filter, or the account was deleted meanwhile
+    // (then getMe throws 404). Read again: a parallel request may have made
+    // the change that blocks this one.
+    const { ciroIdChangedAt } = await this.getMe(userId);
+    throw ciroIdChangeTooSoon(
+      new Date((ciroIdChangedAt ?? now).getTime() + CIRO_ID_CHANGE_INTERVAL_MS),
+    );
+  }
+
+  /**
+   * `GET /users/ciro-id/:ciroId`: another user's public profile, with their
+   * photo and bio privacy settings applied. 404 if there is no such user or
+   * either user blocked the other.
+   */
+  async getByCiroId(viewerId: string, ciroId: string) {
+    const found = await this.usersRepository.findByCiroId(ciroId.toLowerCase());
+    if (!found) throw new NotFoundException('User not found');
+
+    const { blockedUsers, ...profile } = found;
+    const ownerId = String(profile._id);
+    if (ownerId === viewerId) return profile;
+
+    const blocked =
+      (blockedUsers ?? []).some((id) => id.toString() === viewerId) ||
+      (await this.getBlockedUserIds(viewerId)).includes(ownerId);
+    if (blocked) throw new NotFoundException('User not found');
+
+    if (!this.settingsReader) return profile;
+    return maskProfile(
+      profile,
+      await this.settingsReader.visibilityOf(viewerId, ownerId),
+    );
+  }
+
+  /**
+   * `POST /users/me/avatar`: points `avatarUrl` at the uploaded file (already
+   * saved by multer) and deletes the previous uploaded avatar. If the account
+   * is gone, deletes the new file and throws 404.
+   */
+  async setAvatar(userId: string, fileName: string) {
+    const avatarUrl = `${AVATAR_PUBLIC_PREFIX}${fileName}`;
+    const replaced = await this.usersRepository
+      .replaceAvatarUrl(userId, avatarUrl)
+      .catch(async (error: unknown) => {
+        await removeAvatarFile(avatarUrl);
+        throw error;
+      });
+    if (!replaced) {
+      await removeAvatarFile(avatarUrl);
+      throw new NotFoundException('User not found');
+    }
+    await removeAvatarFile(replaced.previousAvatarUrl);
+    return this.getMe(userId);
+  }
+
+  /** The caller's privacy choices, with defaults for unset keys. */
+  async getPrivacy(userId: string): Promise<PrivacySettings> {
+    const found = await this.usersRepository.findSettings(userId, 'privacy');
+    if (!found) throw new NotFoundException('User not found');
+    return { ...DEFAULT_PRIVACY, ...found.value };
+  }
+
+  /** Changes only the privacy keys sent and returns all four. */
+  async updatePrivacy(
+    userId: string,
+    dto: UpdatePrivacyDto,
+  ): Promise<PrivacySettings> {
+    const values = definedOnly(dto);
+    if (Object.keys(values).length === 0) return this.getPrivacy(userId);
+    const updated = await this.usersRepository.updateSettings(
+      userId,
+      'privacy',
+      values,
+    );
+    if (!updated) throw new NotFoundException('User not found');
+    return { ...DEFAULT_PRIVACY, ...updated.value };
+  }
+
+  /** The caller's push switches, with defaults (all on) for unset keys. */
+  async getNotificationSettings(userId: string): Promise<NotificationSettings> {
+    const found = await this.usersRepository.findSettings(
+      userId,
+      'notificationSettings',
+    );
+    if (!found) throw new NotFoundException('User not found');
+    return { ...DEFAULT_NOTIFICATION_SETTINGS, ...found.value };
+  }
+
+  /** Changes only the switches sent and returns all four. */
+  async updateNotificationSettings(
+    userId: string,
+    dto: UpdateNotificationSettingsDto,
+  ): Promise<NotificationSettings> {
+    const values = definedOnly(dto);
+    if (Object.keys(values).length === 0) {
+      return this.getNotificationSettings(userId);
+    }
+    const updated = await this.usersRepository.updateSettings(
+      userId,
+      'notificationSettings',
+      values,
+    );
+    if (!updated) throw new NotFoundException('User not found');
+    return { ...DEFAULT_NOTIFICATION_SETTINGS, ...updated.value };
+  }
+
+  /**
+   * Sets a new, already OTP-verified phone number. 409 if another account
+   * has it, 404 if the user is gone. Callers own the side effects (tokens,
+   * sessions, group admin lists): see AuthService.verifyPhoneChange.
+   */
+  async changePhoneNumber(
+    userId: string,
+    phoneNumber: string,
+  ): Promise<UserDocument> {
+    const user = await this.usersRepository
+      .updatePhoneNumber(userId, phoneNumber)
+      .catch((error: unknown) => {
+        if ((error as { code?: number })?.code === 11000) {
+          throw new ConflictException('Phone number is already in use');
+        }
+        throw error;
+      });
+    if (!user) throw new NotFoundException('User not found');
+    return user;
   }
 
   async exists(id: string): Promise<boolean> {
@@ -59,7 +319,7 @@ export class UsersService {
     id: string,
     refreshToken: string | null,
   ): Promise<void> {
-    await this.usersRepository.updateOne({ _id: id } as any, { refreshToken });
+    await this.usersRepository.updateOne({ _id: id }, { refreshToken });
   }
 
   /** Returns the server-assigned `locationUpdatedAt` (FR-003b, single clock — R11). */
@@ -69,25 +329,31 @@ export class UsersService {
     lat: number,
   ): Promise<Date> {
     const locationUpdatedAt = new Date();
-    await this.usersRepository.updateOne({ _id: userId } as any, {
-      $set: {
-        location: {
-          type: 'Point',
-          coordinates: [lng, lat],
+    await this.usersRepository.updateOne(
+      { _id: userId },
+      {
+        $set: {
+          location: {
+            type: 'Point',
+            coordinates: [lng, lat],
+          },
+          locationUpdatedAt,
+          isSharingLocation: true,
         },
-        locationUpdatedAt,
-        isSharingLocation: true,
       },
-    });
+    );
     return locationUpdatedAt;
   }
 
   /** Stopping sharing keeps the last known `location` (for history/debugging)
    * but excludes the user from Following-tab queries until they share again. */
   async setSharingLocation(userId: string, enabled: boolean): Promise<void> {
-    await this.usersRepository.updateOne({ _id: userId } as any, {
-      isSharingLocation: enabled,
-    });
+    await this.usersRepository.updateOne(
+      { _id: userId },
+      {
+        isSharingLocation: enabled,
+      },
+    );
   }
 
   async getNearbyUsers(
@@ -107,9 +373,12 @@ export class UsersService {
   }
 
   async setGhostMode(userId: string, enabled: boolean): Promise<void> {
-    await this.usersRepository.updateOne({ _id: userId } as any, {
-      isGhostMode: enabled,
-    });
+    await this.usersRepository.updateOne(
+      { _id: userId },
+      {
+        isGhostMode: enabled,
+      },
+    );
   }
 
   async isGhostMode(userId: string): Promise<boolean> {
@@ -131,13 +400,27 @@ export class UsersService {
    * returns only those that are registered users in the app, and persists
    * the submitted list as the caller's `syncedContacts` (FR-005) so mutual
    * contacts can be evaluated for the Status feature.
-   * Only safe public fields are returned (no password, no tokens).
+   * Only safe public fields are returned (no password, no tokens), and each
+   * contact's privacy settings apply: a hidden photo comes back as an empty
+   * `avatarUrl`, a hidden last seen as `isOnline: false` without `updatedAt`.
    */
   async syncContacts(userId: string, phoneNumbers: string[]) {
-    await this.usersRepository.updateOne({ _id: userId } as any, {
-      $set: { syncedContacts: phoneNumbers },
-    });
-    return this.usersRepository.findByPhoneNumbers(phoneNumbers);
+    await this.usersRepository.updateOne(
+      { _id: userId },
+      {
+        $set: { syncedContacts: phoneNumbers },
+      },
+    );
+    const contacts =
+      await this.usersRepository.findByPhoneNumbers(phoneNumbers);
+    if (!this.settingsReader || contacts.length === 0) return contacts;
+    const visibility = await this.settingsReader.visibilityFor(
+      userId,
+      contacts.map((c) => String(c._id)),
+    );
+    return contacts.map((c) =>
+      maskProfile(c, visibility.get(String(c._id)), ['updatedAt']),
+    );
   }
 
   async findMutualContactIds(userId: string) {
@@ -145,6 +428,6 @@ export class UsersService {
   }
 
   async updateOnlineStatus(userId: string, isOnline: boolean): Promise<void> {
-    await this.usersRepository.updateOne({ _id: userId } as any, { isOnline });
+    await this.usersRepository.updateOne({ _id: userId }, { isOnline });
   }
 }

@@ -104,7 +104,7 @@ export class CiroFuelTransactionsRepository {
     return this.ciroFuelTransactionsModel
       .findById(id)
       .populate('car')
-      .populate('driver', 'name avatarUrl username')
+      .populate('driver', 'name avatarUrl ciroId')
       .populate('station', 'name address')
       .populate('paymentVerification')
       .lean<CiroFuelTransaction>()

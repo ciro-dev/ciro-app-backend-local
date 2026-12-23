@@ -1,4 +1,7 @@
-import { Model, Document } from 'mongoose';
+import { Model, Document, ProjectionType, QueryOptions } from 'mongoose';
+
+/** The options `Model.updateOne` accepts. */
+type UpdateOneOptions<T> = Parameters<Model<T>['updateOne']>[2];
 
 export abstract class BaseRepository<T extends Document> {
   constructor(protected readonly model: Model<T>) {}
@@ -10,7 +13,7 @@ export abstract class BaseRepository<T extends Document> {
 
   async findOne(
     filterQuery: Record<string, any>,
-    projection?: any,
+    projection?: ProjectionType<T>,
   ): Promise<T | null> {
     return this.model.findOne(filterQuery, projection).exec();
   }
@@ -18,7 +21,7 @@ export abstract class BaseRepository<T extends Document> {
   async findOneAndUpdate(
     filterQuery: Record<string, any>,
     updateQuery: Record<string, any>,
-    options?: any,
+    options?: QueryOptions<T>,
   ): Promise<T | null> {
     return this.model
       .findOneAndUpdate(filterQuery, updateQuery, {
@@ -30,8 +33,8 @@ export abstract class BaseRepository<T extends Document> {
 
   async find(
     filterQuery: Record<string, any>,
-    projection?: any,
-    options?: any,
+    projection?: ProjectionType<T>,
+    options?: QueryOptions<T>,
   ): Promise<T[]> {
     return this.model.find(filterQuery, projection, options).exec();
   }
@@ -39,7 +42,7 @@ export abstract class BaseRepository<T extends Document> {
   async updateOne(
     filterQuery: Record<string, any>,
     updateQuery: Record<string, any>,
-    options?: any,
+    options?: UpdateOneOptions<T>,
   ) {
     return this.model.updateOne(filterQuery, updateQuery, options).exec();
   }

@@ -6,7 +6,7 @@ export interface PopulatedUserResponseDto {
   id: string;
   name?: string;
   avatarUrl?: string;
-  username?: string;
+  ciroId?: string;
 }
 
 export interface CarSummaryResponseDto {

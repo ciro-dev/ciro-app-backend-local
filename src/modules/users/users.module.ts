@@ -8,9 +8,12 @@ import { Status, StatusSchema } from '../status/schemas/status.schema';
 import { UsersService } from './users.service';
 import { UsersRepository } from './users.repository';
 import { UsersController } from './users.controller';
+import { UserSettingsModule } from './settings/user-settings.module';
 
 @Module({
   imports: [
+    // Re-exported: modules importing UsersModule get UserSettingsReader.
+    UserSettingsModule,
     MongooseModule.forFeature([
       { name: User.name, schema: UserSchema },
       { name: Status.name, schema: StatusSchema },
@@ -18,7 +21,7 @@ import { UsersController } from './users.controller';
     PassportModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
+      useFactory: (configService: ConfigService) => ({
         secret: configService.get<string>('JWT_SECRET') || 'default-secret',
         signOptions: { expiresIn: '15m' },
       }),
@@ -27,6 +30,6 @@ import { UsersController } from './users.controller';
   ],
   controllers: [UsersController],
   providers: [UsersService, UsersRepository],
-  exports: [UsersService, UsersRepository],
+  exports: [UsersService, UsersRepository, UserSettingsModule],
 })
 export class UsersModule {}

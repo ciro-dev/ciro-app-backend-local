@@ -308,13 +308,64 @@ describe('ChatGateway', () => {
       expect(updateOnlineStatus).toHaveBeenCalledWith('u1', true);
     });
 
+    describe('"last seen" privacy setting', () => {
+      let reader: { audienceOf: jest.Mock; contactIdsAmong: jest.Mock };
+      let getRoomPartnerIds: jest.Mock;
+
+      beforeEach(() => {
+        reader = {
+          audienceOf: jest.fn(),
+          contactIdsAmong: jest.fn().mockResolvedValue(new Set(['p1'])),
+        };
+        getRoomPartnerIds = jest.fn().mockResolvedValue(['p1', 'p2']);
+        const g = gateway as unknown as {
+          settingsReader: unknown;
+          chatRoomsRepository: Record<string, unknown>;
+        };
+        g.settingsReader = reader;
+        g.chatRoomsRepository.getRoomPartnerIds = getRoomPartnerIds;
+      });
+
+      it('"nobody": sends no userStatus at all', async () => {
+        reader.audienceOf.mockResolvedValue('nobody');
+        const a = makeSocket('a');
+        await gateway.handleConnection(a);
+        await gateway.handleDisconnect(a);
+        await jest.advanceTimersByTimeAsync(grace);
+
+        expect(updateOnlineStatus).toHaveBeenCalledWith('u1', false);
+        expect(server.emit).not.toHaveBeenCalledWith(
+          'userStatus',
+          expect.anything(),
+        );
+      });
+
+      it('"contacts": sends userStatus only to room partners in the address book', async () => {
+        reader.audienceOf.mockResolvedValue('contacts');
+        const a = makeSocket('a');
+        await gateway.handleConnection(a);
+        server.to.mockClear();
+        await gateway.handleDisconnect(a);
+        await jest.advanceTimersByTimeAsync(grace);
+
+        expect(reader.audienceOf).toHaveBeenCalledWith('u1', 'lastSeen');
+        expect(reader.contactIdsAmong).toHaveBeenCalledWith('u1', ['p1', 'p2']);
+        expect(server.to).toHaveBeenCalledWith('user:p1');
+        expect(server.to).not.toHaveBeenCalledWith('user:p2');
+        expect(server.to).not.toHaveBeenCalledWith('room-1');
+        expect(server.emit).toHaveBeenCalledWith('userStatus', {
+          userId: 'u1',
+          isOnline: false,
+        });
+      });
+    });
+
     it('a Redis failure on connect does not reject the socket', async () => {
       presence.connect.mockRejectedValueOnce(new Error('redis down'));
       const a = makeSocket('a');
 
       await gateway.handleConnection(a);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(a.disconnect).not.toHaveBeenCalled();
       expect(updateOnlineStatus).toHaveBeenCalledWith('u1', true);
     });
@@ -532,7 +583,7 @@ describe('ChatGateway', () => {
         'callAccepted',
         expect.objectContaining({ receiverId: 'receiver' }),
       );
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(phone1.emit).toHaveBeenCalledWith(
         'callAccepted',
         expect.objectContaining({ callerId: '+caller' }),
@@ -552,11 +603,10 @@ describe('ChatGateway', () => {
 
       await gateway.handleAcceptCall(phone2, { callerId: '+caller' });
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(phone2.emit).toHaveBeenCalledWith('callEnded', {
         reason: 'answered_elsewhere',
       });
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(phone2.emit).not.toHaveBeenCalledWith(
         'callAccepted',
         expect.anything(),
@@ -570,7 +620,6 @@ describe('ChatGateway', () => {
 
       await gateway.handleAcceptCall(phone1, { callerId: '+caller' });
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(phone1.emit).toHaveBeenCalledWith('callEnded', {
         reason: 'caller_canceled',
       });
@@ -616,7 +665,6 @@ describe('ChatGateway', () => {
 
       await ring();
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(caller.emit).toHaveBeenCalledWith('callError', {
         reason: 'target_offline',
       });

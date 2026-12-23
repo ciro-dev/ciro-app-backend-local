@@ -99,7 +99,7 @@ export class ReelsModerationService {
    */
   private async blockFilteredMentions(
     reel: ReelDocument,
-  ): Promise<{ userId: string; username: string }[]> {
+  ): Promise<{ userId: string; ciroId: string }[]> {
     if (reel.mentions.length === 0) return [];
     const [creator, reverseBlockers] = await Promise.all([
       this.userModel
@@ -128,7 +128,7 @@ export class ReelsModerationService {
           !creatorBlocked.has(m.userId.toString()) &&
           !reverseBlocked.has(m.userId.toString()),
       )
-      .map((m) => ({ userId: m.userId.toString(), username: m.username }));
+      .map((m) => ({ userId: m.userId.toString(), ciroId: m.ciroId }));
   }
 
   private async reject(

@@ -9,6 +9,7 @@ interface MockUserModel {
 }
 interface MockPushService {
   sendPush: jest.Mock;
+  isPushEnabled: jest.Mock;
 }
 interface MockDeviceTokens {
   getTokens: jest.Mock;
@@ -38,7 +39,10 @@ describe('ReelsNotificationsService', () => {
         }),
       })),
     };
-    pushService = { sendPush: jest.fn().mockResolvedValue(undefined) };
+    pushService = {
+      sendPush: jest.fn().mockResolvedValue(undefined),
+      isPushEnabled: jest.fn().mockResolvedValue(true),
+    };
     deviceTokens = {
       getTokens: jest.fn().mockResolvedValue([{ token: 'device-token-1' }]),
     };
@@ -90,13 +94,23 @@ describe('ReelsNotificationsService', () => {
     expect(pushService.sendPush).not.toHaveBeenCalled();
   });
 
+  it('records the event but sends no push when the recipient turned off app notifications', async () => {
+    pushService.isPushEnabled.mockResolvedValue(false);
+
+    await service.notifyNewFollower({ actorId, recipientId });
+
+    expect(eventModel.create).toHaveBeenCalledTimes(1);
+    expect(pushService.isPushEnabled).toHaveBeenCalledWith(recipientId, 'app');
+    expect(pushService.sendPush).not.toHaveBeenCalled();
+  });
+
   it('notifyMentions skips self-mentions and notifies only resolved others', async () => {
     await service.notifyMentions({
       actorId,
       reelId,
       mentions: [
-        { userId: actorId, username: 'self' },
-        { userId: recipientId, username: 'other' },
+        { userId: actorId, ciroId: 'self' },
+        { userId: recipientId, ciroId: 'other' },
       ],
     });
 

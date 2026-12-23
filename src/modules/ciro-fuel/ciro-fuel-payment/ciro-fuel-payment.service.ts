@@ -13,7 +13,6 @@ import { ConfigService } from '@nestjs/config';
 import { isAxiosError } from 'axios';
 import { randomUUID, createHmac, timingSafeEqual } from 'crypto';
 import { firstValueFrom } from 'rxjs';
-import { Types } from 'mongoose';
 import { CreateCiroFuelPaymentDto } from './dto/create-ciro-fuel-payment.dto';
 import { CiroFuelPaymentRepository } from './ciro-fuel-payment.repository';
 import { CiroFuelPaymentStatus } from './enums/ciro-fuel-payment-status.enum';

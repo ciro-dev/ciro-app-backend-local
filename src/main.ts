@@ -66,4 +66,4 @@ async function bootstrap() {
   await app.listen(port, '0.0.0.0');
   console.log(`🚀 Chat API is running on: http://localhost:${port}`);
 }
-bootstrap();
+void bootstrap();

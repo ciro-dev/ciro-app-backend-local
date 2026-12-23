@@ -2,7 +2,9 @@ import {
   Injectable,
   UnauthorizedException,
   Inject,
+  BadRequestException,
   ConflictException,
+  NotFoundException,
   Optional,
   Logger,
   ServiceUnavailableException,
@@ -11,6 +13,7 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { createHash, randomInt, randomUUID } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
+import type { JwtSignOptions } from '@nestjs/jwt';
 import { UsersService } from '../users/users.service';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
@@ -34,6 +37,21 @@ import { watchRequiresLinkedChild } from '../family-core/allowance-errors';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
 import type { SmsSender } from '../../common/sms/sms-sender.port';
+import { ChatRoom, ChatRoomDocument } from '../chat/schemas/chat-room.schema';
+
+/** `req.user` as JwtStrategy builds it; session fields only on session tokens. */
+export interface PhoneChangeCaller {
+  userId: string;
+  sessionId?: string;
+  deviceType?: SessionDeviceType;
+}
+
+/**
+ * Phone-change codes live under their own key, never the bare number a login
+ * code uses, so a login code cannot move an account and the other way round.
+ */
+const phoneChangeOtpKey = (userId: string, newPhoneNumber: string) =>
+  `phone-change-otp:${userId}:${newPhoneNumber}`;
 
 // Load-bearing per Flutter contract (specs/009-persistent-session): the Flutter
 // client treats these two 401 message strings as the only terminal session signals.
@@ -80,32 +98,206 @@ export class AuthService {
     private familyLinks?: Model<FamilyLinkDocument>,
     // Ends a logged-out phone's open sockets. Optional for older test setups.
     @Optional() private wsSessions?: WsSessionsService,
+    // Phone-number change moves group admin rights (stored by number). Read
+    // directly: ChatModule imports AuthModule, so importing it is a cycle.
+    @Optional()
+    @InjectModel(ChatRoom.name)
+    private chatRooms?: Model<ChatRoomDocument>,
   ) {}
 
   async sendOtp(sendOtpDto: SendOtpDto): Promise<{ message: string }> {
     const { phoneNumber } = sendOtpDto;
+    await this.storeAndSendOtp(phoneNumber, phoneNumber);
+    return { message: 'OTP sent successfully' };
+  }
 
+  /**
+   * Stores a fresh code under [redisKey] (replacing any earlier one) and
+   * texts it to [phoneNumber].
+   */
+  private async storeAndSendOtp(
+    redisKey: string,
+    phoneNumber: string,
+  ): Promise<void> {
     const otp =
       (this.configService.get<string>('SMS_PROVIDER') ?? 'none') === 'none'
         ? DEV_OTP
         : randomInt(0, 1_000_000).toString().padStart(6, '0');
 
-    // A new request replaces any earlier code for this number.
-    await this.redisClient.set(phoneNumber, otp, 'EX', OTP_TTL_SECONDS);
+    // A new request replaces any earlier code for this key.
+    await this.redisClient.set(redisKey, otp, 'EX', OTP_TTL_SECONDS);
 
     try {
       await this.smsSender.send(phoneNumber, otpMessage(otp));
     } catch (err) {
       // Never report a code as sent when the provider rejected it: drop the
       // stored code so it cannot be guessed, and tell the app to retry.
-      await this.redisClient.del(phoneNumber);
+      await this.redisClient.del(redisKey);
       this.logger.warn(
         `OTP SMS failed: ${err instanceof Error ? err.message : String(err)}`,
       );
       throw new ServiceUnavailableException('Failed to send OTP');
     }
+  }
 
+  /**
+   * POST /auth/change-phone/send-otp: texts a code to the new number. 400 if
+   * it is already the user's number or the caller is a watch, 409 if another
+   * account has it.
+   */
+  async sendPhoneChangeOtp(
+    caller: PhoneChangeCaller,
+    newPhoneNumber: string,
+  ): Promise<{ message: string }> {
+    this.assertPhoneCanChangeNumber(caller);
+    const user = await this.usersService.findById(caller.userId);
+    if (!user) throw new NotFoundException('User not found');
+    if (user.phoneNumber === newPhoneNumber) {
+      throw new BadRequestException('This is already your phone number');
+    }
+    if (await this.usersService.findByPhoneNumber(newPhoneNumber)) {
+      throw new ConflictException('Phone number is already in use');
+    }
+
+    await this.storeAndSendOtp(
+      phoneChangeOtpKey(caller.userId, newPhoneNumber),
+      newPhoneNumber,
+    );
     return { message: 'OTP sent successfully' };
+  }
+
+  /**
+   * POST /auth/change-phone/verify: checks the code, moves the account to
+   * the new number and returns new tokens for this phone (same shape as
+   * verify-otp). Also:
+   * - replaces the old number with the new one in group admin lists
+   *   (`chatrooms.admins` holds phone numbers);
+   * - logs out the user's other phones (their tokens carry the old number)
+   *   and ends their sockets with `sessionRevoked { reason: 'phone_changed' }`;
+   * - deletes the user's phone push tokens except [deviceToken].
+   * The watch session is left alone. This phone's open socket still holds
+   * the old number: the app must reconnect it with the new access token.
+   *
+   * A wrong or expired code is a 400, not a 401: the app treats a 401 on an
+   * authenticated route as an expired access token.
+   */
+  async verifyPhoneChange(
+    caller: PhoneChangeCaller,
+    newPhoneNumber: string,
+    code: string,
+    deviceToken?: string,
+  ) {
+    this.assertPhoneCanChangeNumber(caller);
+    const { userId, sessionId } = caller;
+
+    const key = phoneChangeOtpKey(userId, newPhoneNumber);
+    const storedOtp = await this.redisClient.get(key);
+    if (!storedOtp || storedOtp !== code) {
+      throw new BadRequestException('Invalid or expired OTP');
+    }
+    // One use only, even if the change below fails (then ask for a new code).
+    await this.redisClient.del(key);
+
+    const before = await this.usersService.findById(userId);
+    if (!before) throw new NotFoundException('User not found');
+    const oldPhoneNumber = before.phoneNumber;
+
+    const user = await this.usersService.changePhoneNumber(
+      userId,
+      newPhoneNumber,
+    );
+
+    await this.moveGroupAdminRights(userId, oldPhoneNumber, newPhoneNumber);
+
+    if (this.authSessions) {
+      const revoked = await this.authSessions.revokeOtherPhoneSessions(
+        userId,
+        sessionId,
+        'phone_changed',
+      );
+      for (const sid of revoked) {
+        this.wsSessions?.disconnectSession(sid, 'phone_changed');
+      }
+    }
+    // A pre-session refresh token on another phone must stop working too.
+    await this.usersService.updateRefreshToken(userId, null);
+
+    await this.deletePhonePushTokensExcept(userId, deviceToken);
+
+    return this.reissueTokensForThisPhone(user, sessionId);
+  }
+
+  /** Only a phone may change the number: the watch has no SMS flow. */
+  private assertPhoneCanChangeNumber(caller: PhoneChangeCaller): void {
+    if (caller.deviceType === 'watch') {
+      throw new BadRequestException(
+        'The phone number can only be changed from the phone',
+      );
+    }
+  }
+
+  /**
+   * Swaps the number in every group's admin list. Never throws: the number
+   * has already changed and the code is used up, so a failure is logged for
+   * ops to repair instead of failing the request.
+   */
+  private async moveGroupAdminRights(
+    userId: string,
+    oldPhoneNumber: string,
+    newPhoneNumber: string,
+  ): Promise<void> {
+    if (!this.chatRooms) return; // Older test setups.
+    try {
+      await this.chatRooms
+        .updateMany(
+          { admins: oldPhoneNumber },
+          { $set: { 'admins.$[old]': newPhoneNumber } },
+          { arrayFilters: [{ old: oldPhoneNumber }] },
+        )
+        .exec();
+    } catch (err) {
+      this.logger.error(
+        `Phone change for user ${userId}: could not move group admin rights to the new number: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /** Logged-out phones must not keep receiving this account's pushes. */
+  private async deletePhonePushTokensExcept(
+    userId: string,
+    keepToken?: string,
+  ): Promise<void> {
+    if (!this.deviceTokens) return;
+    const tokens = await this.deviceTokens.getTokens(userId);
+    for (const t of tokens) {
+      if (t.platform === 'apns-watch' || t.token === keepToken) continue;
+      await this.deviceTokens.deleteTokenForUser(userId, t.token);
+    }
+  }
+
+  /**
+   * New tokens carrying the new number. A phone session keeps its id (so
+   * in-flight requests with the old access token still pass) and gets a new
+   * refresh token; the old refresh token stops working. Tokens without a
+   * session get a new phone session, as at login.
+   */
+  private async reissueTokensForThisPhone(user: TokenUser, sessionId?: string) {
+    if (this.authSessions && sessionId) {
+      const tokens = await this.signSessionTokens(user, sessionId, 'phone');
+      const replaced = await this.authSessions.replacePhoneRefreshHash(
+        sessionId,
+        user._id.toString(),
+        this.sha256(tokens.refreshToken),
+        jwtExpiry(tokens.refreshToken),
+      );
+      if (replaced) {
+        const userObj = user.toObject();
+        delete userObj.password;
+        delete userObj.refreshToken;
+        return { ...tokens, user: userObj };
+      }
+    }
+    return this.generateAuthResponse(user);
   }
 
   async verifyOtp(verifyOtpDto: VerifyOtpDto) {
@@ -253,7 +445,7 @@ export class AuthService {
    * tokens are unchanged.
    */
   private async signSessionTokens(
-    user: any,
+    user: TokenUser,
     sessionId: string,
     deviceType: SessionDeviceType = 'watch',
   ) {
@@ -271,11 +463,11 @@ export class AuthService {
     const [accessToken, refreshToken] = await Promise.all([
       this.jwtService.signAsync(
         { ...payload, jti: randomUUID() },
-        { expiresIn: accessTokenExpiresIn as any },
+        { expiresIn: accessTokenExpiresIn as JwtSignOptions['expiresIn'] },
       ),
       this.jwtService.signAsync(
         { ...payload, typ: 'refresh', jti: randomUUID() },
-        { expiresIn: refreshTokenExpiresIn as any },
+        { expiresIn: refreshTokenExpiresIn as JwtSignOptions['expiresIn'] },
       ),
     ]);
     return { accessToken, refreshToken };
@@ -329,7 +521,7 @@ export class AuthService {
   }
 
   private async refreshDeviceSession(
-    user: any,
+    user: TokenUser,
     sid: string,
     presentedToken: string,
   ) {
@@ -392,7 +584,7 @@ export class AuthService {
    * leaves the first one signed in. Without the sessions repository (older
    * test setups) it falls back to the single `user.refreshToken`.
    */
-  private async generateAuthResponse(user: any) {
+  private async generateAuthResponse(user: TokenUser) {
     if (this.authSessions) return this.createPhoneSession(user);
 
     const payload = {
@@ -408,12 +600,12 @@ export class AuthService {
 
     const [accessToken, refreshToken] = await Promise.all([
       this.jwtService.signAsync(payload, {
-        expiresIn: accessTokenExpiresIn as any,
+        expiresIn: accessTokenExpiresIn as JwtSignOptions['expiresIn'],
       }),
       // 026 (F5): a refresh token must never work as a bearer access token.
       this.jwtService.signAsync(
         { ...payload, typ: 'refresh' },
-        { expiresIn: refreshTokenExpiresIn as any },
+        { expiresIn: refreshTokenExpiresIn as JwtSignOptions['expiresIn'] },
       ),
     ]);
 
@@ -433,10 +625,7 @@ export class AuthService {
     };
   }
 
-  private async createPhoneSession(user: {
-    _id: Types.ObjectId | string;
-    toObject(): Record<string, unknown>;
-  }) {
+  private async createPhoneSession(user: TokenUser) {
     const sessionId = new Types.ObjectId();
     const tokens = await this.signSessionTokens(
       user,
@@ -455,6 +644,14 @@ export class AuthService {
     delete userObj.refreshToken;
     return { ...tokens, user: userObj };
   }
+}
+
+/** The user fields token signing and auth responses read. */
+interface TokenUser {
+  _id: Types.ObjectId | string;
+  phoneNumber?: string;
+  name?: string;
+  toObject(): Record<string, unknown>;
 }
 
 /**

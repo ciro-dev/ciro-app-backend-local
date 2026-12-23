@@ -74,6 +74,17 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
   }
 
   /**
+   * Everyone who shares a room with [userId], without [userId]. Used for
+   * presence when the user shows last seen to contacts only.
+   */
+  async getRoomPartnerIds(userId: string): Promise<string[]> {
+    const ids: Types.ObjectId[] = await this.chatRoomModel
+      .distinct('participants', { participants: new Types.ObjectId(userId) })
+      .exec();
+    return ids.map((id) => id.toString()).filter((id) => id !== userId);
+  }
+
+  /**
    * Adds participant ObjectIds to the room using $addToSet (idempotent).
    */
   async addParticipants(

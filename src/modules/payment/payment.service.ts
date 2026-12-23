@@ -7,6 +7,20 @@ import * as crypto from 'crypto';
 import { ChargeDto, PaymentMethod } from './dto/charge.dto';
 import { firstValueFrom } from 'rxjs';
 
+/** The order fields the webhook reads and writes. */
+interface OrderRecord {
+  status?: string;
+}
+
+/** The EdfaPay webhook fields this service reads. */
+export interface EdfaPayWebhook {
+  order_id?: string;
+  order_status?: string;
+  hash?: unknown;
+  [field: string]: unknown;
+}
+
+// TODO: remove all the card logs before production
 @Injectable()
 export class PaymentService {
   private readonly logger = new Logger(PaymentService.name);
@@ -18,7 +32,7 @@ export class PaymentService {
     private readonly httpService: HttpService,
     private readonly configService: ConfigService,
     // Injecting dynamically named model to ensure compilation. In real app, standard `Order` schema logic.
-    @InjectModel('Order') private readonly orderModel: Model<any>,
+    @InjectModel('Order') private readonly orderModel: Model<OrderRecord>,
   ) {
     this.merchantId = this.configService.get<string>('EDFAPAY_MERCHANT_ID', '');
     this.merchantPassword = this.configService.get<string>(
@@ -53,11 +67,11 @@ export class PaymentService {
     return crypto.createHash('md5').update(combinedString).digest('hex');
   }
 
-  async processDirectCharge(chargeDto: ChargeDto): Promise<any> {
+  async processDirectCharge(chargeDto: ChargeDto): Promise<unknown> {
     try {
       const order_id = crypto.randomUUID();
 
-      const payload: any = {
+      const payload: Record<string, string | number | undefined> = {
         action: 'SALE',
         client_key: this.merchantId,
         order_id: order_id,
@@ -104,14 +118,15 @@ export class PaymentService {
       // 1. تحويل الداتا من JSON لـ Form-Urlencoded
       const formData = new URLSearchParams();
       for (const key in payload) {
-        if (payload[key] !== undefined && payload[key] !== null) {
-          formData.append(key, payload[key].toString());
+        const value = payload[key];
+        if (value !== undefined && value !== null) {
+          formData.append(key, value.toString());
         }
       }
 
       // 2. إرسال الريكويست بالهيدر الجديد
       const response = await firstValueFrom(
-        this.httpService.post(
+        this.httpService.post<unknown>(
           `${this.apiBaseUrl}/payment/post`,
           formData.toString(),
           {
@@ -123,8 +138,9 @@ export class PaymentService {
       );
 
       return response.data;
-    } catch (error: any) {
-      console.error('EdfaPay Error:', error.response?.data || error.message);
+    } catch (error: unknown) {
+      const err = error as { response?: { data?: unknown }; message?: string };
+      console.error('EdfaPay Error:', err.response?.data || err.message);
       this.logger.error(
         `EdfaPay charge error for ${chargeDto.email} (details masked for security)`,
       );
@@ -135,8 +151,10 @@ export class PaymentService {
     }
   }
 
-  async handleWebhook(webhookData: any): Promise<any> {
-    const { order_id, order_status, hash, payer_email } = webhookData;
+  async handleWebhook(
+    webhookData: EdfaPayWebhook,
+  ): Promise<{ status: string }> {
+    const { order_id, order_status, hash } = webhookData;
 
     // Webhook Hash Verification Logic
     // EdfaPay traditionally sends a verifying `hash` with the webhook callback.

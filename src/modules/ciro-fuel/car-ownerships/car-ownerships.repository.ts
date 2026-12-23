@@ -113,7 +113,7 @@ export class CarOwnershipsRepository {
       .findById(carId, { owner: 1 })
       .session(session ?? null)
       .lean();
-    return car ? String(car.owner) : null;
+    return car ? (car.owner as Types.ObjectId).toString() : null;
   }
 
   /**
@@ -131,7 +131,7 @@ export class CarOwnershipsRepository {
         { session, projection: { owner: 1 }, returnDocument: 'after' },
       )
       .lean();
-    return car ? String(car.owner) : null;
+    return car ? (car.owner as Types.ObjectId).toString() : null;
   }
 
   /** The owner's record for the car, created if they have none. */

@@ -25,7 +25,10 @@ import {
   CardTransaction,
   CardTransactionDocument,
 } from '../src/modules/family-core/schemas/card-transaction.schema';
-import { SPENDING_CATEGORIES } from '../src/modules/family-core/family-core.constants';
+import {
+  DeclineReason,
+  SPENDING_CATEGORIES,
+} from '../src/modules/family-core/family-core.constants';
 import { EntryType } from '../src/modules/wallet/schemas/ledger-entry.schema';
 import { riyadhDate } from '../src/common/utils/riyadh-time.util';
 import { bootTestApp, TestApp } from './helpers/replset';
@@ -211,7 +214,7 @@ describe('Allowance load (SC-004, e2e)', () => {
     expect(all.length).toBe(TOTAL_SEQUENTIAL + PAIRS * 2);
 
     const unavailable = all.filter(
-      (x) => x.declineReason === 'SERVICE_UNAVAILABLE',
+      (x) => x.declineReason === DeclineReason.SERVICE_UNAVAILABLE,
     );
     expect(unavailable).toHaveLength(0);
 

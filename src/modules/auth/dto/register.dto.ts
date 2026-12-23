@@ -12,12 +12,12 @@ export class RegisterDto {
   @IsNotEmpty()
   name: string;
 
-  @ValidateIf((o) => !o.email)
+  @ValidateIf((o: RegisterDto) => !o.email)
   @IsString()
   @IsNotEmpty()
   phoneNumber?: string;
 
-  @ValidateIf((o) => !o.phoneNumber)
+  @ValidateIf((o: RegisterDto) => !o.phoneNumber)
   @IsEmail()
   @IsOptional()
   email?: string;

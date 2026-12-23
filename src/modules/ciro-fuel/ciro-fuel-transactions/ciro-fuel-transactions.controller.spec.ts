@@ -108,7 +108,7 @@ describe('CiroFuelTransactionsController', () => {
 
     it('admin-lists a page of transactions by owner', async () => {
       service.findPageByOwnerId.mockResolvedValue(page);
-      const ownerId = transaction.owner.toString();
+      const ownerId = (transaction.owner as Types.ObjectId).toString();
 
       await expect(
         controller.findAllByOwnerId(ownerId, query),

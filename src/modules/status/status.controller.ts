@@ -25,6 +25,7 @@ import { StatusService } from './status.service';
 import { CreateStatusDto } from './dto/create-status.dto';
 import { ReactStatusDto } from './dto/react-status.dto';
 import { ReplyStatusDto } from './dto/reply-status.dto';
+import type { AuthedRequest } from '../../common/types/authed-request';
 
 const STATUS_UPLOAD_DIR = './uploads/status';
 
@@ -34,12 +35,12 @@ export class StatusController {
   constructor(private readonly statusService: StatusService) {}
 
   @Get('feed')
-  async getFeed(@Request() req: any) {
+  async getFeed(@Request() req: AuthedRequest) {
     return this.statusService.getFeed(req.user.userId);
   }
 
   @Get('audience/default')
-  async getDefaultAudience(@Request() req: any) {
+  async getDefaultAudience(@Request() req: AuthedRequest) {
     return this.statusService.getDefaultAudience(req.user.userId);
   }
 
@@ -70,7 +71,7 @@ export class StatusController {
     }),
   )
   async uploadStatus(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Body() dto: CreateStatusDto,
     @Res({ passthrough: true }) res: Response,
     @UploadedFile() file?: Express.Multer.File,
@@ -85,19 +86,19 @@ export class StatusController {
   }
 
   @Get(':id/viewers')
-  async getViewers(@Request() req: any, @Param('id') id: string) {
+  async getViewers(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.statusService.getViewers(id, req.user.userId);
   }
 
   @Get(':id/reactions')
-  async getReactions(@Request() req: any, @Param('id') id: string) {
+  async getReactions(@Request() req: AuthedRequest, @Param('id') id: string) {
     return this.statusService.getReactions(id, req.user.userId);
   }
 
   @Post(':id/react')
   @HttpCode(HttpStatus.OK)
   async react(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('id') id: string,
     @Body() dto: ReactStatusDto,
   ) {
@@ -107,7 +108,7 @@ export class StatusController {
   @Post(':id/reply')
   @HttpCode(HttpStatus.CREATED)
   async reply(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('id') id: string,
     @Body() dto: ReplyStatusDto,
   ) {
@@ -116,7 +117,7 @@ export class StatusController {
 
   @Get('media/:statusId/:filename')
   async getMedia(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Param('statusId') statusId: string,
     @Param('filename') filename: string,
     @Res() res: Response,

@@ -569,6 +569,19 @@ describe('AuthService device sessions (026)', () => {
       await expect(strategy(true).validate(phone)).resolves.toEqual({
         userId: 'u1',
         phoneNumber: '+1',
+        sessionId: 's1',
+        deviceType: 'phone',
+      });
+    });
+
+    it('marks a session token without `dev: phone` as a watch', async () => {
+      await expect(
+        strategy(true).validate({ sub: 'u1', phoneNumber: '+1', sid: 's1' }),
+      ).resolves.toEqual({
+        userId: 'u1',
+        phoneNumber: '+1',
+        sessionId: 's1',
+        deviceType: 'watch',
       });
     });
 

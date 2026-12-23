@@ -44,6 +44,78 @@ export class Subscription {
   paymentCustomerId?: string;
 }
 
+/** Who may see a piece of the user's profile (privacy screen in the app). */
+export enum PrivacyAudience {
+  EVERYONE = 'everyone',
+  CONTACTS = 'contacts',
+  NOBODY = 'nobody',
+}
+
+/**
+ * Applied through `UserSettingsReader` (users/settings) where the data leaves
+ * the server: presence (chat gateway, map), avatar/bio (sync-contacts, map,
+ * status, reels) and status visibility (status, map Explore). "contacts" =
+ * the viewer's number is in this user's `syncedContacts`. Family and Ciro
+ * Fuel links are exempt.
+ */
+@Schema({ _id: false })
+export class PrivacySettings {
+  @Prop({
+    type: String,
+    enum: PrivacyAudience,
+    default: PrivacyAudience.CONTACTS,
+  })
+  lastSeen: PrivacyAudience;
+
+  @Prop({
+    type: String,
+    enum: PrivacyAudience,
+    default: PrivacyAudience.EVERYONE,
+  })
+  profilePhoto: PrivacyAudience;
+
+  @Prop({
+    type: String,
+    enum: PrivacyAudience,
+    default: PrivacyAudience.CONTACTS,
+  })
+  about: PrivacyAudience;
+
+  @Prop({
+    type: String,
+    enum: PrivacyAudience,
+    default: PrivacyAudience.CONTACTS,
+  })
+  status: PrivacyAudience;
+}
+
+/**
+ * Server-side push switches (notification screen in the app). "Vibrate" is
+ * a device setting and is not stored here. `PushService` checks them before
+ * a visible phone push (`UserSettingsReader.pushEnabled`); `calls` has no
+ * push to gate yet (calls ring over the socket).
+ */
+@Schema({ _id: false })
+export class NotificationSettings {
+  @Prop({ default: true })
+  messages: boolean;
+
+  @Prop({ default: true })
+  calls: boolean;
+
+  @Prop({ default: true })
+  status: boolean;
+
+  @Prop({ default: true })
+  app: boolean;
+}
+
+/** App languages (assets/translations in the Flutter app). */
+export enum UserLanguage {
+  EN = 'en',
+  AR = 'ar',
+}
+
 @Schema({ _id: false })
 export class Location {
   @Prop({ type: String, enum: ['Point'], default: 'Point' })
@@ -52,6 +124,9 @@ export class Location {
   @Prop({ type: [Number], required: false })
   coordinates: number[]; // [longitude, latitude]
 }
+
+/** Characters of a stored `ciroId`; the same set as reel @mentions. */
+export const CIRO_ID_RE = /^[a-z0-9_]+$/;
 
 @Schema({ timestamps: true })
 export class User {
@@ -74,10 +149,24 @@ export class User {
 
   // 021-reels-video-feed (v2): Reels profile fields on the shared user
   // identity (clarified — one identity for chat + Reels, not a separate
-  // profile entity). `unique: true` + `sparse: true` lets pre-existing users
-  // remain usernameless until backfilled by the reels seed/migration.
-  @Prop({ required: false, unique: true, sparse: true, lowercase: true })
-  username?: string;
+  // profile entity). `unique: true` + `sparse: true` lets new accounts have
+  // no ciroId until they choose one or the reels seed backfills it.
+  // Always lowercase: `lowercase` converts writes and query filters.
+  @Prop({
+    type: String,
+    required: false,
+    unique: true,
+    sparse: true,
+    lowercase: true,
+    match: CIRO_ID_RE,
+  })
+  ciroId?: string;
+
+  // When the user last changed `ciroId` through `PUT /users/me/ciro-id`,
+  // which allows one change per 15 days. Unset until the first change; a
+  // backfilled ciroId does not set it.
+  @Prop({ type: Date, required: false })
+  ciroIdChangedAt?: Date;
 
   @Prop({ default: '' })
   bio: string;
@@ -134,6 +223,17 @@ export class User {
 
   @Prop({ type: Subscription, default: () => ({}) })
   subscription: Subscription;
+
+  @Prop({ type: PrivacySettings, default: () => ({}) })
+  privacy: PrivacySettings;
+
+  @Prop({ type: NotificationSettings, default: () => ({}) })
+  notificationSettings: NotificationSettings;
+
+  // Preferred app language, for localized pushes and SMS later. Unset until
+  // the app sends it; readers fall back to English.
+  @Prop({ type: String, enum: UserLanguage, required: false })
+  language?: UserLanguage;
 
   @Prop({ type: [{ type: Types.ObjectId, ref: 'User' }], default: [] })
   blockedUsers: Types.ObjectId[];

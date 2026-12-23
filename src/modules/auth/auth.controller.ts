@@ -19,6 +19,7 @@ import { CreateDeviceSessionDto } from './dto/create-device-session.dto';
 import { LogoutDto } from './dto/logout.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
+import type { AuthedRequest } from '../../common/types/authed-request';
 
 @Controller('auth')
 export class AuthController {
@@ -72,7 +73,7 @@ export class AuthController {
   @HttpCode(HttpStatus.NO_CONTENT)
   @Post('device-token')
   async registerDeviceToken(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Body() dto: RegisterDeviceTokenDto,
   ) {
     await this.deviceTokensRepository.upsertToken(
@@ -88,7 +89,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Post('device-sessions')
   async createDeviceSession(
-    @Request() req: any,
+    @Request() req: AuthedRequest,
     @Body() dto: CreateDeviceSessionDto,
   ) {
     void dto; // `deviceType` is validated (only 'watch'); the session is always the watch's
@@ -99,14 +100,14 @@ export class AuthController {
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   @Delete('device-sessions/watch')
-  async revokeWatchSession(@Request() req: any) {
+  async revokeWatchSession(@Request() req: AuthedRequest) {
     await this.authService.revokeDeviceSession(req.user.userId, 'logout');
   }
 
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.NO_CONTENT)
   @Delete('device-token')
-  async unregisterDeviceTokens(@Request() req: any) {
+  async unregisterDeviceTokens(@Request() req: AuthedRequest) {
     await this.deviceTokensRepository.deleteAllTokensForUser(req.user.userId);
   }
 }

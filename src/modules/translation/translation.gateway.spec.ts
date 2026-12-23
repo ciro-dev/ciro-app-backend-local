@@ -88,7 +88,7 @@ describe('TranslationGateway', () => {
         userId: 'listener-1',
         phoneNumber: '+123',
       });
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(socket.join).toHaveBeenCalledWith('user:listener-1');
       expect(jwtService.verifyAsync).not.toHaveBeenCalled();
     });
@@ -103,9 +103,8 @@ describe('TranslationGateway', () => {
 
       await gateway.handleConnection(socket);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(socket.disconnect).toHaveBeenCalledWith(true);
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(socket.join).not.toHaveBeenCalled();
     });
   });
@@ -150,7 +149,6 @@ describe('TranslationGateway', () => {
         targetLanguage: 'es',
       });
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(socket.emit).toHaveBeenCalledWith('translation:denied', {
         roomId: callRoomId,
         speakerId: caller,
@@ -176,7 +174,6 @@ describe('TranslationGateway', () => {
 
       await gateway.handleSubscribe(unauthenticatedSocket, payload);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(unauthenticatedSocket.emit).toHaveBeenCalledWith(
         'translation:denied',
         {
@@ -197,7 +194,7 @@ describe('TranslationGateway', () => {
         _id: payload.roomId,
         participants: 'listener-1',
       });
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(mockSocket.emit).toHaveBeenCalledWith('translation:denied', {
         roomId: payload.roomId,
         speakerId: payload.speakerId,
@@ -224,7 +221,7 @@ describe('TranslationGateway', () => {
         'listener-1',
         'es',
       );
-      // eslint-disable-next-line @typescript-eslint/unbound-method
+
       expect(mockSocket.emit).toHaveBeenCalledWith('translation:subscribed', {
         roomId: payload.roomId,
         speakerId: payload.speakerId,
@@ -244,7 +241,6 @@ describe('TranslationGateway', () => {
 
       await gateway.handleSubscribe(mockSocket, payload);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(mockSocket.emit).toHaveBeenCalledWith('translation:denied', {
         roomId: payload.roomId,
         speakerId: payload.speakerId,
@@ -264,7 +260,6 @@ describe('TranslationGateway', () => {
 
       await gateway.handleSubscribe(mockSocket, payload);
 
-      // eslint-disable-next-line @typescript-eslint/unbound-method
       expect(mockSocket.emit).toHaveBeenCalledWith('translation_unavailable', {
         roomId: payload.roomId,
         speakerId: payload.speakerId,

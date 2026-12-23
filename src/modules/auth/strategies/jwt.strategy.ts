@@ -42,6 +42,17 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     ) {
       throw new UnauthorizedException();
     }
-    return { userId: payload.sub, phoneNumber: payload.phoneNumber };
+    return {
+      userId: payload.sub,
+      phoneNumber: payload.phoneNumber,
+      // Session tokens only. Phone-number change keeps this session and ends
+      // the user's other phone sessions; a watch may not change the number.
+      ...(payload.sid
+        ? {
+            sessionId: payload.sid,
+            deviceType: payload.dev === 'phone' ? 'phone' : 'watch',
+          }
+        : {}),
+    };
   }
 }

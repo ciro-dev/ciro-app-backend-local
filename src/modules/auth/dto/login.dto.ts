@@ -7,12 +7,12 @@ import {
 } from 'class-validator';
 
 export class LoginDto {
-  @ValidateIf((o) => !o.email)
+  @ValidateIf((o: LoginDto) => !o.email)
   @IsString()
   @IsNotEmpty()
   phoneNumber?: string;
 
-  @ValidateIf((o) => !o.phoneNumber)
+  @ValidateIf((o: LoginDto) => !o.phoneNumber)
   @IsEmail()
   @IsOptional()
   email?: string;

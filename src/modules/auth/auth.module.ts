@@ -16,6 +16,7 @@ import {
   FamilyLinkSchema,
 } from '../family-core/schemas/family-link.schema';
 import { SmsModule } from '../../common/sms/sms.module';
+import { ChatRoom, ChatRoomSchema } from '../chat/schemas/chat-room.schema';
 
 @Module({
   imports: [
@@ -25,13 +26,16 @@ import { SmsModule } from '../../common/sms/sms.module';
     SmsModule,
     // 026: registers the schemas it needs directly. It must NOT import
     // FamilyCoreModule (FamilyCore → Chat → Auth would be a module cycle).
+    // ChatRoom likewise (Chat → Auth): phone-number change moves group
+    // admin rights, which are stored by phone number.
     MongooseModule.forFeature([
       { name: AuthSession.name, schema: AuthSessionSchema },
       { name: FamilyLink.name, schema: FamilyLinkSchema },
+      { name: ChatRoom.name, schema: ChatRoomSchema },
     ]),
     JwtModule.registerAsync({
       imports: [ConfigModule],
-      useFactory: async (configService: ConfigService) => ({
+      useFactory: (configService: ConfigService) => ({
         secret: configService.get<string>('JWT_SECRET') || 'default-secret',
         // Dynamic expiration will be handled per token in service, but we can set a fallback
         signOptions: { expiresIn: '15m' },

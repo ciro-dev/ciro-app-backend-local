@@ -4,6 +4,7 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  Optional,
   forwardRef,
 } from '@nestjs/common';
 import { Types } from 'mongoose';
@@ -14,6 +15,12 @@ import { ChatService } from '../chat/chat.service';
 import { ChatGateway } from '../chat/chat.gateway';
 import { coarsen } from '../map/map.service';
 import { PushService } from '../notifications/push.service';
+import {
+  FULLY_VISIBLE,
+  ProfileVisibility,
+  UserSettingsReader,
+} from '../users/settings/user-settings.reader';
+import { PrivacyAudience } from '../users/schemas/user.schema';
 import { MessageType } from '../chat/schemas/message.schema';
 import { SendMessageDto } from '../chat/dto/send-message.dto';
 import { CreateStatusDto } from './dto/create-status.dto';
@@ -35,7 +42,32 @@ export class StatusService {
     @Inject(forwardRef(() => ChatGateway))
     private readonly chatGateway: ChatGateway,
     private readonly pushService: PushService,
+    // The author's privacy settings: "status" gates who sees their statuses
+    // at all (on top of each status's own audience), "profile photo" gates
+    // avatars. Optional for older test setups: without it nothing is hidden.
+    @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
+
+  /** What [viewerId] may see of each of [ownerIds]. Empty without a reader. */
+  private async visibilityFor(
+    viewerId: string,
+    ownerIds: string[],
+  ): Promise<Map<string, ProfileVisibility>> {
+    if (!this.settingsReader || ownerIds.length === 0) return new Map();
+    return this.settingsReader.visibilityFor(viewerId, ownerIds);
+  }
+
+  /** Avatar of [ownerId] as [viewerId] may see it ('' when hidden). */
+  private async avatarFor(
+    viewerId: string,
+    ownerId: string,
+    avatarUrl: string | undefined,
+  ): Promise<string> {
+    if (!avatarUrl) return '';
+    if (!this.settingsReader) return avatarUrl;
+    const v = await this.settingsReader.visibilityOf(viewerId, ownerId);
+    return v.profilePhoto ? avatarUrl : '';
+  }
 
   async createStatus(
     userId: string,
@@ -109,9 +141,12 @@ export class StatusService {
     });
 
     if (dto.privacy === StatusPrivacy.PRIVATE) {
-      await this.usersRepository.updateOne({ _id: userId } as any, {
-        $set: { defaultStatusAudience: audience },
-      });
+      await this.usersRepository.updateOne(
+        { _id: userId },
+        {
+          $set: { defaultStatusAudience: audience },
+        },
+      );
     }
 
     await created.populate('authorId', 'name avatarUrl');
@@ -124,16 +159,19 @@ export class StatusService {
       // just Explore. Without this, broadcastExploreStatusAdded silently
       // no-ops for authors who never previously shared a location.
       if (dto.longitude !== undefined && dto.latitude !== undefined) {
-        await this.usersRepository.updateOne({ _id: userId } as any, {
-          $set: {
-            location: {
-              type: 'Point',
-              coordinates: [dto.longitude, dto.latitude],
+        await this.usersRepository.updateOne(
+          { _id: userId },
+          {
+            $set: {
+              location: {
+                type: 'Point',
+                coordinates: [dto.longitude, dto.latitude],
+              },
+              locationUpdatedAt: new Date(),
+              isSharingLocation: true,
             },
-            locationUpdatedAt: new Date(),
-            isSharingLocation: true,
           },
-        });
+        );
       }
       await this.broadcastExploreStatusAdded(userId);
     }
@@ -156,12 +194,30 @@ export class StatusService {
     if (!author?.location?.coordinates) return;
     const [lng, lat] = author.location.coordinates;
 
+    // A server-wide emit reaches people the author never chose, so the photo
+    // and online state go in only if the author shows them to `everyone`.
+    // The pin itself is the author's explicit "Show on Map" choice: only a
+    // "status: nobody" setting stops it (same rule as MapService Explore).
+    let visibility = FULLY_VISIBLE;
+    if (this.settingsReader) {
+      if (
+        (await this.settingsReader.audienceOf(authorId, 'status')) ===
+        PrivacyAudience.NOBODY
+      ) {
+        return;
+      }
+      visibility =
+        (await this.settingsReader.publicVisibilityFor([authorId])).get(
+          authorId,
+        ) ?? FULLY_VISIBLE;
+    }
+
     this.chatGateway.server.emit('exploreStatusAdded', {
       _id: authorId,
       name: author.name,
       phoneNumber: author.phoneNumber,
-      avatarUrl: (author as any).avatarUrl,
-      isOnline: author.isOnline === true,
+      avatarUrl: visibility.profilePhoto ? author.avatarUrl : '',
+      isOnline: visibility.lastSeen && author.isOnline === true,
       location: {
         type: 'Point',
         coordinates: [coarsen(lng), coarsen(lat)],
@@ -175,7 +231,12 @@ export class StatusService {
 
   async getFeed(userId: string): Promise<Record<string, unknown>[]> {
     const statuses = await this.statusRepository.findFeedForUser(userId);
-    return statuses.map((status) => this.toStatusJson(status, userId));
+    const visibility = await this.visibilityFor(userId, [
+      ...new Set(statuses.map((s) => authorIdOf(s))),
+    ]);
+    return statuses
+      .filter((s) => (visibility.get(authorIdOf(s)) ?? FULLY_VISIBLE).status)
+      .map((s) => this.toStatusJson(s, userId, visibility.get(authorIdOf(s))));
   }
 
   async getViewers(
@@ -188,14 +249,23 @@ export class StatusService {
 
     const populated =
       await this.statusRepository.findViewersByStatusId(statusId);
-    return (populated?.views ?? []).map((view: any) => {
-      const viewer = view.userId;
+    const views = (populated?.views ?? []).map((view) => {
+      const viewer = refFields(view.userId);
       return {
-        userId: viewer?._id ? viewer._id.toString() : viewer.toString(),
-        name: viewer?.name ?? '',
-        avatarUrl: viewer?.avatarUrl ?? '',
+        userId: refId(view.userId),
+        name: viewer.name ?? '',
+        avatarUrl: viewer.avatarUrl ?? '',
         viewedAt: view.viewedAt,
       };
+    });
+    // The author sees each viewer's photo only if that viewer allows it.
+    const visibility = await this.visibilityFor(
+      userId,
+      views.map((v) => v.userId),
+    );
+    return views.map((v) => {
+      if (visibility.get(v.userId)?.profilePhoto === false) v.avatarUrl = '';
+      return v;
     });
   }
 
@@ -209,10 +279,11 @@ export class StatusService {
 
     const populated =
       await this.statusRepository.findReactionsByStatusId(statusId);
-    return (populated?.reactions ?? []).map((r: any) => {
-      const reactor = r.userId;
+    return (populated?.reactions ?? []).map((r) => {
+      // `userId` is populated with the reactor's user, or left as an id.
+      const reactorId = refFields(r.userId)._id;
       return {
-        userId: reactor?._id ? reactor._id.toString() : reactor.toString(),
+        userId: reactorId ? reactorId.toString() : r.userId.toString(),
         reaction: r.reaction,
         createdAt: r.createdAt,
       };
@@ -233,17 +304,16 @@ export class StatusService {
     if (!updated) return; // already viewed - first viewedAt wins
 
     const viewer = await this.usersRepository.findById(viewerId);
-    this.chatGateway.server
-      .to(`user:${status.authorId.toString()}`)
-      .emit('statusViewerAdded', {
-        statusId,
-        viewer: {
-          userId: viewerId,
-          name: (viewer as any)?.name ?? '',
-          avatarUrl: (viewer as any)?.avatarUrl ?? '',
-        },
-        viewedAt,
-      });
+    const authorId = status.authorId.toString();
+    this.chatGateway.server.to(`user:${authorId}`).emit('statusViewerAdded', {
+      statusId,
+      viewer: {
+        userId: viewerId,
+        name: viewer?.name ?? '',
+        avatarUrl: await this.avatarFor(authorId, viewerId, viewer?.avatarUrl),
+      },
+      viewedAt,
+    });
   }
 
   async react(
@@ -262,19 +332,18 @@ export class StatusService {
 
     if (status.authorId.toString() !== userId) {
       const reactor = await this.usersRepository.findById(userId);
-      const reactorName = (reactor as any)?.name ?? '';
-      this.chatGateway.server
-        .to(`user:${status.authorId.toString()}`)
-        .emit('statusReacted', {
-          statusId,
-          reaction: dto.reaction,
-          from: {
-            userId,
-            name: reactorName,
-            avatarUrl: (reactor as any)?.avatarUrl ?? '',
-          },
-          createdAt,
-        });
+      const reactorName = reactor?.name ?? '';
+      const authorId = status.authorId.toString();
+      this.chatGateway.server.to(`user:${authorId}`).emit('statusReacted', {
+        statusId,
+        reaction: dto.reaction,
+        from: {
+          userId,
+          name: reactorName,
+          avatarUrl: await this.avatarFor(authorId, userId, reactor?.avatarUrl),
+        },
+        createdAt,
+      });
 
       await this.pushService.notifyStatusReaction(status.authorId.toString(), {
         reactorName,
@@ -333,13 +402,18 @@ export class StatusService {
 
     const audienceUsers = await this.usersRepository.find({
       _id: { $in: validIds },
-    } as any);
-    return audienceUsers.map((u: any) => ({
-      userId: u._id.toString(),
-      name: u.name,
-      phoneNumber: u.phoneNumber,
-      avatarUrl: u.avatarUrl ?? '',
-    }));
+    });
+    const visibility = await this.visibilityFor(userId, validIds);
+    return audienceUsers.map((u) => {
+      const id = u._id.toString();
+      return {
+        userId: id,
+        name: u.name,
+        phoneNumber: u.phoneNumber,
+        avatarUrl:
+          visibility.get(id)?.profilePhoto === false ? '' : (u.avatarUrl ?? ''),
+      };
+    });
   }
 
   /** Used by `GET /status/media/:statusId/:filename` (FR-007); 404 (not 403) on denial. */
@@ -371,16 +445,22 @@ export class StatusService {
     status: StatusDocument,
     userId: string,
   ): Promise<boolean> {
-    if (status.authorId.toString() === userId) return true;
+    const authorId = status.authorId.toString();
+    if (authorId === userId) return true;
 
+    let inAudience: boolean;
     if (status.privacy === StatusPrivacy.PRIVATE) {
-      return (status.audience ?? []).some((id) => id.toString() === userId);
+      inAudience = (status.audience ?? []).some(
+        (id) => id.toString() === userId,
+      );
+    } else {
+      const mutualContactIds =
+        await this.usersRepository.findMutualContactIds(authorId);
+      inAudience = mutualContactIds.some((id) => id.toString() === userId);
     }
-
-    const mutualContactIds = await this.usersRepository.findMutualContactIds(
-      status.authorId.toString(),
-    );
-    return mutualContactIds.some((id) => id.toString() === userId);
+    if (!inAudience || !this.settingsReader) return inAudience;
+    // The author's "status" privacy setting applies on top of the audience.
+    return (await this.settingsReader.visibilityOf(userId, authorId)).status;
   }
 
   private async fanOutStatusReceived(status: StatusDocument): Promise<void> {
@@ -391,39 +471,46 @@ export class StatusService {
       // status.authorId may already be populated (a User document) at this
       // point, in which case .toString() would yield its inspect() output
       // rather than the hex id — extract the underlying _id in that case.
-      const author = status.authorId as any;
-      const authorId = author?._id ? author._id.toString() : author.toString();
+      const authorId = authorIdOf(status);
       const mutualContactIds =
         await this.usersRepository.findMutualContactIds(authorId);
       recipientIds = mutualContactIds.map((id) => id.toString());
     }
 
+    // The author's "status" privacy setting applies on top of the audience.
+    const visibility = this.settingsReader
+      ? await this.settingsReader.visibilityToViewers(
+          authorIdOf(status),
+          recipientIds,
+        )
+      : new Map<string, ProfileVisibility>();
+
     for (const recipientId of recipientIds) {
+      const v = visibility.get(recipientId);
+      if (v && !v.status) continue;
       this.chatGateway.server
         .to(`user:${recipientId}`)
-        .emit('statusReceived', this.toStatusJson(status, recipientId));
+        .emit('statusReceived', this.toStatusJson(status, recipientId, v));
     }
   }
 
   private toStatusJson(
     status: StatusDocument,
     viewerId: string,
+    visibility: ProfileVisibility = FULLY_VISIBLE,
   ): Record<string, unknown> {
-    const author = status.authorId as any;
-    const authorIdStr = author?._id ? author._id.toString() : author.toString();
+    const author = refFields(status.authorId);
+    const authorIdStr = authorIdOf(status);
 
-    const isViewed = (status.views ?? []).some((view: any) => {
-      const vid = view.userId?._id
-        ? view.userId._id.toString()
-        : view.userId.toString();
-      return vid === viewerId;
-    });
+    const isViewed = (status.views ?? []).some(
+      (view) => refId(view.userId) === viewerId,
+    );
 
     return {
       id: status._id.toString(),
       authorId: authorIdStr,
-      authorName: author?.name ?? '',
-      authorAvatar: author?.avatarUrl ?? '',
+      authorName: author.name ?? '',
+      authorAvatar: visibility.profilePhoto ? (author.avatarUrl ?? '') : '',
       clientStatusId: status.clientStatusId,
       contentType: status.contentType,
       textContent: status.textContent ?? null,
@@ -433,10 +520,39 @@ export class StatusService {
       fontStyle: status.fontStyle ?? null,
       musicTrackId: status.musicTrackId ?? null,
       privacy: status.privacy,
-      createdAt: (status as any).createdAt,
+      createdAt: (status as StatusDocument & { createdAt?: Date }).createdAt,
       expiresAt: status.expiresAt,
       isViewed,
       isMine: authorIdStr === viewerId,
     };
   }
+}
+
+/**
+ * The author's id as a hex string. `authorId` may be populated (a User
+ * document), where `.toString()` would give its inspect() output instead.
+ */
+function authorIdOf(status: StatusDocument): string {
+  return refId(status.authorId);
+}
+
+/**
+ * A `ref: 'User'` field (status author, viewer): a bare ObjectId, or the
+ * populated User document with the fields the populate selected.
+ */
+interface UserRefFields {
+  _id?: { toString(): string };
+  name?: string;
+  avatarUrl?: string;
+}
+
+/** The populated fields of a user reference (empty when not populated). */
+function refFields(ref: unknown): UserRefFields {
+  return (ref ?? {}) as UserRefFields;
+}
+
+/** The hex id of a user reference, populated or not. */
+function refId(ref: unknown): string {
+  const id = refFields(ref)._id;
+  return id ? id.toString() : String(ref);
 }
