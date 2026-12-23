@@ -145,7 +145,19 @@ export class UsersService {
       set.name = name;
     }
     if (dto.bio != null) set.bio = dto.bio.trim();
-    if (dto.avatarUrl != null) set.avatarUrl = dto.avatarUrl;
+    if (dto.avatarUrl != null) {
+      // `setAvatar` deletes the file `avatarUrl` points at, so a user must
+      // never be able to point it at another user's upload.
+      if (
+        dto.avatarUrl.startsWith(AVATAR_PUBLIC_PREFIX) &&
+        dto.avatarUrl !== (await this.getMe(userId)).avatarUrl
+      ) {
+        throw new BadRequestException(
+          'avatarUrl must be your current avatar. Use POST /users/me/avatar to upload a new one.',
+        );
+      }
+      set.avatarUrl = dto.avatarUrl;
+    }
     if (dto.email != null) set.email = dto.email.trim().toLowerCase();
     if (dto.language != null) set.language = dto.language;
 

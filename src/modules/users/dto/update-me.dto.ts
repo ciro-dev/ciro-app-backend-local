@@ -35,7 +35,8 @@ export class UpdateMeDto {
    * Send "" to remove the avatar. Accepts an absolute URL (`require_tld:
    * false` allows local dev hosts) or a server upload path such as the
    * `/uploads/avatars/<file>` that `POST /users/me/avatar` stores, so a
-   * profile read from `GET /users/me` can be sent back unchanged.
+   * profile read from `GET /users/me` can be sent back unchanged. The service
+   * rejects an uploaded avatar that is not the user's current one.
    */
   @IsOptional()
   @IsString()

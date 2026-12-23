@@ -141,6 +141,34 @@ describe('UsersService', () => {
       });
     });
 
+    it("rejects another user's uploaded avatar, which a later upload would delete", async () => {
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
+        avatarUrl: '/uploads/avatars/mine.jpg',
+      });
+
+      await expect(
+        service.updateMe(new Types.ObjectId().toString(), {
+          avatarUrl: '/uploads/avatars/theirs.jpg',
+        }),
+      ).rejects.toBeInstanceOf(BadRequestException);
+      expect(usersRepository.updateProfile).not.toHaveBeenCalled();
+    });
+
+    it('accepts the current uploaded avatar sent back unchanged', async () => {
+      const userId = new Types.ObjectId().toString();
+      const avatarUrl = '/uploads/avatars/mine.jpg';
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
+        avatarUrl,
+      });
+      (usersRepository.updateProfile as jest.Mock).mockResolvedValue({});
+
+      await service.updateMe(userId, { avatarUrl });
+
+      expect(usersRepository.updateProfile).toHaveBeenCalledWith(userId, {
+        avatarUrl,
+      });
+    });
+
     it('returns the current profile without writing when the body is empty', async () => {
       const userId = new Types.ObjectId().toString();
       const profile = { _id: new Types.ObjectId(userId) };
