@@ -1,5 +1,6 @@
 import { ConflictException } from '@nestjs/common';
 import { getModelToken } from '@nestjs/mongoose';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { Model, Types } from 'mongoose';
 import { OpsAlertModule } from '../src/common/ops-alert/ops-alert.module';
 import { AuthModule } from '../src/modules/auth/auth.module';
@@ -41,6 +42,8 @@ describe('Ciro Fuel payments on the ledger (e2e)', () => {
     t = await bootTestApp({
       imports: [OpsAlertModule, RedisModule, AuthModule, WalletModule],
       providers: [CiroFuelPaymentWalletService],
+      override: (b) =>
+        b.overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }),
     });
     wallet = t.app.get(WalletService);
     payments = t.app.get(CiroFuelPaymentWalletService);

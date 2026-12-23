@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { getModelToken } from '@nestjs/mongoose';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { Model, Types } from 'mongoose';
 import request from 'supertest';
 import { OpsAlertModule } from '../src/common/ops-alert/ops-alert.module';
@@ -61,6 +62,8 @@ describe('Ciro Fuel session (e2e)', () => {
         CIRO_FUEL_PAYMENT_VERIFICATION_SESSION_TTL_MS: '600000',
         CIRO_FUEL_STATION_RADIUS_M: '75',
       },
+      override: (b) =>
+        b.overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }),
     });
     server = t.app.getHttpServer();
     paymentModel = t.app.get(getModelToken(PaymentVerification.name));

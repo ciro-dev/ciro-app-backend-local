@@ -144,7 +144,7 @@ Updates the user's editable profile fields. Returns the updated profile, in the 
 |---|---|---|
 | `name` | string | 1 to 50 characters. Leading and trailing spaces are trimmed. Spaces only is rejected (400 `"name must not be empty."`). |
 | `bio` | string | At most 150 characters, trimmed. `""` clears it. |
-| `avatarUrl` | string | `""` removes the avatar. Also accepts a full URL or a `/uploads/...` path. To set a new photo, use `POST /users/me/avatar`. |
+| `avatarUrl` | string | `""` removes the avatar. Also accepts a full URL or a `/uploads/...` path. A `/uploads/avatars/...` path must be the user's current avatar; any other is rejected with 400. To set a new photo, use `POST /users/me/avatar`. |
 | `email` | string | Must be a valid email. Stored in lowercase. Cannot be cleared once set. |
 | `language` | `"en"` or `"ar"` | Send it when the user picks a language on `language_screen`. The server will use it later to send pushes and SMS in that language. |
 
@@ -409,6 +409,7 @@ The code is valid for **3 minutes**. Requesting a new code replaces the previous
 - `400 "The phone number can only be changed from the phone"`: the request came with a watch token.
 - `409 "Phone number is already in use"`: another account has this number.
 - `503 "Failed to send OTP"`: the SMS provider failed. Let the user try again.
+- `429`: more than 10 requests in a minute. Wait a minute before trying again.
 
 ### 6.2 `POST /auth/change-phone/verify` (verify_new_phone_number_screen, "Verify")
 
@@ -442,6 +443,7 @@ The response `message` is `"Request successful"`.
   - The code is also used up when it is accepted but the change then fails (for example the `409` below). In that case the user must request a new code.
 - `409 "Phone number is already in use"`: someone else took the number after the code was sent.
 - `400`: watch token, or a validation error.
+- `429`: more than 10 attempts in a minute. Wait a minute before trying again.
 
 ### 6.3 What the app must do after a successful verify
 

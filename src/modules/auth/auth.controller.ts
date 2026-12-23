@@ -8,6 +8,7 @@ import {
   UseGuards,
   Request,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AuthService } from './auth.service';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
@@ -17,9 +18,27 @@ import { LoginDto } from './dto/login.dto';
 import { RegisterDeviceTokenDto } from './dto/register-device-token.dto';
 import { CreateDeviceSessionDto } from './dto/create-device-session.dto';
 import { LogoutDto } from './dto/logout.dto';
+import {
+  SendPhoneChangeOtpDto,
+  VerifyPhoneChangeDto,
+} from './dto/change-phone.dto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 import type { AuthedRequest } from '../../common/types/authed-request';
+
+/**
+ * 10 requests a minute per user and route: limits SMS cost and code guessing.
+ * Counts by user, not by IP, so users behind one proxy do not share the limit.
+ * JwtAuthGuard must run before ThrottlerGuard, as it sets `req.user`.
+ */
+const PHONE_CHANGE_LIMIT = {
+  default: {
+    limit: 10,
+    ttl: 60_000,
+    getTracker: (req: Record<string, any>) =>
+      (req as AuthedRequest).user.userId,
+  },
+};
 
 @Controller('auth')
 export class AuthController {
@@ -67,6 +86,38 @@ export class AuthController {
   @Post('logout')
   async logout(@Body() dto: LogoutDto) {
     await this.authService.logout(dto.refreshToken, dto.deviceToken);
+  }
+
+  /** Texts a code to the new number. See AuthService.sendPhoneChangeOtp. */
+  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @Throttle(PHONE_CHANGE_LIMIT)
+  @HttpCode(HttpStatus.OK)
+  @Post('change-phone/send-otp')
+  async sendPhoneChangeOtp(
+    @Request() req: AuthedRequest,
+    @Body() dto: SendPhoneChangeOtpDto,
+  ) {
+    return this.authService.sendPhoneChangeOtp(req.user, dto.newPhoneNumber);
+  }
+
+  /**
+   * Moves the account to the new number and returns new tokens for this
+   * phone. See AuthService.verifyPhoneChange.
+   */
+  @UseGuards(JwtAuthGuard, ThrottlerGuard)
+  @Throttle(PHONE_CHANGE_LIMIT)
+  @HttpCode(HttpStatus.OK)
+  @Post('change-phone/verify')
+  async verifyPhoneChange(
+    @Request() req: AuthedRequest,
+    @Body() dto: VerifyPhoneChangeDto,
+  ) {
+    return this.authService.verifyPhoneChange(
+      req.user,
+      dto.newPhoneNumber,
+      dto.code,
+      dto.deviceToken,
+    );
   }
 
   @UseGuards(JwtAuthGuard)

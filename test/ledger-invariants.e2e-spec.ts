@@ -1,4 +1,5 @@
 import { getModelToken } from '@nestjs/mongoose';
+import { ThrottlerGuard } from '@nestjs/throttler';
 import { Model, Types } from 'mongoose';
 import request from 'supertest';
 import { OpsAlertModule } from '../src/common/ops-alert/ops-alert.module';
@@ -41,6 +42,8 @@ describe('Ledger invariants (e2e)', () => {
         WalletModule,
         WalletDevModule,
       ],
+      override: (b) =>
+        b.overrideGuard(ThrottlerGuard).useValue({ canActivate: () => true }),
     });
     wallet = t.app.get(WalletService);
     accountModel = t.app.get(getModelToken(LedgerAccount.name));
