@@ -21,7 +21,12 @@ export interface ModerationProvider {
   /**
    * Analyzes a locally-stored video file and its description. MUST throw
    * (never resolve to a fabricated verdict) on any failure so the caller's
-   * fail-closed retry policy (FR-066) takes over.
+   * fail-closed retry policy (FR-066) takes over. `creatorId` is the user the
+   * provider may be chosen for.
    */
-  analyze(videoPath: string, description: string): Promise<ModerationVerdict>;
+  analyze(
+    videoPath: string,
+    description: string,
+    creatorId?: string,
+  ): Promise<ModerationVerdict>;
 }

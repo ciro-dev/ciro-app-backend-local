@@ -125,6 +125,12 @@ export class Location {
   coordinates: number[]; // [longitude, latitude]
 }
 
+export enum UserRole {
+  USER = 'user',
+  /** Can change the AI services. Granted only by `src/scripts/user-role.ts`. */
+  SUPER_ADMIN = 'super_admin',
+}
+
 /** Characters of a stored `ciroId`; the same set as reel @mentions. */
 export const CIRO_ID_RE = /^[a-z0-9_]+$/;
 
@@ -191,6 +197,16 @@ export class User {
 
   @Prop({ default: false })
   isPhoneVerified: boolean;
+
+  // Never read from or written to by an API route. `select: false` keeps it
+  // out of every user the API returns; see `UsersRepository.findRole`.
+  @Prop({
+    type: String,
+    enum: UserRole,
+    default: UserRole.USER,
+    select: false,
+  })
+  role: UserRole;
 
   @Prop({ required: false })
   fcmToken?: string;

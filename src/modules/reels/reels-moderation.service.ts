@@ -44,7 +44,11 @@ export class ReelsModerationService {
 
     // Fail-closed (FR-066): letting this throw propagate to the caller is
     // the point — the reel simply stays pending_moderation and is retried.
-    const result = await this.provider.analyze(videoPath, reel.description);
+    const result = await this.provider.analyze(
+      videoPath,
+      reel.description,
+      reel.creatorId.toString(),
+    );
 
     const verdictLatencyMs = Date.now() - uploadedAt.getTime();
     this.logger.log(

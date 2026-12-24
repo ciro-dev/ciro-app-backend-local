@@ -7,6 +7,7 @@ import {
   UserDocument,
   SubscriptionTier,
   SubscriptionStatus,
+  UserRole,
 } from './schemas/user.schema';
 import {
   Status,
@@ -224,6 +225,16 @@ export class UsersRepository extends BaseRepository<UserDocument> {
 
   async exists(id: string): Promise<{ _id: Types.ObjectId } | null> {
     return this.userModel.exists({ _id: id });
+  }
+
+  /** The user's current role, for guards. `null` when there is no such user. */
+  async findRole(userId: string): Promise<UserRole | null> {
+    const user = await this.userModel
+      .findById(userId)
+      .select('+role')
+      .lean()
+      .exec();
+    return user ? (user.role ?? UserRole.USER) : null;
   }
 
   /** Lean read of the listener's authoritative translation balance, in seconds (FR-021). */

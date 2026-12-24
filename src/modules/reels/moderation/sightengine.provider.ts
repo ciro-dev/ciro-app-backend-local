@@ -31,10 +31,18 @@ export class SightengineModerationProvider implements ModerationProvider {
     private readonly configService: ConfigService,
   ) {}
 
-  async analyze(
-    videoPath: string,
-    description: string,
-  ): Promise<ModerationVerdict> {
+  /** Sends a harmless text, to prove that the credentials work. */
+  async check(): Promise<void> {
+    const { apiUser, apiSecret } = this.credentials();
+    try {
+      await this.checkText('hello', apiUser, apiSecret);
+    } catch (error) {
+      // The error's request holds the credentials, so only its message goes on.
+      throw new Error(`Sightengine refused: ${(error as Error).message}`);
+    }
+  }
+
+  private credentials(): { apiUser: string; apiSecret: string } {
     const apiUser = this.configService.get<string>('SIGHTENGINE_API_USER');
     const apiSecret = this.configService.get<string>('SIGHTENGINE_API_SECRET');
     if (!apiUser || !apiSecret) {
@@ -42,6 +50,14 @@ export class SightengineModerationProvider implements ModerationProvider {
         'SIGHTENGINE_API_USER/SIGHTENGINE_API_SECRET are not configured',
       );
     }
+    return { apiUser, apiSecret };
+  }
+
+  async analyze(
+    videoPath: string,
+    description: string,
+  ): Promise<ModerationVerdict> {
+    const { apiUser, apiSecret } = this.credentials();
 
     const videoFlagged = await this.checkVideo(videoPath, apiUser, apiSecret);
     if (videoFlagged) {

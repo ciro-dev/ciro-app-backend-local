@@ -6,9 +6,9 @@ import { ModerationProvider, ModerationVerdict } from './moderation-provider';
  * v3 (R15): dev/test moderation provider — no external credentials
  * required. Flags a reel when the stored video path or description
  * contains the marker `nsfw-test` (case-insensitive); everything else is
- * clean. This is the default provider (`MODERATION_PROVIDER=stub`) so the
- * full upload → moderation → publish/reject pipeline is exercisable
- * end-to-end without Sightengine credentials.
+ * clean. This is the default provider outside production, so the full upload →
+ * moderation → publish/reject pipeline is exercisable end-to-end without
+ * Sightengine credentials. Production refuses it.
  *
  * NOTE: the video-path check only fires when the caller controls the path
  * directly (unit tests). Through the real `POST /api/reels` endpoint,

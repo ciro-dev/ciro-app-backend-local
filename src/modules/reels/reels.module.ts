@@ -1,8 +1,9 @@
 import { Module } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { BullModule } from '@nestjs/bullmq';
 import { HttpModule } from '@nestjs/axios';
+import { OpsAlertModule } from '../../common/ops-alert/ops-alert.module';
+import { AiServicesModule } from '../ai-services/ai-services.module';
 import { ReelsController } from './reels.controller';
 import { ReelsUsersController } from './reels-users.controller';
 import { ReelsRedirectController } from './reels-redirect.controller';
@@ -23,6 +24,7 @@ import {
 } from './reels-moderation.processor';
 import { ReelsModerationService } from './reels-moderation.service';
 import { MODERATION_PROVIDER } from './moderation/moderation-provider';
+import { RoutedModerationProvider } from './moderation/routed.provider';
 import { StubModerationProvider } from './moderation/stub.provider';
 import { SightengineModerationProvider } from './moderation/sightengine.provider';
 import { ReelLike, ReelLikeSchema } from './schemas/reel-like.schema';
@@ -62,6 +64,8 @@ import {
     UserSettingsModule,
     // v3: HTTP client for the Sightengine provider (video + text REST calls).
     HttpModule,
+    AiServicesModule,
+    OpsAlertModule,
     // v3 (R17): the moderation worker's queue. Connection is inherited from
     // the global `BullModule.forRootAsync` registration in app.module.ts.
     BullModule.registerQueue({ name: REELS_MODERATION_QUEUE }),
@@ -81,24 +85,8 @@ import {
     ReelsModerationProcessor,
     AdminKeyGuard,
     { provide: REELS_REPOSITORY, useExisting: ReelsDbRepository },
-    // v3 (R15): 'stub' by default (dev/test, no credentials); 'sightengine'
-    // for the real provider. Swapping providers later is a new class here.
-    {
-      provide: MODERATION_PROVIDER,
-      inject: [
-        ConfigService,
-        SightengineModerationProvider,
-        StubModerationProvider,
-      ],
-      useFactory: (
-        config: ConfigService,
-        sightengine: SightengineModerationProvider,
-        stub: StubModerationProvider,
-      ) =>
-        config.get<string>('MODERATION_PROVIDER') === 'sightengine'
-          ? sightengine
-          : stub,
-    },
+    { provide: MODERATION_PROVIDER, useExisting: RoutedModerationProvider },
+    RoutedModerationProvider,
     StubModerationProvider,
     SightengineModerationProvider,
   ],

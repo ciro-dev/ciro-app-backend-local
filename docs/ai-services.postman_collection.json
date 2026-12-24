@@ -1,0 +1,178 @@
+{
+  "info": {
+    "name": "Ciro: AI services (super admin)",
+    "description": "Changes the model behind each AI service without a deploy.\n\n1. Log in as a user with the super admin role. The role is granted on the server with `node dist/scripts/user-role.js grant <phone>`.\n2. Put the access token in the `accessToken` variable, as a current value only, so it is not saved in the file.\n3. Run \"List services\" first: it fills in `version`.\n\nServices: `call_captions`, `call_voice`, `talk_translate`, `reels_moderation`. A change reaches every server within 30 seconds.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "service",
+      "value": "call_voice"
+    },
+    {
+      "key": "testUserId",
+      "value": ""
+    },
+    {
+      "key": "version",
+      "value": "1"
+    }
+  ],
+  "item": [
+    {
+      "name": "List services",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/admin/ai-services",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "ai-services"
+          ]
+        },
+        "description": "Every service with its current choice, its version and the options that are allowed here. Saves the version of the service in `service` for the next change."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const { items } = pm.response.json().data;",
+              "const current = items.find((item) => item.service === pm.collectionVariables.get('service'));",
+              "if (current) pm.collectionVariables.set('version', String(current.version));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Change a service",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/admin/ai-services/{{service}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "ai-services",
+            "{{service}}"
+          ]
+        },
+        "description": "Changes `option`, `fallback`, `testOption` or `testUsers`. Leave a field out to keep it; `null` clears `fallback` or `testOption`. The new option is tested first: 422 gives the reason if it fails. 409 means that someone else changed the service: run \"List services\" and try again.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"testOption\": \"gemini-live\",\n  \"testUsers\": [\n    \"{{testUserId}}\"\n  ],\n  \"version\": {{version}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "  pm.collectionVariables.set('version', String(pm.response.json().data.version));",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Test an option",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/admin/ai-services/{{service}}/check",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "ai-services",
+            "{{service}}",
+            "check"
+          ]
+        },
+        "description": "Tests an option with the server's own credentials. Saves nothing.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"option\": \"gemini-live\"\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "Show past changes",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/admin/ai-services/{{service}}/history?limit=50",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "ai-services",
+            "{{service}}",
+            "history"
+          ],
+          "query": [
+            {
+              "key": "limit",
+              "value": "50"
+            }
+          ]
+        },
+        "description": "Newest first: who, when, the old choice and the new one."
+      }
+    }
+  ]
+}

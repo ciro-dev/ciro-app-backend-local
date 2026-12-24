@@ -68,10 +68,8 @@ const DEV_MODULES = devModules();
         TRANSLATION_ACTIVATION_MIN_SECONDS: Joi.number().default(1),
         TRANSLATION_WORKER_ROLE: Joi.string().default('translation-worker'),
 
-        // Reels content moderation (specs/021-reels-video-feed, v3 upload)
-        MODERATION_PROVIDER: Joi.string()
-          .valid('stub', 'sightengine')
-          .default('stub'),
+        // Reels content moderation (specs/021-reels-video-feed, v3 upload).
+        // The provider is chosen in `ai_service_configs`.
         SIGHTENGINE_API_USER: Joi.string().optional().allow(''),
         SIGHTENGINE_API_SECRET: Joi.string().optional().allow(''),
 
