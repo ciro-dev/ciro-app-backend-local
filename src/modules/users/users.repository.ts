@@ -2,12 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
-import {
-  User,
-  UserDocument,
-  SubscriptionTier,
-  SubscriptionStatus,
-} from './schemas/user.schema';
+import { User, UserDocument } from './schemas/user.schema';
 import {
   Status,
   StatusDocument,
@@ -34,10 +29,7 @@ function settingsOf<K extends SettingsField>(
 const OWN_PROFILE_PROJECTION =
   '_id name phoneNumber email avatarUrl ciroId ciroIdChangedAt bio language ' +
   'followersCount followingCount totalLikes isPhoneVerified isOnline ' +
-  'isGhostMode isSharingLocation ' +
-  'subscription.tier subscription.status ' +
-  'subscription.translationSecondsBalance subscription.expiresAt ' +
-  'createdAt updatedAt';
+  'isGhostMode isSharingLocation createdAt updatedAt';
 
 @Injectable()
 export class UsersRepository extends BaseRepository<UserDocument> {
@@ -75,8 +67,8 @@ export class UsersRepository extends BaseRepository<UserDocument> {
   /**
    * The caller's own profile for `GET /users/me`.
    * SECURITY: secrets and internal lists are never projected: password,
-   * refreshToken, fcmToken, subscription.paymentCustomerId, syncedContacts,
-   * blockedUsers and defaultStatusAudience stay out.
+   * refreshToken, fcmToken, syncedContacts, blockedUsers and
+   * defaultStatusAudience stay out.
    */
   async findProfileById(id: string) {
     return this.userModel
@@ -224,81 +216,6 @@ export class UsersRepository extends BaseRepository<UserDocument> {
 
   async exists(id: string): Promise<{ _id: Types.ObjectId } | null> {
     return this.userModel.exists({ _id: id });
-  }
-
-  /** Lean read of the listener's authoritative translation balance, in seconds (FR-021). */
-  async getTranslationBalanceSeconds(userId: string): Promise<number> {
-    const user = await this.userModel
-      .findById(userId)
-      .select('subscription.translationSecondsBalance')
-      .lean()
-      .exec();
-    return user?.subscription?.translationSecondsBalance ?? 0;
-  }
-
-  /** Lean read of the subscription fields backing `GET /translation/balance` (contracts/rest-endpoints.md). */
-  async getTranslationSubscriptionInfo(userId: string): Promise<{
-    translationSecondsBalance: number;
-    tier: string;
-    status: string;
-  }> {
-    const user = await this.userModel
-      .findById(userId)
-      .select(
-        'subscription.translationSecondsBalance subscription.tier subscription.status',
-      )
-      .lean()
-      .exec();
-    return {
-      translationSecondsBalance:
-        user?.subscription?.translationSecondsBalance ?? 0,
-      tier: user?.subscription?.tier ?? SubscriptionTier.FREE,
-      status: user?.subscription?.status ?? SubscriptionStatus.ACTIVE,
-    };
-  }
-
-  /**
-   * Atomically decrements `subscription.translationSecondsBalance` by `seconds`,
-   * clamped at 0 (FR-026). Uses `$inc` with a `>= seconds` guard so the decrement
-   * never goes negative even under concurrent flushes (edge case: balance check race);
-   * if the balance is insufficient for the full amount, it is clamped to exactly 0.
-   */
-  async decrementTranslationBalance(
-    userId: string,
-    seconds: number,
-  ): Promise<number> {
-    if (seconds <= 0) {
-      return this.getTranslationBalanceSeconds(userId);
-    }
-
-    const decremented = await this.userModel
-      .findOneAndUpdate(
-        {
-          _id: userId,
-          'subscription.translationSecondsBalance': { $gte: seconds },
-        },
-        { $inc: { 'subscription.translationSecondsBalance': -seconds } },
-        { returnDocument: 'after' },
-      )
-      .select('subscription.translationSecondsBalance')
-      .lean()
-      .exec();
-
-    if (decremented) {
-      return decremented.subscription.translationSecondsBalance;
-    }
-
-    const clamped = await this.userModel
-      .findByIdAndUpdate(
-        userId,
-        { $set: { 'subscription.translationSecondsBalance': 0 } },
-        { returnDocument: 'after' },
-      )
-      .select('subscription.translationSecondsBalance')
-      .lean()
-      .exec();
-
-    return clamped?.subscription?.translationSecondsBalance ?? 0;
   }
 
   /** Lean lookup of multiple users by id, with the fields the map feature needs. */

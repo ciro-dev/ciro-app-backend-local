@@ -15,7 +15,7 @@ import {
   type DispatchCaptionInput,
 } from './caption-dispatch.service';
 import { SpeakerLanguageCache } from './language-detection.util';
-import { UsersRepository } from '../../users/users.repository';
+import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { BillingTickerService } from './billing-ticker.service';
 import { TRANSLATION_CONFIG } from '../translation.config';
 import type { TranslationConfig } from '../translation.config';
@@ -86,7 +86,7 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
   };
   let captionDispatchService: { dispatch: jest.Mock };
   let speakerLanguageCache: { clear: jest.Mock };
-  let usersRepository: { getTranslationBalanceSeconds: jest.Mock };
+  let subscriptions: { getBalance: jest.Mock };
   let billingTickerService: {
     hasSession: jest.Mock;
     start: jest.Mock;
@@ -179,8 +179,8 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
       }),
     };
     speakerLanguageCache = { clear: jest.fn() };
-    usersRepository = {
-      getTranslationBalanceSeconds: jest.fn().mockResolvedValue(1_000),
+    subscriptions = {
+      getBalance: jest.fn().mockResolvedValue({ balanceUnits: 1_000 }),
     };
     billingTickerService = {
       hasSession: jest.fn().mockReturnValue(false),
@@ -198,7 +198,7 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
         { provide: TranslationService, useValue: translationService },
         { provide: CaptionDispatchService, useValue: captionDispatchService },
         { provide: SpeakerLanguageCache, useValue: speakerLanguageCache },
-        { provide: UsersRepository, useValue: usersRepository },
+        { provide: SubscriptionsService, useValue: subscriptions },
         { provide: BillingTickerService, useValue: billingTickerService },
         { provide: TRANSLATION_CONFIG, useValue: config },
       ],

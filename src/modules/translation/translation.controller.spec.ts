@@ -1,27 +1,24 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { TranslationController } from './translation.controller';
-import { UsersRepository } from '../users/users.repository';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { TranslationUsageRepository } from './repositories/translation-usage.repository';
 import { TRANSLATION_CONFIG } from './translation.config';
 
 describe('TranslationController', () => {
   let controller: TranslationController;
-  let getTranslationSubscriptionInfo: jest.Mock;
+  let getBalance: jest.Mock;
   let findActiveSessions: jest.Mock;
 
   const req = { user: { userId: 'listener-1' } };
 
   beforeEach(async () => {
-    getTranslationSubscriptionInfo = jest.fn();
+    getBalance = jest.fn();
     findActiveSessions = jest.fn();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [TranslationController],
       providers: [
-        {
-          provide: UsersRepository,
-          useValue: { getTranslationSubscriptionInfo },
-        },
+        { provide: SubscriptionsService, useValue: { getBalance } },
         {
           provide: TranslationUsageRepository,
           useValue: { findActiveSessions },
@@ -35,19 +32,20 @@ describe('TranslationController', () => {
 
   describe('getBalance', () => {
     it('projects seconds + floor minutes and the low-balance threshold, with no sensitive fields', async () => {
-      getTranslationSubscriptionInfo.mockResolvedValue({
-        translationSecondsBalance: 125,
-        tier: 'PRO',
-        status: 'ACTIVE',
+      getBalance.mockResolvedValue({
+        service: 'translation',
+        unit: 'second',
+        balanceUnits: 125,
+        status: 'active',
       });
 
       const result = await controller.getBalance(req);
 
-      expect(getTranslationSubscriptionInfo).toHaveBeenCalledWith('listener-1');
+      expect(getBalance).toHaveBeenCalledWith('listener-1', 'translation');
       expect(result).toEqual({
         remainingSeconds: 125,
         remainingMinutes: 2,
-        tier: 'PRO',
+        tier: 'FREE',
         status: 'ACTIVE',
         lowBalanceThresholdSeconds: 30,
       });
@@ -56,16 +54,32 @@ describe('TranslationController', () => {
     });
 
     it('floors zero balance to zero minutes', async () => {
-      getTranslationSubscriptionInfo.mockResolvedValue({
-        translationSecondsBalance: 0,
-        tier: 'FREE',
-        status: 'ACTIVE',
+      getBalance.mockResolvedValue({
+        service: 'translation',
+        unit: 'second',
+        balanceUnits: 0,
+        status: 'active',
       });
 
       const result = await controller.getBalance(req);
 
       expect(result.remainingSeconds).toBe(0);
       expect(result.remainingMinutes).toBe(0);
+    });
+
+    it('shows the status in capitals, as before, and never expiresAt', async () => {
+      getBalance.mockResolvedValue({
+        service: 'translation',
+        unit: 'second',
+        balanceUnits: 30,
+        status: 'expired',
+        expiresAt: new Date('2027-01-01T00:00:00.000Z'),
+      });
+
+      const result = await controller.getBalance(req);
+
+      expect(result).toMatchObject({ tier: 'FREE', status: 'EXPIRED' });
+      expect(result).not.toHaveProperty('expiresAt');
     });
   });
 

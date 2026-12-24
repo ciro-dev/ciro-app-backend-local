@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import type { Room } from '@livekit/rtc-node';
-import { UsersRepository } from '../../users/users.repository';
+import { TRANSLATION_SERVICE } from '../../subscriptions/subscription-services';
+import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { TranslationStateService } from './translation-state.service';
 import { TranslationService } from './translation.service';
 import {
@@ -114,7 +115,7 @@ export class TranslationManagerService {
     private readonly translationService: TranslationService,
     private readonly captionDispatchService: CaptionDispatchService,
     private readonly speakerLanguageCache: SpeakerLanguageCache,
-    private readonly usersRepository: UsersRepository,
+    private readonly subscriptions: SubscriptionsService,
     private readonly billingTickerService: BillingTickerService,
     @Inject(TRANSLATION_CONFIG) private readonly config: TranslationConfig,
   ) {}
@@ -150,8 +151,8 @@ export class TranslationManagerService {
     const ctx = `room=${roomId} speaker=${speakerId} listener=${listenerId} target=${targetLanguage}`;
     this.logger.debug(`[SUBSCRIBE] request ${ctx}`);
 
-    const remainingSeconds =
-      await this.usersRepository.getTranslationBalanceSeconds(listenerId);
+    const { balanceUnits: remainingSeconds } =
+      await this.subscriptions.getBalance(listenerId, TRANSLATION_SERVICE);
 
     // FR-021/SC-011: deny activation before opening any stream when balance is insufficient.
     if (remainingSeconds < this.config.activationMinSeconds) {

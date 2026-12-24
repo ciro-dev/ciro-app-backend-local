@@ -9,7 +9,7 @@ import { TranslationStateService } from './translation-state.service';
 import { TranslationService } from './translation.service';
 import { CaptionDispatchService } from './caption-dispatch.service';
 import { SpeakerLanguageCache } from './language-detection.util';
-import { UsersRepository } from '../../users/users.repository';
+import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import {
   BillingTickerService,
   type BillingSessionParams,
@@ -57,7 +57,7 @@ describe('TranslationManagerService', () => {
   };
   let captionDispatchService: { dispatch: jest.Mock };
   let speakerLanguageCache: { clear: jest.Mock };
-  let usersRepository: { getTranslationBalanceSeconds: jest.Mock };
+  let subscriptions: { getBalance: jest.Mock };
   let billingTickerService: {
     hasSession: jest.Mock;
     start: jest.Mock<
@@ -100,8 +100,8 @@ describe('TranslationManagerService', () => {
       dispatch: jest.fn().mockResolvedValue(undefined),
     };
     speakerLanguageCache = { clear: jest.fn() };
-    usersRepository = {
-      getTranslationBalanceSeconds: jest.fn().mockResolvedValue(120),
+    subscriptions = {
+      getBalance: jest.fn().mockResolvedValue({ balanceUnits: 120 }),
     };
     billingTickerService = {
       hasSession: jest.fn().mockReturnValue(false),
@@ -121,7 +121,7 @@ describe('TranslationManagerService', () => {
         { provide: TranslationService, useValue: translationService },
         { provide: CaptionDispatchService, useValue: captionDispatchService },
         { provide: SpeakerLanguageCache, useValue: speakerLanguageCache },
-        { provide: UsersRepository, useValue: usersRepository },
+        { provide: SubscriptionsService, useValue: subscriptions },
         { provide: BillingTickerService, useValue: billingTickerService },
         { provide: TRANSLATION_CONFIG, useValue: config },
       ],
@@ -351,7 +351,7 @@ describe('TranslationManagerService', () => {
 
   describe('billing integration (US4, T037/T042)', () => {
     it('denies activation with insufficient_credits when balance is below the activation minimum (FR-021, SC-011)', async () => {
-      usersRepository.getTranslationBalanceSeconds.mockResolvedValue(0);
+      subscriptions.getBalance.mockResolvedValue({ balanceUnits: 0 });
 
       const result = await service.subscribe(
         'room1',
@@ -360,6 +360,10 @@ describe('TranslationManagerService', () => {
         'es',
       );
 
+      expect(subscriptions.getBalance).toHaveBeenCalledWith(
+        'listener1',
+        'translation',
+      );
       expect(result).toEqual({
         status: 'denied',
         reason: 'insufficient_credits',

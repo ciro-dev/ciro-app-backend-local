@@ -1,0 +1,34 @@
+/**
+ * `active` until a plan ends. Packs never end. Nothing sets `expired` or
+ * `cancelled` yet: monthly renewal is a later task.
+ */
+export const SUBSCRIPTION_STATUSES = [
+  'active',
+  'expired',
+  'cancelled',
+] as const;
+export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
+
+/**
+ * Why a balance changed: the first free units, a paid product, time used,
+ * or a hand-made change by a super admin.
+ */
+export const BALANCE_ENTRY_REASONS = [
+  'welcome',
+  'purchase',
+  'usage',
+  'admin',
+] as const;
+export type BalanceEntryReason = (typeof BALANCE_ENTRY_REASONS)[number];
+
+/** The reasons `grant` accepts. `usage` comes only from `consume`. */
+export type GrantReason = Exclude<BalanceEntryReason, 'usage'>;
+export const GRANT_REASONS: readonly GrantReason[] = [
+  'welcome',
+  'purchase',
+  'admin',
+];
+
+/** A `pack` adds its units once and never expires. A `monthly` plan renews. */
+export const PRODUCT_TYPES = ['pack', 'monthly'] as const;
+export type ProductType = (typeof PRODUCT_TYPES)[number];

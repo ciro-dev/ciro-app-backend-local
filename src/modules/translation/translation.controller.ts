@@ -1,6 +1,10 @@
 import { Controller, Get, Inject, Request, UseGuards } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
-import { UsersRepository } from '../users/users.repository';
+import { TRANSLATION_SERVICE } from '../subscriptions/subscription-services';
+import {
+  SubscriptionsService,
+  legacySubscriptionFields,
+} from '../subscriptions/subscriptions.service';
 import { TranslationUsageRepository } from './repositories/translation-usage.repository';
 import { TRANSLATION_CONFIG } from './translation.config';
 import type { TranslationConfig } from './translation.config';
@@ -30,7 +34,7 @@ interface ActiveSessionResponse {
 @Controller('translation')
 export class TranslationController {
   constructor(
-    private readonly usersRepository: UsersRepository,
+    private readonly subscriptions: SubscriptionsService,
     private readonly translationUsageRepository: TranslationUsageRepository,
     @Inject(TRANSLATION_CONFIG) private readonly config: TranslationConfig,
   ) {}
@@ -40,16 +44,15 @@ export class TranslationController {
   async getBalance(
     @Request() req: { user: { userId: string } },
   ): Promise<BalanceResponse> {
-    const subscription =
-      await this.usersRepository.getTranslationSubscriptionInfo(
-        req.user.userId,
-      );
+    const balance = await this.subscriptions.getBalance(
+      req.user.userId,
+      TRANSLATION_SERVICE,
+    );
 
     return {
-      remainingSeconds: subscription.translationSecondsBalance,
-      remainingMinutes: Math.floor(subscription.translationSecondsBalance / 60),
-      tier: subscription.tier,
-      status: subscription.status,
+      remainingSeconds: balance.balanceUnits,
+      remainingMinutes: Math.floor(balance.balanceUnits / 60),
+      ...legacySubscriptionFields(balance),
       lowBalanceThresholdSeconds: this.config.lowBalanceSeconds,
     };
   }

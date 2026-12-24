@@ -4,6 +4,7 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { AuthModule } from '../auth/auth.module';
 import { ChatModule } from '../chat/chat.module';
 import { UsersModule } from '../users/users.module';
+import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
 import { TranslationGateway } from './translation.gateway';
 import { TranslationController } from './translation.controller';
 import { TranslationStateService } from './services/translation-state.service';
@@ -43,6 +44,7 @@ import {
     AuthModule,
     ChatModule,
     UsersModule,
+    SubscriptionsModule,
   ],
   controllers: [TranslationController],
   providers: [

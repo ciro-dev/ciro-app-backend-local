@@ -11,6 +11,7 @@ import { PrivacyAudience, UserLanguage } from './schemas/user.schema';
 import { removeAvatarFile } from './avatar-storage';
 import { UserSettingsReader } from './settings/user-settings.reader';
 import { profileCodeFor, profileLinkFor } from '../app-links/app-links.util';
+import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 
 // Keep tests off the disk: only the file delete is replaced.
 jest.mock('./avatar-storage', () => ({
@@ -18,9 +19,17 @@ jest.mock('./avatar-storage', () => ({
   removeAvatarFile: jest.fn().mockResolvedValue(undefined),
 }));
 
+/** The `subscription` of a user with no translation balance. */
+const NO_BALANCE = {
+  tier: 'FREE',
+  status: 'ACTIVE',
+  translationSecondsBalance: 0,
+};
+
 describe('UsersService', () => {
   let service: UsersService;
   let usersRepository: jest.Mocked<Partial<UsersRepository>>;
+  let subscriptions: { getBalance: jest.Mock };
 
   beforeEach(async () => {
     usersRepository = {
@@ -39,12 +48,21 @@ describe('UsersService', () => {
       findManyByIds: jest.fn(),
       getNearbyUsers: jest.fn(),
     };
+    subscriptions = {
+      getBalance: jest.fn().mockResolvedValue({
+        service: 'translation',
+        unit: 'second',
+        balanceUnits: 0,
+        status: 'active',
+      }),
+    };
     (removeAvatarFile as jest.Mock).mockClear();
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         UsersService,
         { provide: UsersRepository, useValue: usersRepository },
+        { provide: SubscriptionsService, useValue: subscriptions },
       ],
     }).compile();
 
@@ -88,8 +106,55 @@ describe('UsersService', () => {
       await expect(service.getMe(userId)).resolves.toEqual({
         ...profile,
         completionPercentage: 20,
+        subscription: NO_BALANCE,
       });
       expect(usersRepository.findProfileById).toHaveBeenCalledWith(userId);
+    });
+
+    it('fills subscription from the translation balance, in the shape it had on User', async () => {
+      const userId = new Types.ObjectId().toString();
+      const profile = { _id: new Types.ObjectId(userId), name: 'Alice' };
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue(profile);
+      subscriptions.getBalance.mockResolvedValue({
+        service: 'translation',
+        unit: 'second',
+        balanceUnits: 125,
+        status: 'active',
+      });
+
+      const me = await service.getMe(userId);
+
+      expect(subscriptions.getBalance).toHaveBeenCalledWith(
+        profile._id,
+        'translation',
+      );
+      expect(me.subscription).toEqual({
+        tier: 'FREE',
+        status: 'ACTIVE',
+        translationSecondsBalance: 125,
+      });
+    });
+
+    it('shows expiresAt only for a plan that ends', async () => {
+      const userId = new Types.ObjectId().toString();
+      const expiresAt = new Date('2027-01-01T00:00:00.000Z');
+      (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
+        _id: new Types.ObjectId(userId),
+      });
+      subscriptions.getBalance.mockResolvedValue({
+        service: 'translation',
+        unit: 'second',
+        balanceUnits: 60,
+        status: 'expired',
+        expiresAt,
+      });
+
+      expect((await service.getMe(userId)).subscription).toEqual({
+        tier: 'FREE',
+        status: 'EXPIRED',
+        translationSecondsBalance: 60,
+        expiresAt,
+      });
     });
 
     it('adds the QR code link only when the user has a ciroId', async () => {
@@ -129,7 +194,11 @@ describe('UsersService', () => {
         name: 'Alice',
         email: 'alice@example.com',
       });
-      expect(result).toEqual({ ...updated, completionPercentage: 20 });
+      expect(result).toEqual({
+        ...updated,
+        completionPercentage: 20,
+        subscription: NO_BALANCE,
+      });
     });
 
     it('passes a language through unchanged', async () => {
@@ -191,6 +260,7 @@ describe('UsersService', () => {
       await expect(service.updateMe(userId, {})).resolves.toEqual({
         ...profile,
         completionPercentage: 0,
+        subscription: NO_BALANCE,
       });
       expect(usersRepository.updateProfile).not.toHaveBeenCalled();
     });
@@ -238,6 +308,7 @@ describe('UsersService', () => {
         ciroId: 'alice',
         completionPercentage: 20,
         profileLink: profileLinkFor(userId, 'alice'),
+        subscription: NO_BALANCE,
       });
       expect(usersRepository.changeCiroId).toHaveBeenCalledWith(
         userId,
@@ -384,6 +455,7 @@ describe('UsersService', () => {
       });
       const withPrivacy = new UsersService(
         usersRepository as unknown as UsersRepository,
+        subscriptions as unknown as SubscriptionsService,
         { visibilityOf } as unknown as UserSettingsReader,
       );
       (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
