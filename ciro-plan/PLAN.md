@@ -794,7 +794,7 @@ Both people use the same events. For the other person’s turn, the app swaps `s
 | --- | --- | --- |
 | `GET /translation/balance` (exists) | Nothing | `remainingSeconds`, `remainingMinutes`, `tier`, `status` |
 | `GET /translation/packages` | Nothing | List of `packageId`, `name`, `minutes`, `priceHalalas`, `appleProductId`. Send `platform=ios` on iPhone. |
-| `POST /translation/purchases` | `packageId`, `shownPriceHalalas`, `Idempotency-Key` header | `paymentId`, `status`, `next`, `remainingSeconds`, or 409 `price_changed`: reload the packages and ask the user again |
+| `POST /translation/purchases` | `packageId`, `shownPriceHalalas`, `platform` (`ios` on iPhone, left out on Android), `Idempotency-Key` header | `paymentId`, `status`, `next`, `remainingSeconds`, or 409 `price_changed`: reload the packages and ask the user again |
 | `GET /payments/:id` | Nothing | `paymentId`, `purpose`, `status`, only for the user who paid |
 | `POST /ciro-fuel-payment/checkout` (exists) | No change | No change |
 | `POST /payments/apple/transactions` | `signedTransaction`, and `paymentId` if known | `paymentId`, `status`, `remainingSeconds`. The same answer for a repeat. |
