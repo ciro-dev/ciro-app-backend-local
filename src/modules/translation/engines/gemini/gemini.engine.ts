@@ -27,7 +27,7 @@ export class GeminiEngine implements TranslationEngine {
   readonly name = 'gemini';
 
   constructor(
-    @Inject(GOOGLE_GENAI_CLIENT) private readonly client: GoogleGenAI,
+    @Inject(GOOGLE_GENAI_CLIENT) private readonly client: GoogleGenAI | null,
   ) {}
 
   open(options: EngineOptions, on: EngineCallbacks): Promise<EngineSession> {
@@ -36,6 +36,9 @@ export class GeminiEngine implements TranslationEngine {
       return Promise.reject(
         new Error(`${model.name} does not run on the gemini engine`),
       );
+    }
+    if (!this.client) {
+      return Promise.reject(new Error('Gemini needs GOOGLE_PROJECT_ID'));
     }
     return Promise.resolve(new GeminiSession(this.client, model, options, on));
   }

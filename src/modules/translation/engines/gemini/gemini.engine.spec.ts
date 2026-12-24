@@ -3,6 +3,7 @@ import { MODEL_OPTIONS } from '../model-options';
 import { tone } from '../testing/fake-stt';
 import {
   UnsupportedLanguageError,
+  type EngineCallbacks,
   type EngineSession,
 } from '../translation-engine';
 import { GeminiEngine } from './gemini.engine';
@@ -294,5 +295,14 @@ describe('GeminiEngine', () => {
     connections[0].says('late.');
     expect(events).toEqual([]);
     expect(connections[0].closed).toBe(true);
+  });
+
+  it('refuses to open on a server without a Google project', async () => {
+    await expect(
+      new GeminiEngine(null).open(
+        { model: MODEL_OPTIONS['gemini-live'], wantAudio: true },
+        {} as EngineCallbacks,
+      ),
+    ).rejects.toThrow('Gemini needs GOOGLE_PROJECT_ID');
   });
 });
