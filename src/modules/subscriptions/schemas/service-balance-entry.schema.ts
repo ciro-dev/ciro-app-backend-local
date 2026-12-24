@@ -55,9 +55,9 @@ export class ServiceBalanceEntry {
   })
   balanceAfterUnits: number;
 
-  /** The payment that paid for a `purchase`. */
-  @Prop({ type: Types.ObjectId, ref: 'Payment' })
-  paymentId?: Types.ObjectId;
+  /** The payment that paid for a `purchase`: its `Payment._id`, a UUID. */
+  @Prop({ type: String, ref: 'Payment' })
+  paymentId?: string;
 
   createdAt?: Date;
 }

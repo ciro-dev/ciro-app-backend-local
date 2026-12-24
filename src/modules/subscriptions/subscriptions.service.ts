@@ -33,8 +33,11 @@ export interface GrantInput {
   reason: GrantReason;
   /** The same key writes once, however often the grant is called. */
   idempotencyKey: string;
-  /** The payment that paid for the units. Required for `purchase`. */
-  paymentId?: string | Types.ObjectId;
+  /**
+   * The payment that paid for the units: its `Payment._id`, a UUID.
+   * Required for `purchase`.
+   */
+  paymentId?: string;
 }
 
 export interface ConsumeInput {
@@ -95,6 +98,12 @@ function assertUnits(units: number): void {
 function assertKey(key: string): void {
   if (typeof key !== 'string' || !key.trim()) {
     throw new SubscriptionInvariantError('idempotencyKey must not be empty');
+  }
+}
+
+function assertPaymentId(id: string): void {
+  if (typeof id !== 'string' || !id.trim()) {
+    throw new SubscriptionInvariantError('paymentId must not be empty');
   }
 }
 
@@ -165,14 +174,11 @@ export class SubscriptionsService {
         `grant does not accept the reason "${input.reason}"`,
       );
     }
-    if (input.reason === 'purchase' && !input.paymentId) {
+    if (input.reason === 'purchase' && input.paymentId === undefined) {
       throw new SubscriptionInvariantError('A purchase needs its paymentId');
     }
+    if (input.paymentId !== undefined) assertPaymentId(input.paymentId);
     const userId = objectId(input.userId, 'userId');
-    const paymentId =
-      input.paymentId === undefined
-        ? undefined
-        : objectId(input.paymentId, 'paymentId');
 
     return this.inTransaction(session, async (s) => {
       const previous = await this.previousEntry(
@@ -210,7 +216,9 @@ export class SubscriptionsService {
           reason: input.reason,
           units: input.units,
           balanceAfterUnits: subscription.balanceUnits,
-          ...(paymentId ? { paymentId } : {}),
+          ...(input.paymentId === undefined
+            ? {}
+            : { paymentId: input.paymentId }),
         },
         s,
       );
