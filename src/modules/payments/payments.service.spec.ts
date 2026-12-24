@@ -8,20 +8,29 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
+import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import { of, throwError } from 'rxjs';
+import { OpsAlertService } from '../../common/ops-alert/ops-alert.service';
 import { WalletTopUpHandler } from '../ciro-fuel/ciro-fuel-payment/wallet-top-up.handler';
 import { UsersService } from '../users/users.service';
+import { AccountFrozenError } from '../wallet/ledger.errors';
 import { EntryType } from '../wallet/schemas/ledger-entry.schema';
 import { WalletService } from '../wallet/wallet.service';
 import { PaymentStatus } from './enums/payment-status.enum';
-import { PaymentHandler, PaymentHandlerRegistry } from './payment-handler';
+import {
+  PaymentHandler,
+  PaymentHandlerRefusal,
+  PaymentHandlerRegistry,
+} from './payment-handler';
 import {
   PaymentProviderSelector,
   PaymentStartOutcome,
+  PaymentStatusCheck,
 } from './payment-provider';
-import { PaymentsRepository } from './payments.repository';
-import { PaymentsService } from './payments.service';
+import { DEFAULT_PAYMENTS_CONFIG } from './payments.config';
+import { PaymentsRepository, ReviewChange } from './payments.repository';
+import { paymentAlertDetails, PaymentsService } from './payments.service';
 import {
   EdfaPayCallbackEvent,
   edfaPayCardCallbackHash,
@@ -29,6 +38,7 @@ import {
   edfaPayRequestHash,
 } from './providers/edfapay.provider';
 import { MockPaymentProvider } from './providers/mock.provider';
+import type { PaymentDocument } from './schemas/payment.schema';
 
 const ownerId = '507f1f77bcf86cd799439011';
 const paymentId = 'fbb62bdd-290f-41d4-8aae-01f7f5a00c3c';
@@ -36,6 +46,7 @@ const orderId = '90f492bb-e1b1-4689-b011-27dc0d196b15';
 const providerTransactionId = '79c4f34b-781a-4a47-9c52-62ba4c99c8dc';
 const amountHalalas = 1250;
 const payerEmail = 'user@example.test';
+const OPEN = [PaymentStatus.INITIATING, PaymentStatus.PENDING];
 
 // The service logs what a person should see; the tests check the records.
 beforeEach(() => {
@@ -57,12 +68,30 @@ function repositoryMock(payment: object) {
     updateIntermediate: jest.fn().mockResolvedValue(payment),
     markFailed: jest.fn().mockResolvedValue(payment),
     markCompleted: jest.fn(),
+    recordCreditFailure: jest
+      .fn()
+      .mockResolvedValue({ ...payment, creditAttempts: 1 }),
+    markNeedsReview: jest.fn(
+      (
+        _id: string,
+        _from: PaymentStatus[],
+        change: ReviewChange,
+      ): Promise<object | null> =>
+        Promise.resolve({
+          ...payment,
+          status: PaymentStatus.NEEDS_REVIEW,
+          reviewReason: change.reason,
+        }),
+    ),
     addGatewayIdHint: jest.fn().mockResolvedValue(undefined),
   };
 }
 
 function walletMock(session: ClientSession) {
   return {
+    findUserWallet: jest
+      .fn()
+      .mockResolvedValue({ _id: 'owner-wallet', frozen: false }),
     getSystemAccount: jest.fn().mockResolvedValue('settlement-account'),
     getOrCreateUserWallet: jest.fn().mockResolvedValue({ _id: 'owner-wallet' }),
     runInTransaction: jest.fn(
@@ -70,6 +99,10 @@ function walletMock(session: ClientSession) {
     ),
     transfer: jest.fn().mockResolvedValue({}),
   };
+}
+
+function alertsMock() {
+  return { alert: jest.fn().mockResolvedValue(undefined) };
 }
 
 /** Wallet top-up end to end, with the real EdfaPay client and handler. */
@@ -122,6 +155,7 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
   let http: { post: jest.Mock };
   let payments: ReturnType<typeof repositoryMock>;
   let wallet: ReturnType<typeof walletMock>;
+  let alerts: ReturnType<typeof alertsMock>;
   let service: PaymentsService;
 
   beforeEach(() => {
@@ -151,6 +185,7 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
       status: PaymentStatus.COMPLETED,
     });
     wallet = walletMock(session);
+    alerts = alertsMock();
     const users = {
       findById: jest.fn().mockResolvedValue({
         _id: ownerId,
@@ -181,6 +216,8 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
       selector,
       edfaPay,
       wallet as unknown as WalletService,
+      alerts as unknown as OpsAlertService,
+      DEFAULT_PAYMENTS_CONFIG,
     );
   });
 
@@ -259,6 +296,23 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
     });
   });
 
+  it('refuses a top-up to a frozen wallet before EdfaPay is called', async () => {
+    wallet.findUserWallet.mockResolvedValue({
+      _id: 'owner-wallet',
+      frozen: true,
+    });
+
+    const error = await startTopUp().catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConflictException);
+    expect((error as ConflictException).getResponse()).toEqual({
+      message: 'This wallet is frozen while the account is a linked child',
+      error: 'ACCOUNT_FROZEN',
+    });
+    expect(http.post).not.toHaveBeenCalled();
+    expect(payments.create).not.toHaveBeenCalled();
+  });
+
   it('credits the wallet once for a verified card callback', async () => {
     await expect(
       service.handleEdfaPayCallback(cardCallback()),
@@ -296,7 +350,7 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
     expect(payments.markCompleted).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the payment id of a callback with a wrong hash, without crediting', async () => {
+  it('keeps a callback with a wrong hash as a hint, without crediting', async () => {
     await expect(
       service.handleEdfaPayCallback({
         ...cardCallback(),
@@ -307,6 +361,7 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
     expect(payments.addGatewayIdHint).toHaveBeenCalledWith(
       paymentId,
       providerTransactionId,
+      expect.any(Date),
     );
     expect(wallet.transfer).not.toHaveBeenCalled();
     expect(payments.markCompleted).not.toHaveBeenCalled();
@@ -333,13 +388,48 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
     expect(wallet.transfer).not.toHaveBeenCalled();
   });
 
-  it('refuses a paid callback for another amount, without crediting', async () => {
-    await expect(
-      service.handleEdfaPayCallback(cardCallback({ amount: '12.49' })),
-    ).rejects.toThrow(
-      new BadRequestException('EdfaPay payment amount does not match'),
+  it('sends a callback for another amount to review, without crediting', async () => {
+    await service.handleEdfaPayCallback(cardCallback({ amount: '12.49' }));
+
+    expect(payments.markNeedsReview).toHaveBeenCalledWith(
+      paymentId,
+      [...OPEN, PaymentStatus.FAILED],
+      expect.objectContaining({
+        reason: 'conflicting_status',
+        paidAt: expect.any(Date) as Date,
+      }),
+    );
+    expect(alerts.alert).toHaveBeenCalledWith(
+      'PAYMENT_NEEDS_REVIEW',
+      expect.stringContaining('1249 halalas'),
+      expect.objectContaining({ paymentId, reason: 'conflicting_status' }),
     );
     expect(wallet.transfer).not.toHaveBeenCalled();
+  });
+
+  it('sends a paid top-up to a frozen wallet to review at once', async () => {
+    wallet.transfer.mockRejectedValue(
+      new AccountFrozenError(new Types.ObjectId()),
+    );
+
+    await expect(
+      service.handleEdfaPayCallback(cardCallback()),
+    ).resolves.toEqual({ status: 'processed' });
+
+    expect(payments.markCompleted).not.toHaveBeenCalled();
+    expect(payments.recordCreditFailure).toHaveBeenCalledWith(paymentId, {
+      error:
+        'ACCOUNT_FROZEN: This wallet is frozen while the account is a linked child',
+      providerStatus: 'SETTLED',
+      providerTransactionId,
+      at: expect.any(Date) as Date,
+    });
+    expect(payments.markNeedsReview).toHaveBeenCalledWith(
+      paymentId,
+      OPEN,
+      expect.objectContaining({ reason: 'handler_failed' }),
+    );
+    expect(alerts.alert).toHaveBeenCalledTimes(1);
   });
 
   it('does not mark a checkout page outside edfapay.com as failed', async () => {
@@ -432,6 +522,7 @@ describe('PaymentsService', () => {
   };
   let payments: ReturnType<typeof repositoryMock>;
   let wallet: ReturnType<typeof walletMock>;
+  let alerts: ReturnType<typeof alertsMock>;
   let service: PaymentsService;
 
   const paidOutcome: PaymentStartOutcome = {
@@ -454,6 +545,7 @@ describe('PaymentsService', () => {
     verified: true,
     event: callbackEvent(overrides),
   });
+  const asPayment = (value: object) => value as unknown as PaymentDocument;
 
   beforeEach(() => {
     calls = [];
@@ -503,6 +595,7 @@ describe('PaymentsService', () => {
       });
     });
     wallet = walletMock(session);
+    alerts = alertsMock();
 
     const registry = new PaymentHandlerRegistry();
     registry.register(handler as PaymentHandler);
@@ -512,6 +605,8 @@ describe('PaymentsService', () => {
       selector as unknown as PaymentProviderSelector,
       edfaPay as unknown as EdfaPayProvider,
       wallet as unknown as WalletService,
+      alerts as unknown as OpsAlertService,
+      DEFAULT_PAYMENTS_CONFIG,
     );
   });
 
@@ -753,32 +848,122 @@ describe('PaymentsService', () => {
       expect(payments.markCompleted).not.toHaveBeenCalled();
     });
 
-    it('answers 409 for a payment that has already failed', async () => {
-      payments.findByOrderId.mockResolvedValue({
+    it.each([PaymentStatus.NEEDS_REVIEW, PaymentStatus.REFUNDED])(
+      'leaves a %s payment to the person resolving it',
+      async (status) => {
+        payments.findByOrderId.mockResolvedValue({ ...basePayment, status });
+
+        await expect(service.start(input)).resolves.toMatchObject({ status });
+        expect(handler.onPaid).not.toHaveBeenCalled();
+        expect(payments.markNeedsReview).not.toHaveBeenCalled();
+      },
+    );
+
+    it('looks again when the payment changed during settlement', async () => {
+      payments.markCompleted.mockResolvedValueOnce(null).mockResolvedValueOnce({
         ...basePayment,
-        status: PaymentStatus.FAILED,
+        status: PaymentStatus.COMPLETED,
       });
 
-      await expect(service.start(input)).rejects.toThrow(
-        new ConflictException('Payment order has already failed'),
-      );
-      expect(handler.onPaid).not.toHaveBeenCalled();
-      expect(payments.markCompleted).not.toHaveBeenCalled();
+      await expect(service.start(input)).resolves.toMatchObject({
+        status: PaymentStatus.COMPLETED,
+      });
+      expect(wallet.runInTransaction).toHaveBeenCalledTimes(2);
+      expect(payments.recordCreditFailure).not.toHaveBeenCalled();
     });
 
-    it('answers 409 when another request completed or failed it first', async () => {
+    it('stops looking again after three changes and keeps the payment for the recovery job', async () => {
       payments.markCompleted.mockResolvedValue(null);
 
       await expect(service.start(input)).rejects.toThrow(
         new ConflictException('Payment state changed during settlement'),
       );
+      expect(handler.onPaid).toHaveBeenCalledTimes(3);
+      expect(payments.recordCreditFailure).toHaveBeenCalledTimes(1);
+      expect(payments.markNeedsReview).not.toHaveBeenCalled();
     });
 
-    it('does not complete the payment when the handler fails', async () => {
+    it('keeps a paid payment open for the recovery job when crediting fails', async () => {
       handler.onPaid.mockRejectedValue(new Error('ledger down'));
 
       await expect(service.start(input)).rejects.toThrow('ledger down');
+
       expect(payments.markCompleted).not.toHaveBeenCalled();
+      expect(payments.recordCreditFailure).toHaveBeenCalledWith(paymentId, {
+        error: 'Error: ledger down',
+        providerStatus: 'paid',
+        providerTransactionId: `mock-${paymentId}`,
+        at: expect.any(Date) as Date,
+      });
+      expect(payments.markNeedsReview).not.toHaveBeenCalled();
+      expect(alerts.alert).not.toHaveBeenCalled();
+    });
+
+    it('sends the payment to review after the last allowed attempt', async () => {
+      handler.onPaid.mockRejectedValue(new Error('ledger down'));
+      payments.recordCreditFailure.mockResolvedValue({
+        ...basePayment,
+        creditAttempts: DEFAULT_PAYMENTS_CONFIG.maxCreditAttempts,
+      });
+
+      await expect(service.start(input)).resolves.toMatchObject({
+        status: PaymentStatus.NEEDS_REVIEW,
+      });
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        OPEN,
+        expect.objectContaining({
+          reason: 'handler_failed',
+          note: expect.stringContaining('crediting failed 5 times') as string,
+        }),
+      );
+      expect(alerts.alert).toHaveBeenCalledTimes(1);
+      expect(alerts.alert).toHaveBeenCalledWith(
+        'PAYMENT_NEEDS_REVIEW',
+        expect.any(String),
+        expect.objectContaining({ paymentId, reason: 'handler_failed' }),
+      );
+    });
+
+    it('sends the payment to review at once when the handler refuses', async () => {
+      handler.onPaid.mockRejectedValue(
+        new PaymentHandlerRefusal('ACCOUNT_FROZEN', 'frozen'),
+      );
+
+      await expect(service.start(input)).resolves.toMatchObject({
+        status: PaymentStatus.NEEDS_REVIEW,
+      });
+      expect(payments.recordCreditFailure).toHaveBeenCalledWith(
+        paymentId,
+        expect.objectContaining({ error: 'ACCOUNT_FROZEN: frozen' }),
+      );
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        OPEN,
+        expect.objectContaining({
+          reason: 'handler_failed',
+          note: expect.stringContaining(
+            'its handler refused it: ACCOUNT_FROZEN: frozen',
+          ) as string,
+        }),
+      );
+    });
+
+    it('answers with the closed payment when another request closed it meanwhile', async () => {
+      handler.onPaid.mockRejectedValue(new Error('write conflict'));
+      payments.recordCreditFailure.mockResolvedValue(null);
+      payments.findByOrderId
+        .mockResolvedValueOnce(basePayment)
+        .mockResolvedValueOnce(basePayment)
+        .mockResolvedValueOnce({
+          ...basePayment,
+          status: PaymentStatus.COMPLETED,
+        });
+
+      await expect(service.start(input)).resolves.toMatchObject({
+        status: PaymentStatus.COMPLETED,
+      });
+      expect(payments.markNeedsReview).not.toHaveBeenCalled();
     });
   });
 
@@ -829,7 +1014,7 @@ describe('PaymentsService', () => {
       expect(payments.markFailed).not.toHaveBeenCalled();
     });
 
-    it('keeps the payment id of an unverified callback, and moves no money', async () => {
+    it('keeps the payment id of an unverified callback as a hint, and moves no money', async () => {
       edfaPay.verifyCallback.mockReturnValue({
         verified: false,
         gatewayPaymentId: 'gateway-id-1',
@@ -841,6 +1026,7 @@ describe('PaymentsService', () => {
       expect(payments.addGatewayIdHint).toHaveBeenCalledWith(
         paymentId,
         'gateway-id-1',
+        expect.any(Date),
       );
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
       expect(payments.markFailed).not.toHaveBeenCalled();
@@ -858,20 +1044,38 @@ describe('PaymentsService', () => {
       expect(payments.addGatewayIdHint).not.toHaveBeenCalled();
     });
 
-    it('refuses another currency', async () => {
+    it('sends another currency to review, without crediting', async () => {
       edfaPay.verifyCallback.mockReturnValue(verified({ currency: 'USD' }));
 
-      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
-        new BadRequestException('EdfaPay payment currency does not match'),
+      await service.handleEdfaPayCallback(fields);
+
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        [...OPEN, PaymentStatus.FAILED],
+        expect.objectContaining({
+          reason: 'conflicting_status',
+          providerStatus: 'SETTLED',
+          providerTransactionId,
+          paidAt: expect.any(Date) as Date,
+          note: expect.stringContaining('1250 halalas in USD') as string,
+        }),
       );
+      expect(alerts.alert).toHaveBeenCalledTimes(1);
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
     });
 
-    it('refuses an amount it could not read', async () => {
+    it('sends an amount it could not read to review, without crediting', async () => {
       edfaPay.verifyCallback.mockReturnValue(verified({ amountHalalas: null }));
 
-      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
-        new BadRequestException('EdfaPay payment amount does not match'),
+      await service.handleEdfaPayCallback(fields);
+
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        [...OPEN, PaymentStatus.FAILED],
+        expect.objectContaining({
+          reason: 'conflicting_status',
+          note: expect.stringContaining('an unreadable amount') as string,
+        }),
       );
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
     });
@@ -892,6 +1096,64 @@ describe('PaymentsService', () => {
       expect(handler.onPaid).not.toHaveBeenCalled();
     });
 
+    it('reads the payment again when it changed before it could fail', async () => {
+      edfaPay.verifyCallback.mockReturnValue(
+        verified({ outcome: 'failed', providerStatus: 'DECLINED' }),
+      );
+      payments.markFailed.mockResolvedValueOnce(null);
+      payments.findByOrderId
+        .mockResolvedValueOnce(edfaPayPayment)
+        .mockResolvedValueOnce({
+          ...edfaPayPayment,
+          status: PaymentStatus.FAILED,
+        });
+
+      await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
+        status: 'processed',
+      });
+      expect(payments.markFailed).toHaveBeenCalledTimes(1);
+      expect(alerts.alert).not.toHaveBeenCalled();
+    });
+
+    it('sends a decline to review when the money was already reported', async () => {
+      edfaPay.verifyCallback.mockReturnValue(
+        verified({ outcome: 'failed', providerStatus: 'DECLINED' }),
+      );
+      payments.findByOrderId.mockResolvedValue({
+        ...edfaPayPayment,
+        paidAt: new Date(),
+      });
+
+      await service.handleEdfaPayCallback(fields);
+
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        OPEN,
+        expect.objectContaining({ reason: 'conflicting_status' }),
+      );
+      expect(payments.markFailed).not.toHaveBeenCalled();
+    });
+
+    it('raises an alert when a completed payment is reported failed, and changes nothing', async () => {
+      edfaPay.verifyCallback.mockReturnValue(
+        verified({ outcome: 'failed', providerStatus: 'DECLINED' }),
+      );
+      payments.findByOrderId.mockResolvedValue({
+        ...edfaPayPayment,
+        status: PaymentStatus.COMPLETED,
+      });
+
+      await service.handleEdfaPayCallback(fields);
+
+      expect(alerts.alert).toHaveBeenCalledWith(
+        'PAYMENT_FAILED_AFTER_COMPLETION',
+        expect.any(String),
+        expect.objectContaining({ paymentId, providerStatus: 'DECLINED' }),
+      );
+      expect(payments.markFailed).not.toHaveBeenCalled();
+      expect(payments.markNeedsReview).not.toHaveBeenCalled();
+    });
+
     it('records a 3DS callback', async () => {
       edfaPay.verifyCallback.mockReturnValue(
         verified({ outcome: 'pending', providerStatus: '3DS/REDIRECT' }),
@@ -907,7 +1169,7 @@ describe('PaymentsService', () => {
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
     });
 
-    it('logs a refund, and changes nothing', async () => {
+    it('raises a refund notice for ops, and changes nothing', async () => {
       edfaPay.verifyCallback.mockReturnValue(
         verified({ outcome: 'refund', providerStatus: 'REFUND' }),
       );
@@ -915,12 +1177,17 @@ describe('PaymentsService', () => {
       await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
         status: 'processed',
       });
+      expect(alerts.alert).toHaveBeenCalledWith(
+        'PAYMENT_REFUND_NOTICE',
+        expect.any(String),
+        expect.objectContaining({ paymentId, providerStatus: 'REFUND' }),
+      );
       expect(payments.markFailed).not.toHaveBeenCalled();
       expect(payments.markCompleted).not.toHaveBeenCalled();
-      expect(payments.updateIntermediate).not.toHaveBeenCalled();
+      expect(payments.markNeedsReview).not.toHaveBeenCalled();
     });
 
-    it('keeps the payment id of a status it does not know', async () => {
+    it('keeps a status it does not know as a hint', async () => {
       edfaPay.verifyCallback.mockReturnValue(
         verified({ outcome: 'unsupported', providerStatus: 'ODD' }),
       );
@@ -931,20 +1198,187 @@ describe('PaymentsService', () => {
       expect(payments.addGatewayIdHint).toHaveBeenCalledWith(
         paymentId,
         providerTransactionId,
+        expect.any(Date),
       );
       expect(payments.markFailed).not.toHaveBeenCalled();
     });
 
-    it('answers 409 when a success arrives for a failed payment', async () => {
+    it('sends a paid callback for a failed payment to review, with one alert even on a repeat', async () => {
       payments.findByOrderId.mockResolvedValue({
         ...edfaPayPayment,
         status: PaymentStatus.FAILED,
       });
+      payments.markNeedsReview
+        .mockResolvedValueOnce({
+          ...edfaPayPayment,
+          status: PaymentStatus.NEEDS_REVIEW,
+        })
+        .mockResolvedValueOnce(null);
 
-      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
-        new ConflictException('Payment order has already failed'),
+      await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
+        status: 'processed',
+      });
+      await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
+        status: 'processed',
+      });
+
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        [PaymentStatus.FAILED],
+        expect.objectContaining({
+          reason: 'paid_after_failure',
+          providerStatus: 'SETTLED',
+          providerTransactionId,
+          paidAt: expect.any(Date) as Date,
+        }),
+      );
+      expect(alerts.alert).toHaveBeenCalledTimes(1);
+      expect(alerts.alert).toHaveBeenCalledWith(
+        'PAYMENT_NEEDS_REVIEW',
+        expect.any(String),
+        expect.objectContaining({ paymentId, reason: 'paid_after_failure' }),
       );
       expect(handler.onPaid).not.toHaveBeenCalled();
+    });
+
+    it('sends a paid callback for a retired purpose to review', async () => {
+      payments.findByOrderId.mockResolvedValue({
+        ...edfaPayPayment,
+        purpose: 'retired_purpose',
+      });
+
+      await service.handleEdfaPayCallback(fields);
+
+      expect(payments.recordCreditFailure).toHaveBeenCalledWith(
+        paymentId,
+        expect.objectContaining({
+          error:
+            'NO_HANDLER: No payment handler is registered for "retired_purpose"',
+        }),
+      );
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        OPEN,
+        expect.objectContaining({ reason: 'handler_failed' }),
+      );
+    });
+  });
+
+  describe('applyStatusCheck', () => {
+    const paid: PaymentStatusCheck = {
+      outcome: 'paid',
+      providerStatus: 'settled',
+      providerTransactionId,
+      amountHalalas,
+      currency: 'SAR',
+    };
+
+    it('settles a paid answer', async () => {
+      await service.applyStatusCheck(asPayment(basePayment), paid);
+
+      expect(handler.onPaid).toHaveBeenCalledWith(basePayment, session);
+      expect(payments.markCompleted).toHaveBeenCalledWith(
+        paymentId,
+        'settled',
+        providerTransactionId,
+        session,
+      );
+    });
+
+    it('sends a paid answer for another amount to review', async () => {
+      await service.applyStatusCheck(asPayment(basePayment), {
+        ...paid,
+        amountHalalas: 999,
+      });
+
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        [...OPEN, PaymentStatus.FAILED],
+        expect.objectContaining({ reason: 'conflicting_status' }),
+      );
+      expect(handler.onPaid).not.toHaveBeenCalled();
+    });
+
+    it('fails a declined answer', async () => {
+      await service.applyStatusCheck(asPayment(basePayment), {
+        outcome: 'failed',
+        providerStatus: 'declined',
+        providerTransactionId,
+      });
+
+      expect(payments.markFailed).toHaveBeenCalledWith(
+        paymentId,
+        'declined',
+        providerTransactionId,
+      );
+    });
+
+    it('records a pending answer', async () => {
+      await service.applyStatusCheck(asPayment(basePayment), {
+        outcome: 'pending',
+        providerStatus: 'pending',
+        providerTransactionId,
+      });
+
+      expect(payments.updateIntermediate).toHaveBeenCalledWith(
+        paymentId,
+        'pending',
+        providerTransactionId,
+      );
+    });
+
+    it.each<PaymentStatusCheck>([
+      { outcome: 'not_found' },
+      { outcome: 'unknown', reason: 'no answer' },
+    ])('changes nothing for $outcome', async (result) => {
+      await service.applyStatusCheck(asPayment(basePayment), result);
+
+      expect(payments.markFailed).not.toHaveBeenCalled();
+      expect(payments.updateIntermediate).not.toHaveBeenCalled();
+      expect(payments.markNeedsReview).not.toHaveBeenCalled();
+      expect(wallet.runInTransaction).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('retrySettlement', () => {
+    it('credits a payment again with what the provider reported', async () => {
+      const reported = {
+        ...basePayment,
+        status: PaymentStatus.PENDING,
+        providerStatus: 'SETTLED',
+        providerTransactionId,
+        paidAt: new Date(),
+      };
+      payments.findByOrderId.mockResolvedValue(reported);
+
+      await expect(
+        service.retrySettlement(asPayment(reported)),
+      ).resolves.toMatchObject({ status: PaymentStatus.COMPLETED });
+      expect(handler.onPaid).toHaveBeenCalledWith(reported, session);
+      expect(payments.markCompleted).toHaveBeenCalledWith(
+        paymentId,
+        'SETTLED',
+        providerTransactionId,
+        session,
+      );
+    });
+  });
+
+  describe('paymentAlertDetails', () => {
+    it('names the payment, without the payer’s email', () => {
+      expect(
+        paymentAlertDetails(asPayment({ ...basePayment, payerEmail }), {
+          reason: 'handler_failed',
+        }),
+      ).toEqual({
+        paymentId,
+        orderId,
+        purpose: 'test_purchase',
+        provider: 'fake',
+        amountHalalas,
+        status: PaymentStatus.INITIATING,
+        reason: 'handler_failed',
+      });
     });
   });
 

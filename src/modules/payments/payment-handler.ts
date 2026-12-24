@@ -15,8 +15,36 @@ export interface PaymentHandler {
   readonly defaultProvider?: string;
   /** Throws to refuse before any money moves, such as for a frozen wallet. */
   canStart(userId: string, referenceId?: string): Promise<void>;
-  /** Runs in the same transaction that marks the payment completed. */
+  /**
+   * Runs in the same transaction that marks the payment completed. Throw a
+   * `PaymentHandlerRefusal` when retrying cannot help.
+   */
   onPaid(payment: PaymentDocument, session: ClientSession): Promise<void>;
+  /**
+   * Takes back a refund that was made by hand, in the transaction that
+   * records it. `refundKey` is unique per refund. Without this method, a
+   * completed payment of this purpose cannot record a refund.
+   */
+  onRefunded?(
+    payment: PaymentDocument,
+    amountHalalas: number,
+    refundKey: string,
+    session: ClientSession,
+  ): Promise<void>;
+}
+
+/**
+ * Thrown by `onPaid` when crediting cannot succeed however often it is
+ * retried, such as for a frozen wallet. The payment goes to review at once.
+ */
+export class PaymentHandlerRefusal extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PaymentHandlerRefusal';
+  }
 }
 
 // The purpose becomes part of an environment variable name.

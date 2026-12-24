@@ -179,6 +179,15 @@ describe('Routes closed by Payment task 1', () => {
     });
   });
 
+  // Payment task 3: what a person uses to resolve a payment. Admin key only.
+  it.each([
+    ['GET', '/admin/payments'],
+    ['POST', '/admin/payments/:id/refunds'],
+    ['POST', '/admin/payments/:id/complete'],
+  ])('registers the admin route %s %s', (method, path) => {
+    expect(routes).toContainEqual({ method, path });
+  });
+
   it.each(CLOSED_ROUTES)('has no route that answers %s %s', (method, path) => {
     expect(routes.filter((route) => answers(route, method, path))).toEqual([]);
   });

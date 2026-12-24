@@ -95,6 +95,14 @@ describe('PaymentProviderSelector', () => {
       expect(selector.select('wallet_top_up')).toBe(edfapay);
     });
 
+    it('finds the provider of an existing payment by its saved name', () => {
+      settings.PAYMENT_PROVIDER_WALLET_TOP_UP = 'mock';
+
+      expect(selector.byName('edfapay')).toBe(edfapay);
+      expect(selector.byName('apple')).toBe(apple);
+      expect(selector.byName('retired')).toBeUndefined();
+    });
+
     it.each([
       ['no provider', {}],
       ['an unknown provider', { PAYMENT_PROVIDER_TRANSLATION_MINUTES: 'x' }],

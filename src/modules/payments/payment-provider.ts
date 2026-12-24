@@ -95,8 +95,8 @@ export interface PaymentProvider<TPrepared = unknown> {
     prepared: TPrepared,
   ): Promise<PaymentStartOutcome>;
   /**
-   * Asks the provider about a payment that has no result yet. A provider
-   * without one is not asked.
+   * Asks the provider about a payment that has no result yet. The recovery
+   * job calls it. A provider without one is not asked.
    */
   checkStatus?(payment: PaymentDocument): Promise<PaymentStatusCheck>;
 }
@@ -153,6 +153,11 @@ export class PaymentProviderSelector implements OnApplicationBootstrap {
         }
       }
     }
+  }
+
+  /** The provider of an existing payment, by the name saved on it. */
+  byName(name: string): PaymentProvider | undefined {
+    return this.providers.get(name);
   }
 
   /** 503 when no provider is set for this purpose. */

@@ -13,6 +13,7 @@ import {
 } from '@nestjs/common';
 import { IdempotencyKey } from '../../../common/decorators/idempotency-key.decorator';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { PaymentStatus } from '../../payments/enums/payment-status.enum';
 import { PaymentsService } from '../../payments/payments.service';
 import { ProviderCallbackInterceptor } from '../../payments/provider-callback';
 import type { PaymentDocument } from '../../payments/schemas/payment.schema';
@@ -23,6 +24,21 @@ interface AuthedRequest {
   user: { userId: string };
 }
 
+/**
+ * The app knows four statuses. A payment in review may still be credited,
+ * so the app keeps waiting; a refunded one did not top up the wallet.
+ */
+function appStatus(status: PaymentStatus): PaymentStatus {
+  switch (status) {
+    case PaymentStatus.NEEDS_REVIEW:
+      return PaymentStatus.PENDING;
+    case PaymentStatus.REFUNDED:
+      return PaymentStatus.FAILED;
+    default:
+      return status;
+  }
+}
+
 /** The app reads this shape. It must not change. */
 function toCheckoutResponse(payment: PaymentDocument) {
   return {
@@ -30,7 +46,7 @@ function toCheckoutResponse(payment: PaymentDocument) {
     orderId: payment.orderId,
     amountHalalas: payment.amountHalalas,
     currency: 'SAR',
-    status: payment.status,
+    status: appStatus(payment.status),
     redirectUrl: payment.redirectUrl,
     providerTransactionId: payment.providerTransactionId,
     providerStatus: payment.providerStatus,

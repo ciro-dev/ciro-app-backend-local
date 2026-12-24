@@ -1,14 +1,31 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import { ConflictException, Injectable, OnModuleInit } from '@nestjs/common';
 import type { ClientSession } from 'mongoose';
 import {
   PaymentHandler,
+  PaymentHandlerRefusal,
   PaymentHandlerRegistry,
 } from '../../payments/payment-handler';
 import type { PaymentDocument } from '../../payments/schemas/payment.schema';
+import {
+  AccountFrozenError,
+  InsufficientBalanceError,
+  LedgerInvariantError,
+} from '../../wallet/ledger.errors';
 import { EntryType } from '../../wallet/schemas/ledger-entry.schema';
 import { WalletService } from '../../wallet/wallet.service';
 
 export const WALLET_TOP_UP_PURPOSE = 'wallet_top_up';
+
+/** The wallet's own words for a frozen wallet (see wallet-dev.controller). */
+const FROZEN_MESSAGE =
+  'This wallet is frozen while the account is a linked child';
+
+function frozenWallet(): ConflictException {
+  return new ConflictException({
+    message: FROZEN_MESSAGE,
+    error: 'ACCOUNT_FROZEN',
+  });
+}
 
 /** Adds a paid top-up to the user's Ciro wallet. */
 @Injectable()
@@ -26,9 +43,13 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
     this.registry.register(this);
   }
 
-  // Nothing to check yet. Payment task 3 refuses a frozen wallet here.
-  canStart(): Promise<void> {
-    return Promise.resolve();
+  /**
+   * A linked child's own wallet is frozen (FR-008): refuse before the child
+   * pays, because the money could not be added.
+   */
+  async canStart(userId: string): Promise<void> {
+    const userWallet = await this.wallet.findUserWallet(userId);
+    if (userWallet?.frozen) throw frozenWallet();
   }
 
   async onPaid(
@@ -41,18 +62,71 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
       payment.user,
       session,
     );
-    await this.wallet.transfer(
-      {
-        type: EntryType.TOP_UP,
-        fromAccountId: fundingAccountId,
-        toAccountId: userWallet._id,
-        amountHalalas: payment.amountHalalas,
-        // The ledger key stays the one top-ups used before the payments
-        // module, so a payment can never be credited twice.
-        idempotencyKey: `edfapay-top-up:${payment._id}`,
-        initiator: { kind: 'system' },
-      },
-      session,
-    );
+    try {
+      await this.wallet.transfer(
+        {
+          type: EntryType.TOP_UP,
+          fromAccountId: fundingAccountId,
+          toAccountId: userWallet._id,
+          amountHalalas: payment.amountHalalas,
+          // The ledger key stays the one top-ups used before the payments
+          // module, so a payment can never be credited twice.
+          idempotencyKey: `edfapay-top-up:${payment._id}`,
+          initiator: { kind: 'system' },
+        },
+        session,
+      );
+    } catch (error) {
+      // Retrying cannot help with these: a person reviews the payment.
+      if (error instanceof AccountFrozenError) {
+        throw new PaymentHandlerRefusal('ACCOUNT_FROZEN', FROZEN_MESSAGE);
+      }
+      if (error instanceof LedgerInvariantError) {
+        throw new PaymentHandlerRefusal('LEDGER_INVARIANT', error.message);
+      }
+      throw error;
+    }
   }
+
+  /**
+   * Takes a refund made in EdfaPay's dashboard back out of the wallet. 409
+   * when the wallet holds less, or is frozen.
+   */
+  async onRefunded(
+    payment: PaymentDocument,
+    amountHalalas: number,
+    refundKey: string,
+    session: ClientSession,
+  ): Promise<void> {
+    const settlementAccountId =
+      await this.wallet.getSystemAccount('card_settlement');
+    const userWallet = await this.wallet.findUserWallet(payment.user, session);
+    if (!userWallet) throw insufficientBalance();
+    try {
+      await this.wallet.transfer(
+        {
+          type: EntryType.TOP_UP_REFUND,
+          fromAccountId: userWallet._id,
+          toAccountId: settlementAccountId,
+          amountHalalas,
+          idempotencyKey: `top-up-refund:${payment._id}:${refundKey}`,
+          initiator: { kind: 'system' },
+        },
+        session,
+      );
+    } catch (error) {
+      if (error instanceof InsufficientBalanceError) {
+        throw insufficientBalance();
+      }
+      if (error instanceof AccountFrozenError) throw frozenWallet();
+      throw error;
+    }
+  }
+}
+
+function insufficientBalance(): ConflictException {
+  return new ConflictException({
+    message: 'The wallet holds less than the refunded amount',
+    error: 'INSUFFICIENT_BALANCE',
+  });
 }

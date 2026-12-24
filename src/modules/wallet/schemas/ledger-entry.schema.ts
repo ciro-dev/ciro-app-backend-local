@@ -15,6 +15,8 @@ export enum EntryType {
   SIMULATED_FUNDING = 'simulated_funding',
   MIGRATION_OPENING = 'migration_opening',
   CORRECTION = 'correction',
+  /** A wallet top-up refunded by hand in EdfaPay's dashboard (Payment task 3). */
+  TOP_UP_REFUND = 'top_up_refund',
 }
 
 export type InitiatorKind = 'parent' | 'child' | 'system' | 'simulation';

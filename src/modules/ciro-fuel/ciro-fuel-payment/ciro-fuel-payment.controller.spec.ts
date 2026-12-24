@@ -24,6 +24,8 @@ describe('CiroFuelPaymentController', () => {
     failureReason: 'internal detail',
     payerEmail: 'user@example.test',
     gatewayIdHints: ['edfapay-tx-1'],
+    reviewReason: 'handler_failed',
+    lastCreditError: 'internal detail',
   };
   const checkoutResponse = {
     paymentId: payment._id,
@@ -116,6 +118,23 @@ describe('CiroFuelPaymentController', () => {
       await expect(controller.getPayment(req, 'other-id')).rejects.toThrow(
         new NotFoundException('Payment order not found'),
       );
+    });
+
+    // The app knows four statuses; the two new ones keep it on them.
+    it.each([
+      [PaymentStatus.INITIATING, 'initiating'],
+      [PaymentStatus.PENDING, 'pending'],
+      [PaymentStatus.COMPLETED, 'completed'],
+      [PaymentStatus.FAILED, 'failed'],
+      [PaymentStatus.NEEDS_REVIEW, 'pending'],
+      [PaymentStatus.REFUNDED, 'failed'],
+    ])('answers the status %s as %s', async (status, shown) => {
+      payments.findForUser.mockResolvedValue({ ...payment, status });
+
+      await expect(controller.getPayment(req, payment._id)).resolves.toEqual({
+        ...checkoutResponse,
+        status: shown,
+      });
     });
   });
 

@@ -1,4 +1,8 @@
-import { PaymentHandler, PaymentHandlerRegistry } from './payment-handler';
+import {
+  PaymentHandler,
+  PaymentHandlerRefusal,
+  PaymentHandlerRegistry,
+} from './payment-handler';
 
 function handler(purpose: string): PaymentHandler {
   return {
@@ -50,4 +54,17 @@ describe('PaymentHandlerRegistry', () => {
       expect(registry.purposes()).toEqual([]);
     },
   );
+});
+
+describe('PaymentHandlerRefusal', () => {
+  it('carries a code that says why crediting cannot succeed', () => {
+    const refusal = new PaymentHandlerRefusal('ACCOUNT_FROZEN', 'frozen');
+
+    expect(refusal).toBeInstanceOf(Error);
+    expect(refusal).toMatchObject({
+      name: 'PaymentHandlerRefusal',
+      code: 'ACCOUNT_FROZEN',
+      message: 'frozen',
+    });
+  });
 });
