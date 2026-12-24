@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
-import { User, UserDocument } from './schemas/user.schema';
+import { User, UserDocument, UserRole } from './schemas/user.schema';
 import {
   Status,
   StatusDocument,
@@ -216,6 +216,16 @@ export class UsersRepository extends BaseRepository<UserDocument> {
 
   async exists(id: string): Promise<{ _id: Types.ObjectId } | null> {
     return this.userModel.exists({ _id: id });
+  }
+
+  /** The user's current role, for guards. `null` when there is no such user. */
+  async findRole(userId: string): Promise<UserRole | null> {
+    const user = await this.userModel
+      .findById(userId)
+      .select('+role')
+      .lean()
+      .exec();
+    return user ? (user.role ?? UserRole.USER) : null;
   }
 
   /** Lean lookup of multiple users by id, with the fields the map feature needs. */

@@ -1,0 +1,200 @@
+{
+  "info": {
+    "name": "Ciro: service products (super admin)",
+    "description": "Adds packages and changes prices without a deploy (Payment task 6).\n\n1. Log in as a user with the super admin role. The role is granted on the server with `node dist/scripts/user-role.js grant <phone>`.\n2. Put the access token in the `accessToken` variable, as a current value only, so it is not saved in the file.\n3. Run \"List products\" first: it fills in `productId` and `version` from the first product.\n\nPrices are in halalas: 1900 is 19 SAR. The prices in these requests are examples; the real ones come from the business. `units` count in the service's unit: seconds for `translation`. A product's units never change: add a new product and turn the old one off. Products are never deleted.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "auth": {
+    "type": "bearer",
+    "bearer": [
+      {
+        "key": "token",
+        "value": "{{accessToken}}",
+        "type": "string"
+      }
+    ]
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:3000"
+    },
+    {
+      "key": "accessToken",
+      "value": ""
+    },
+    {
+      "key": "service",
+      "value": "translation"
+    },
+    {
+      "key": "productId",
+      "value": ""
+    },
+    {
+      "key": "version",
+      "value": "1"
+    }
+  ],
+  "item": [
+    {
+      "name": "List products",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/admin/products?service={{service}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "products"
+          ],
+          "query": [
+            {
+              "key": "service",
+              "value": "{{service}}"
+            }
+          ]
+        },
+        "description": "Every product of the service, the ones turned off included, in the order the app shows them. Saves the version of `productId`, or picks the first product when `productId` is empty."
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "const { items } = pm.response.json().data;",
+              "const current = items.find((item) => item.id === pm.collectionVariables.get('productId')) || items[0];",
+              "if (current) {",
+              "  pm.collectionVariables.set('productId', current.id);",
+              "  pm.collectionVariables.set('version', String(current.version));",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Add a product",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/admin/products",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "products"
+          ]
+        },
+        "description": "`type` is `pack` or `monthly`. `units` and `priceHalalas` must be whole numbers above 0. Optional: `appleProductId` (set only here, never changed), `sortOrder` (default 0) and `active` (default true). Saves the new product's ID and version for the next requests.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"service\": \"{{service}}\",\n  \"name\": \"60 minutes\",\n  \"type\": \"pack\",\n  \"units\": 3600,\n  \"priceHalalas\": 1900,\n  \"sortOrder\": 1\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 201) {",
+              "  const product = pm.response.json().data;",
+              "  pm.collectionVariables.set('productId', product.id);",
+              "  pm.collectionVariables.set('version', String(product.version));",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Change a product",
+      "request": {
+        "method": "PATCH",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "url": {
+          "raw": "{{baseUrl}}/admin/products/{{productId}}",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "products",
+            "{{productId}}"
+          ]
+        },
+        "description": "Changes `name`, `priceHalalas`, `active` or `sortOrder`. Leave a field out to keep it; `version` is required. `\"active\": false` stops selling the product. A new price reaches new purchases only: a payment keeps the price it started with. 409 means that someone else changed the product: run \"List products\" and try again.",
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"priceHalalas\": 1900,\n  \"version\": {{version}}\n}",
+          "options": {
+            "raw": {
+              "language": "json"
+            }
+          }
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "if (pm.response.code === 200) {",
+              "  pm.collectionVariables.set('version', String(pm.response.json().data.version));",
+              "}"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Show past changes",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{baseUrl}}/admin/products/{{productId}}/history?limit=50",
+          "host": [
+            "{{baseUrl}}"
+          ],
+          "path": [
+            "admin",
+            "products",
+            "{{productId}}",
+            "history"
+          ],
+          "query": [
+            {
+              "key": "limit",
+              "value": "50"
+            }
+          ]
+        },
+        "description": "Newest first: who, when, the product before and after. The first change, with `before` empty, created the product. `limit` is 1 to 200."
+      }
+    }
+  ]
+}

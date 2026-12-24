@@ -1,0 +1,37 @@
+import {
+  CanActivate,
+  ExecutionContext,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { UserRole } from '../../modules/users/schemas/user.schema';
+import { UsersRepository } from '../../modules/users/users.repository';
+import type { AuthedRequest } from '../types/authed-request';
+
+/**
+ * Use after `JwtAuthGuard`. Reads the role from the database on every request,
+ * not from the token, so removing the role works at once.
+ */
+@Injectable()
+export class SuperAdminGuard implements CanActivate {
+  constructor(
+    private readonly users: UsersRepository,
+    private readonly config: ConfigService,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    // Every login code is 123456 there, so anyone could be this user.
+    if ((this.config.get<string>('SMS_PROVIDER') ?? 'none') === 'none') {
+      throw new ForbiddenException(
+        'Super admin routes are closed while SMS_PROVIDER is none',
+      );
+    }
+    const { user } = context.switchToHttp().getRequest<AuthedRequest>();
+    const role = await this.users.findRole(user.userId);
+    if (role !== UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('Super admin role required');
+    }
+    return true;
+  }
+}

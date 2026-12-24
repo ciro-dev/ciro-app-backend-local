@@ -32,3 +32,14 @@ export const GRANT_REASONS: readonly GrantReason[] = [
 /** A `pack` adds its units once and never expires. A `monthly` plan renews. */
 export const PRODUCT_TYPES = ['pack', 'monthly'] as const;
 export type ProductType = (typeof PRODUCT_TYPES)[number];
+
+/** A product's fields at one version, as its history keeps them. */
+export interface ProductSnapshot {
+  name: string;
+  type: ProductType;
+  units: number;
+  priceHalalas: number;
+  appleProductId: string | null;
+  active: boolean;
+  sortOrder: number;
+}

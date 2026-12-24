@@ -7,7 +7,7 @@ const MODULE = join(SRC, 'modules', 'subscriptions');
 // What only this module may name: its schema and repository files, its
 // models and its collections.
 const PRIVATE_PARTS =
-  /subscriptions\/(schemas|repositories)\/|\bService(Product|Subscription|BalanceEntry)\b|\bservice_(products|subscriptions|balance_entries)\b/;
+  /subscriptions\/(schemas|repositories)\/|\bService(Product|ProductHistory|Subscription|BalanceEntry)\b|\bservice_(products|product_history|subscriptions|balance_entries)\b/;
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -28,6 +28,8 @@ function naming(files: string[]): string[] {
 /**
  * Payment task 5: services read and change a balance only through
  * `SubscriptionsService`, so every change has an entry that explains it.
+ * Payment task 6: they read products only through `ServiceProductsService`,
+ * and only a super admin changes one.
  */
 describe('subscriptions boundary', () => {
   const all = sourceFiles(SRC);
@@ -49,6 +51,8 @@ describe('subscriptions boundary', () => {
     "@InjectModel('ServiceBalanceEntry')",
     'getModelToken(ServiceProduct.name)',
     "this.connection.collection('service_balance_entries')",
+    'getModelToken(ServiceProductHistory.name)',
+    "db.collection('service_product_history')",
   ])('recognizes %s', (line) => {
     expect(PRIVATE_PARTS.test(line)).toBe(true);
   });
@@ -56,6 +60,8 @@ describe('subscriptions boundary', () => {
   it.each([
     "import { SubscriptionsService } from '../subscriptions/subscriptions.service';",
     "import { TRANSLATION_SERVICE } from '../subscriptions/subscription-services';",
+    "import { ServiceProductsService } from '../subscriptions/service-products.service';",
+    'const packages: ServiceProductView[] = [];',
     'class FuelServiceProduct {}',
     "const name = 'service_products_v2';",
   ])('ignores %s', (line) => {
