@@ -14,6 +14,7 @@ export const WALLET_TOP_UP_PURPOSE = 'wallet_top_up';
 @Injectable()
 export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
   readonly purpose = WALLET_TOP_UP_PURPOSE;
+  readonly description = 'Ciro wallet top-up';
   readonly defaultProvider = 'edfapay';
 
   constructor(

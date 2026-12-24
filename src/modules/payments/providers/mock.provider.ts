@@ -1,6 +1,10 @@
 import { Injectable, ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type { PaymentProvider, PaymentStartOutcome } from '../payment-provider';
+import type {
+  PaymentProvider,
+  PaymentStartOutcome,
+  PreparedPayment,
+} from '../payment-provider';
 import type { PaymentDocument } from '../schemas/payment.schema';
 
 /**
@@ -15,7 +19,7 @@ export class MockPaymentProvider implements PaymentProvider<void> {
   constructor(private readonly config: ConfigService) {}
 
   /** A second guard after the startup check. */
-  prepare(): Promise<void> {
+  prepare(): Promise<PreparedPayment<void>> {
     if (this.config.get<string>('NODE_ENV') === 'production') {
       return Promise.reject(
         new ServiceUnavailableException(
@@ -23,7 +27,7 @@ export class MockPaymentProvider implements PaymentProvider<void> {
         ),
       );
     }
-    return Promise.resolve();
+    return Promise.resolve({ data: undefined });
   }
 
   start(payment: PaymentDocument): Promise<PaymentStartOutcome> {

@@ -1,6 +1,5 @@
 import { NestFactory } from '@nestjs/core';
 import { NestExpressApplication } from '@nestjs/platform-express';
-import express from 'express';
 import { AppModule } from './app.module';
 import { ValidationPipe } from '@nestjs/common';
 import helmet from 'helmet';
@@ -18,14 +17,8 @@ async function bootstrap() {
     rawBody: true,
   });
 
-  // EdfaPay signs the exact body bytes, so its webhooks keep the raw text.
-  app.use(
-    ['/payments/webhook/edfapay', '/ciro-fuel-payment/webhook'],
-    express.text({
-      type: 'text/plain',
-      limit: '32kb',
-    }),
-  );
+  // EdfaPay posts its callbacks as form data: Nest's urlencoded parser and
+  // the routes' ProviderCallbackInterceptor (multipart) read them.
 
   // Serve /uploads as a static folder so Flutter can fetch media via GET /uploads/<file>.
   app.useStaticAssets(join(process.cwd(), 'uploads'), { prefix: '/uploads' });

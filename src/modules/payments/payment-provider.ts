@@ -25,7 +25,48 @@ export interface StartPaymentInput {
   platform?: PaymentPlatform;
   /** For a provider that needs an email. Defaults to the user's own. */
   email?: string;
+  /** The payer's IP address, for a provider that asks for it. */
+  payerIp?: string;
 }
+
+/** What the payments module gives a provider to prepare. */
+export interface PreparePaymentInput extends StartPaymentInput {
+  /** Shown on the provider's page: the handler's description. */
+  description: string;
+}
+
+/** What `prepare` returns: what `start` needs, and what the payment keeps. */
+export interface PreparedPayment<TData> {
+  data: TData;
+  /** Saved on the payment, for a provider that signs callbacks with it. */
+  payerEmail?: string;
+}
+
+/**
+ * What a provider's status request found about a payment:
+ * - paid: the money arrived. Its amount and currency are checked first.
+ * - failed: the provider declined the payment.
+ * - pending: the provider knows the payment, but it has no result yet.
+ * - not_found: the provider does not know the payment.
+ * - unknown: no answer could be read. Nothing changes.
+ */
+export type PaymentStatusCheck =
+  | {
+      outcome: 'paid';
+      providerStatus: string;
+      providerTransactionId: string;
+      /** Null when the provider's amount could not be read. */
+      amountHalalas: number | null;
+      currency: string;
+    }
+  | { outcome: 'failed'; providerStatus: string; providerTransactionId: string }
+  | {
+      outcome: 'pending';
+      providerStatus: string;
+      providerTransactionId: string;
+    }
+  | { outcome: 'not_found' }
+  | { outcome: 'unknown'; reason: string };
 
 /**
  * What a provider reports after starting a payment:
@@ -43,16 +84,21 @@ export type PaymentStartOutcome =
 
 /**
  * A payment provider, such as EdfaPay. `prepare` runs before the payment
- * record exists and throws to refuse the payment. What it returns is given
- * to `start`.
+ * record exists and throws to refuse the payment. Its `data` is given to
+ * `start`.
  */
 export interface PaymentProvider<TPrepared = unknown> {
   readonly name: string;
-  prepare(input: StartPaymentInput): Promise<TPrepared>;
+  prepare(input: PreparePaymentInput): Promise<PreparedPayment<TPrepared>>;
   start(
     payment: PaymentDocument,
     prepared: TPrepared,
   ): Promise<PaymentStartOutcome>;
+  /**
+   * Asks the provider about a payment that has no result yet. A provider
+   * without one is not asked.
+   */
+  checkStatus?(payment: PaymentDocument): Promise<PaymentStatusCheck>;
 }
 
 /** Injection token: every payment provider this server has. */

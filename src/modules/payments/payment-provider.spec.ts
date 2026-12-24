@@ -12,7 +12,7 @@ import type { PaymentDocument } from './schemas/payment.schema';
 function fakeProvider(name: string): PaymentProvider {
   return {
     name,
-    prepare: jest.fn().mockResolvedValue(undefined),
+    prepare: jest.fn().mockResolvedValue({ data: undefined }),
     start: jest.fn(),
   };
 }
@@ -20,6 +20,7 @@ function fakeProvider(name: string): PaymentProvider {
 function handler(purpose: string, defaultProvider?: string): PaymentHandler {
   return {
     purpose,
+    description: `Test ${purpose}`,
     defaultProvider,
     canStart: jest.fn().mockResolvedValue(undefined),
     onPaid: jest.fn().mockResolvedValue(undefined),
@@ -199,7 +200,9 @@ describe('MockPaymentProvider', () => {
   it.each(['development', 'test', 'staging', undefined])(
     'can start a payment when NODE_ENV is %s',
     async (nodeEnv) => {
-      await expect(withNodeEnv(nodeEnv).prepare()).resolves.toBeUndefined();
+      await expect(withNodeEnv(nodeEnv).prepare()).resolves.toEqual({
+        data: undefined,
+      });
     },
   );
 

@@ -7,8 +7,9 @@ const PAYMENTS = join(SRC, 'modules', 'payments');
 // An import, re-export, dynamic import or require of a path that names EdfaPay.
 const IMPORTS_EDFAPAY =
   /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"][^'"]*edfapay[^'"]*['"]/i;
-// The EdfaPay API's path. Only its client may call it.
-const CALLS_EDFAPAY_API = /payment-gateway\//i;
+// The EdfaPay Checkout API's host and paths. Only its client may call it.
+const CALLS_EDFAPAY_API =
+  /api\.edfapay\.com|\/payment\/(?:initiate|status|refund)\b/i;
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -61,6 +62,23 @@ describe('EdfaPay boundary', () => {
     "import './edfapay';",
   ])('recognizes the import in: %s', (line) => {
     expect(IMPORTS_EDFAPAY.test(line)).toBe(true);
+  });
+
+  it.each([
+    "this.http.post('https://api.edfapay.com/payment/initiate', form);",
+    'const url = new URL(`${base}/payment/status`);',
+    "await post('/payment/refund', body);",
+  ])('recognizes the EdfaPay API in: %s', (line) => {
+    expect(CALLS_EDFAPAY_API.test(line)).toBe(true);
+  });
+
+  it.each([
+    "@Controller('payments/webhook')",
+    "@Post('edfapay')",
+    "@Controller('ciro-fuel-payment')",
+    "const url = 'https://pay.edfapay.com/merchant/checkout';",
+  ])('ignores what does not call the EdfaPay API: %s', (line) => {
+    expect(CALLS_EDFAPAY_API.test(line)).toBe(false);
   });
 
   it.each([

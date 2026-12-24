@@ -3,6 +3,7 @@ import {
   BadRequestException,
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -39,6 +40,8 @@ interface ProviderResult {
  */
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     private readonly payments: PaymentsRepository,
     private readonly handlers: PaymentHandlerRegistry,
@@ -55,7 +58,10 @@ export class PaymentsService {
     const handler = this.handlerFor(input.purpose);
     const provider = this.providers.select(input.purpose, input.platform);
     await handler.canStart(input.userId, input.referenceId);
-    const prepared = await provider.prepare(input);
+    const prepared = await provider.prepare({
+      ...input,
+      description: handler.description,
+    });
 
     const { payment, created } = await this.payments.create({
       id: randomUUID(),
@@ -67,6 +73,7 @@ export class PaymentsService {
       platform: input.platform,
       idempotencyKey: input.idempotencyKey,
       orderId: randomUUID(),
+      payerEmail: prepared.payerEmail,
     });
     if (payment.amountHalalas !== input.amountHalalas) {
       throw new ConflictException(
@@ -91,7 +98,7 @@ export class PaymentsService {
       );
     }
 
-    const outcome = await provider.start(payment, prepared);
+    const outcome = await provider.start(payment, prepared.data);
     switch (outcome.kind) {
       case 'redirect':
         return this.toResult(
@@ -129,28 +136,36 @@ export class PaymentsService {
   }
 
   /**
-   * A signed EdfaPay notification. The payment must be EdfaPay's and match
-   * its amount and currency. A repeated notification changes nothing.
+   * A callback from EdfaPay. A verified one is acted on; a paid one must
+   * match the payment's amount and currency. One that cannot be verified
+   * only names an EdfaPay payment id, which is kept: no money moves on an
+   * unverified callback.
    */
-  async handleEdfaPayWebhook(
-    rawBody: Buffer,
-    signature: string | undefined,
-  ): Promise<{ status: 'processed' }> {
-    const event = this.edfaPay.parseWebhook(rawBody, signature);
-
-    const payment = await this.payments.findByOrderId(event.orderId);
+  async handleEdfaPayCallback(
+    fields: Record<string, unknown>,
+  ): Promise<{ status: 'processed' | 'queued' }> {
+    const orderId = this.edfaPay.callbackOrderId(fields);
+    const payment = await this.payments.findByOrderId(orderId);
     if (!payment || payment.provider !== this.edfaPay.name) {
       throw new NotFoundException('Payment order not found');
     }
-    if (event.amountHalalas !== payment.amountHalalas) {
-      throw new BadRequestException('EdfaPay payment amount does not match');
-    }
-    if (event.currency !== 'SAR') {
-      throw new BadRequestException('EdfaPay payment currency does not match');
-    }
 
+    const check = this.edfaPay.verifyCallback(fields, payment);
+    if (!check.verified) return this.keepHint(payment, check.gatewayPaymentId);
+
+    const { event } = check;
     switch (event.outcome) {
       case 'paid':
+        if (event.amountHalalas !== payment.amountHalalas) {
+          throw new BadRequestException(
+            'EdfaPay payment amount does not match',
+          );
+        }
+        if (event.currency !== 'SAR') {
+          throw new BadRequestException(
+            'EdfaPay payment currency does not match',
+          );
+        }
         await this.settle(payment.orderId, event);
         break;
       case 'failed':
@@ -167,10 +182,31 @@ export class PaymentsService {
           event.providerTransactionId,
         );
         break;
+      case 'refund':
+        this.logger.warn(
+          `EdfaPay reports a refund for order ${payment.orderId}; refunds are not recorded yet`,
+        );
+        break;
       default:
-        throw new BadRequestException('Unsupported EdfaPay payment status');
+        return this.keepHint(payment, event.providerTransactionId);
     }
     return { status: 'processed' };
+  }
+
+  private async keepHint(
+    payment: PaymentDocument,
+    gatewayPaymentId: string | undefined,
+  ): Promise<{ status: 'queued' }> {
+    if (!gatewayPaymentId) {
+      throw new BadRequestException(
+        'EdfaPay callback could not be verified and names no payment id',
+      );
+    }
+    await this.payments.addGatewayIdHint(payment._id, gatewayPaymentId);
+    this.logger.warn(
+      `EdfaPay callback for order ${payment.orderId} could not be acted on; its payment id is kept for a status request`,
+    );
+    return { status: 'queued' };
   }
 
   /**

@@ -1,28 +1,23 @@
 import {
+  Body,
   Controller,
-  Headers,
   HttpCode,
   HttpStatus,
   Post,
-  Request,
+  UseInterceptors,
 } from '@nestjs/common';
 import { PaymentsService } from './payments.service';
-import { readRawWebhookBody } from './raw-webhook-body';
-import type { RawWebhookRequest } from './raw-webhook-body';
+import { ProviderCallbackInterceptor } from './provider-callback';
 
 @Controller('payments/webhook')
 export class PaymentsWebhookController {
   constructor(private readonly payments: PaymentsService) {}
 
+  /** EdfaPay's callback. Its URL is set in the EdfaPay dashboard. */
   @Post('edfapay')
   @HttpCode(HttpStatus.OK)
-  handleEdfaPay(
-    @Request() req: RawWebhookRequest,
-    @Headers('x-edfapay-signature') signature?: string,
-  ) {
-    return this.payments.handleEdfaPayWebhook(
-      readRawWebhookBody(req),
-      signature,
-    );
+  @UseInterceptors(ProviderCallbackInterceptor)
+  handleEdfaPay(@Body() fields: Record<string, unknown>) {
+    return this.payments.handleEdfaPayCallback(fields ?? {});
   }
 }

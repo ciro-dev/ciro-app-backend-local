@@ -28,6 +28,8 @@ const REQUIRED_ENV: Record<string, string> = {
   LIVEKIT_API_KEY: 'unused',
   LIVEKIT_API_SECRET: 'unused',
   LIVEKIT_WS_URL: 'wss://unused.invalid',
+  // Required while EDFAPAY_CLIENT_KEY is set, as it may be in `.env`.
+  EDFAPAY_RETURN_URL: 'https://unused.invalid/return',
 };
 
 type ModuleEntry =

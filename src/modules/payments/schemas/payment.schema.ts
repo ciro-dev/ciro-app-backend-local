@@ -64,6 +64,20 @@ export class Payment {
 
   @Prop({ type: Date })
   completedAt?: Date;
+
+  /**
+   * The email given to the provider. EdfaPay signs its card callbacks with
+   * it. No API answer includes it.
+   */
+  @Prop({ type: String })
+  payerEmail?: string;
+
+  /**
+   * Provider payment ids named by callbacks that could not be verified, for
+   * the status request. None is trusted on its own.
+   */
+  @Prop({ type: [String], default: undefined })
+  gatewayIdHints?: string[];
 }
 
 export const PaymentSchema = SchemaFactory.createForClass(Payment);

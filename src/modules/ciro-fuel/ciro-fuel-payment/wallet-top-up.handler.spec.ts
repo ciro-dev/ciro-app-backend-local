@@ -40,6 +40,7 @@ describe('WalletTopUpHandler', () => {
 
     expect(registry.get('wallet_top_up')).toBe(handler);
     expect(handler.defaultProvider).toBe('edfapay');
+    expect(handler.description).toBe('Ciro wallet top-up');
   });
 
   it('lets any user start a top-up for now', async () => {

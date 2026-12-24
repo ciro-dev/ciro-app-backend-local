@@ -18,9 +18,13 @@ export interface NewPayment {
   platform?: PaymentPlatform;
   idempotencyKey: string;
   orderId: string;
+  payerEmail?: string;
 }
 
 const OPEN_STATUSES = [PaymentStatus.INITIATING, PaymentStatus.PENDING];
+
+/** Hints beyond this many are dropped, oldest first. */
+const MAX_GATEWAY_ID_HINTS = 5;
 
 @Injectable()
 export class PaymentsRepository {
@@ -48,6 +52,7 @@ export class PaymentsRepository {
           platform: input.platform,
           idempotencyKey: input.idempotencyKey,
           orderId: input.orderId,
+          payerEmail: input.payerEmail,
           status: PaymentStatus.INITIATING,
         },
       ]);
@@ -185,6 +190,30 @@ export class PaymentsRepository {
           },
         },
         { returnDocument: 'after', runValidators: true, session },
+      )
+      .exec();
+  }
+
+  /**
+   * Keeps an EdfaPay payment id that a callback named but that could not be
+   * verified, for the status request.
+   */
+  async addGatewayIdHint(id: string, gatewayId: string): Promise<void> {
+    await this.model
+      .updateOne(
+        {
+          _id: id,
+          status: { $in: OPEN_STATUSES },
+          gatewayIdHints: { $ne: gatewayId },
+        },
+        {
+          $push: {
+            gatewayIdHints: {
+              $each: [gatewayId],
+              $slice: -MAX_GATEWAY_ID_HINTS,
+            },
+          },
+        },
       )
       .exec();
   }

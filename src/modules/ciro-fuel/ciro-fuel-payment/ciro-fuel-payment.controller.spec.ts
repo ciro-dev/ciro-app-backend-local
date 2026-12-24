@@ -1,8 +1,7 @@
-import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { PaymentStatus } from '../../payments/enums/payment-status.enum';
 import { PaymentsService } from '../../payments/payments.service';
-import type { RawWebhookRequest } from '../../payments/raw-webhook-body';
 import { CiroFuelPaymentController } from './ciro-fuel-payment.controller';
 
 describe('CiroFuelPaymentController', () => {
@@ -19,10 +18,12 @@ describe('CiroFuelPaymentController', () => {
     orderId: '90f492bb-e1b1-4689-b011-27dc0d196b15',
     amountHalalas: 1250,
     status: PaymentStatus.PENDING,
-    redirectUrl: 'https://app.edfapay.com/pay/checkout?s=1',
+    redirectUrl: 'https://pay.edfapay.com/merchant/checkout/s-1',
     providerTransactionId: 'edfapay-tx-1',
     providerStatus: 'Pending',
     failureReason: 'internal detail',
+    payerEmail: 'user@example.test',
+    gatewayIdHints: ['edfapay-tx-1'],
   };
   const checkoutResponse = {
     paymentId: payment._id,
@@ -37,7 +38,7 @@ describe('CiroFuelPaymentController', () => {
   let payments: {
     start: jest.Mock;
     findForUser: jest.Mock;
-    handleEdfaPayWebhook: jest.Mock;
+    handleEdfaPayCallback: jest.Mock;
   };
   let controller: CiroFuelPaymentController;
 
@@ -50,7 +51,7 @@ describe('CiroFuelPaymentController', () => {
         payment,
       }),
       findForUser: jest.fn().mockResolvedValue(payment),
-      handleEdfaPayWebhook: jest
+      handleEdfaPayCallback: jest
         .fn()
         .mockResolvedValue({ status: 'processed' }),
     };
@@ -67,10 +68,12 @@ describe('CiroFuelPaymentController', () => {
   describe('POST checkout', () => {
     it('starts a wallet top-up and answers in the shape the app reads', async () => {
       await expect(
-        controller.createCheckout(req, idempotencyKey, {
-          amountHalalas: 1250,
-          email: 'user@example.test',
-        }),
+        controller.createCheckout(
+          req,
+          idempotencyKey,
+          { amountHalalas: 1250, email: 'user@example.test' },
+          '203.0.113.7',
+        ),
       ).resolves.toStrictEqual(checkoutResponse);
       expect(payments.start).toHaveBeenCalledWith({
         userId,
@@ -78,6 +81,7 @@ describe('CiroFuelPaymentController', () => {
         amountHalalas: 1250,
         idempotencyKey,
         email: 'user@example.test',
+        payerIp: '203.0.113.7',
       });
     });
 
@@ -116,37 +120,21 @@ describe('CiroFuelPaymentController', () => {
   });
 
   describe('POST webhook (old path)', () => {
-    const signature = 'a'.repeat(64);
+    it('passes the callback fields to the payments module', async () => {
+      const fields = { order_id: payment.orderId, trans_id: 'edfapay-tx-1' };
 
-    it.each([
-      ['the raw body', { rawBody: Buffer.from('{"a":1}'), body: {} }],
-      ['a text body', { body: '{"a":1}' }],
-      ['a buffer body', { body: Buffer.from('{"a":1}') }],
-    ])('passes %s to the payments module', async (_label, request) => {
-      await expect(
-        controller.handleWebhook(
-          request as unknown as RawWebhookRequest,
-          signature,
-        ),
-      ).resolves.toEqual({ status: 'processed' });
-      expect(payments.handleEdfaPayWebhook).toHaveBeenCalledWith(
-        Buffer.from('{"a":1}'),
-        signature,
-      );
+      await expect(controller.handleWebhook(fields)).resolves.toEqual({
+        status: 'processed',
+      });
+      expect(payments.handleEdfaPayCallback).toHaveBeenCalledWith(fields);
     });
 
-    it('answers 400 when the body was parsed as JSON', () => {
-      expect(() =>
-        controller.handleWebhook(
-          { body: { a: 1 } } as unknown as RawWebhookRequest,
-          signature,
-        ),
-      ).toThrow(
-        new BadRequestException(
-          'EdfaPay webhook body must be received as raw text',
-        ),
+    it('passes an empty object when the callback has no body', async () => {
+      await controller.handleWebhook(
+        undefined as unknown as Record<string, unknown>,
       );
-      expect(payments.handleEdfaPayWebhook).not.toHaveBeenCalled();
+
+      expect(payments.handleEdfaPayCallback).toHaveBeenCalledWith({});
     });
   });
 });

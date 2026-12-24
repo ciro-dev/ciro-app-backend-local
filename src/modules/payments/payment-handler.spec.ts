@@ -3,6 +3,7 @@ import { PaymentHandler, PaymentHandlerRegistry } from './payment-handler';
 function handler(purpose: string): PaymentHandler {
   return {
     purpose,
+    description: `Test ${purpose}`,
     canStart: jest.fn().mockResolvedValue(undefined),
     onPaid: jest.fn().mockResolvedValue(undefined),
   };

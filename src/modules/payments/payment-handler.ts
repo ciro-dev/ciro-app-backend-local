@@ -9,6 +9,8 @@ import type { PaymentDocument } from './schemas/payment.schema';
 export interface PaymentHandler {
   /** Such as 'wallet_top_up'. Also names the PAYMENT_PROVIDER_* setting. */
   readonly purpose: string;
+  /** Shown on the provider's payment page, such as 'Ciro wallet top-up'. */
+  readonly description: string;
   /** The provider to use when no PAYMENT_PROVIDER_* setting names one. */
   readonly defaultProvider?: string;
   /** Throws to refuse before any money moves, such as for a frozen wallet. */

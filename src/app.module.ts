@@ -79,28 +79,37 @@ const DEV_MODULES = devModules();
         REEL_REPORT_AUTOHIDE_THRESHOLD: Joi.number().default(25),
         REEL_REPORT_DAILY_LIMIT: Joi.number().default(20),
         ADMIN_API_KEY: Joi.string().optional().allow(''),
-        EDFAPAY_API_KEY: Joi.string().optional().allow(''),
-        EDFAPAY_API_BASE_URL: Joi.string()
-          .uri()
-          .default('https://app-api.edfapay.com/api/v1'),
-        // Required only with an API key. The `is` schemas need `.required()`:
-        // without it they also match a missing EDFAPAY_API_KEY. Without
-        // EdfaPay settings the server starts and top-up answers 503.
-        EDFAPAY_SUCCESS_URL: Joi.when('EDFAPAY_API_KEY', {
-          is: Joi.string().min(1).required(),
-          then: Joi.string().uri().required(),
-          otherwise: Joi.string().uri().optional().allow(''),
-        }),
-        EDFAPAY_FAILURE_URL: Joi.when('EDFAPAY_API_KEY', {
-          is: Joi.string().min(1).required(),
-          then: Joi.string().uri().required(),
-          otherwise: Joi.string().uri().optional().allow(''),
-        }),
-        EDFAPAY_WEBHOOK_SECRET: Joi.when('EDFAPAY_API_KEY', {
+        // EdfaPay Checkout. The client key turns it on; the password and the
+        // return URL are required with it. The `is` schemas need `.required()`:
+        // without it they also match a missing client key. Without EdfaPay
+        // settings the server starts and top-up answers 503. EDFAPAY_CURRENCY
+        // is not read: payments are in SAR.
+        EDFAPAY_CLIENT_KEY: Joi.string().optional().allow(''),
+        EDFAPAY_PASSWORD: Joi.when('EDFAPAY_CLIENT_KEY', {
           is: Joi.string().min(1).required(),
           then: Joi.string().min(1).required(),
           otherwise: Joi.string().optional().allow(''),
         }),
+        EDFAPAY_RETURN_URL: Joi.when('EDFAPAY_CLIENT_KEY', {
+          is: Joi.string().min(1).required(),
+          then: Joi.string()
+            .uri({ scheme: ['https'] })
+            .required(),
+          otherwise: Joi.string()
+            .uri({ scheme: ['https'] })
+            .optional()
+            .allow(''),
+        }),
+        // Empty uses the EdfaPay provider's default checkout URL.
+        EDFAPAY_PAYMENT_URL: Joi.string()
+          .uri({ scheme: ['https'] })
+          .pattern(/^https:\/\/([a-z0-9-]+\.)*edfapay\.com\//i)
+          .messages({
+            'string.pattern.base':
+              'EDFAPAY_PAYMENT_URL must be an https URL on edfapay.com',
+          })
+          .optional()
+          .allow(''),
 
         // Kids allowance (specs/026-kids-allowance-watch)
         ISSUER_PROVIDER: Joi.string().valid('stub').default('stub'),

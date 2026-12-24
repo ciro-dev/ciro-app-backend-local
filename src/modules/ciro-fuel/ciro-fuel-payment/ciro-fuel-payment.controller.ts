@@ -2,19 +2,19 @@ import {
   Body,
   Controller,
   Get,
-  Headers,
   HttpCode,
   HttpStatus,
+  Ip,
   Param,
   Post,
   Request,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
 import { IdempotencyKey } from '../../../common/decorators/idempotency-key.decorator';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { PaymentsService } from '../../payments/payments.service';
-import { readRawWebhookBody } from '../../payments/raw-webhook-body';
-import type { RawWebhookRequest } from '../../payments/raw-webhook-body';
+import { ProviderCallbackInterceptor } from '../../payments/provider-callback';
 import type { PaymentDocument } from '../../payments/schemas/payment.schema';
 import { CreateCiroFuelPaymentDto } from './dto/create-ciro-fuel-payment.dto';
 import { WALLET_TOP_UP_PURPOSE } from './wallet-top-up.handler';
@@ -49,6 +49,7 @@ export class CiroFuelPaymentController {
     @Request() req: AuthedRequest,
     @IdempotencyKey() idempotencyKey: string,
     @Body() dto: CreateCiroFuelPaymentDto,
+    @Ip() payerIp?: string,
   ) {
     const { payment } = await this.payments.start({
       userId: req.user.userId,
@@ -56,6 +57,7 @@ export class CiroFuelPaymentController {
       amountHalalas: dto.amountHalalas,
       idempotencyKey,
       email: dto.email,
+      payerIp,
     });
     return toCheckoutResponse(payment);
   }
@@ -73,18 +75,13 @@ export class CiroFuelPaymentController {
   }
 
   /**
-   * The old EdfaPay webhook path. Kept until the EdfaPay dashboard points at
-   * POST /payments/webhook/edfapay; both run the same code.
+   * The old EdfaPay callback path. Kept until the EdfaPay dashboard points
+   * at POST /payments/webhook/edfapay; both run the same code.
    */
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
-  handleWebhook(
-    @Request() req: RawWebhookRequest,
-    @Headers('x-edfapay-signature') signature?: string,
-  ) {
-    return this.payments.handleEdfaPayWebhook(
-      readRawWebhookBody(req),
-      signature,
-    );
+  @UseInterceptors(ProviderCallbackInterceptor)
+  handleWebhook(@Body() fields: Record<string, unknown>) {
+    return this.payments.handleEdfaPayCallback(fields ?? {});
   }
 }

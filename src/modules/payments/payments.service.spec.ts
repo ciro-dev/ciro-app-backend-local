@@ -2,13 +2,14 @@ import {
   BadGatewayException,
   BadRequestException,
   ConflictException,
+  Logger,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
-import { of, throwError } from 'rxjs';
 import type { ClientSession } from 'mongoose';
+import { of, throwError } from 'rxjs';
 import { WalletTopUpHandler } from '../ciro-fuel/ciro-fuel-payment/wallet-top-up.handler';
 import { UsersService } from '../users/users.service';
 import { EntryType } from '../wallet/schemas/ledger-entry.schema';
@@ -22,9 +23,10 @@ import {
 import { PaymentsRepository } from './payments.repository';
 import { PaymentsService } from './payments.service';
 import {
+  EdfaPayCallbackEvent,
+  edfaPayCardCallbackHash,
   EdfaPayProvider,
-  EdfaPayWebhookEvent,
-  edfaPayWebhookSignature,
+  edfaPayRequestHash,
 } from './providers/edfapay.provider';
 import { MockPaymentProvider } from './providers/mock.provider';
 
@@ -33,6 +35,15 @@ const paymentId = 'fbb62bdd-290f-41d4-8aae-01f7f5a00c3c';
 const orderId = '90f492bb-e1b1-4689-b011-27dc0d196b15';
 const providerTransactionId = '79c4f34b-781a-4a47-9c52-62ba4c99c8dc';
 const amountHalalas = 1250;
+const payerEmail = 'user@example.test';
+
+// The service logs what a person should see; the tests check the records.
+beforeEach(() => {
+  jest.spyOn(Logger.prototype, 'error').mockImplementation(() => undefined);
+  jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+});
+
+afterEach(() => jest.restoreAllMocks());
 
 function repositoryMock(payment: object) {
   return {
@@ -46,6 +57,7 @@ function repositoryMock(payment: object) {
     updateIntermediate: jest.fn().mockResolvedValue(payment),
     markFailed: jest.fn().mockResolvedValue(payment),
     markCompleted: jest.fn(),
+    addGatewayIdHint: jest.fn().mockResolvedValue(undefined),
   };
 }
 
@@ -60,20 +72,11 @@ function walletMock(session: ClientSession) {
   };
 }
 
-/** The ten cases of the old CiroFuelPaymentService, on the new module. */
-describe('PaymentsService: wallet top-up with EdfaPay', () => {
-  const secret = 'test-webhook-secret';
-  const redirectUrl = 'https://app.edfapay.com/pay/checkout?sessionId=test';
-  const rawBody = Buffer.from(
-    JSON.stringify({
-      orderId,
-      transactionId: providerTransactionId,
-      amount: '12.50',
-      currencyCode: 682,
-      status: 'Approved',
-      type: 'Purchase',
-    }),
-  );
+/** Wallet top-up end to end, with the real EdfaPay client and handler. */
+describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
+  const password = 'test-password';
+  const redirectUrl = 'https://pay.edfapay.com/merchant/checkout/test-session';
+  const session = { id: 'session' } as unknown as ClientSession;
   const payment = {
     _id: paymentId,
     user: ownerId,
@@ -81,8 +84,32 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
     provider: 'edfapay',
     orderId,
     amountHalalas,
+    payerEmail,
     status: PaymentStatus.INITIATING,
     redirectUrl: undefined,
+  };
+  /** A card callback, signed as EdfaPay signs it. */
+  const cardCallback = (overrides: Record<string, string> = {}) => {
+    const fields: Record<string, string> = {
+      action: 'SALE',
+      result: 'SUCCESS',
+      status: 'SETTLED',
+      order_id: orderId,
+      trans_id: providerTransactionId,
+      card: '512345****2346',
+      amount: '12.50',
+      currency: 'SAR',
+      ...overrides,
+    };
+    return {
+      ...fields,
+      hash: edfaPayCardCallbackHash(
+        payerEmail,
+        password,
+        fields.trans_id,
+        fields.card,
+      ),
+    };
   };
   const startTopUp = (amount = amountHalalas) =>
     service.start({
@@ -90,6 +117,7 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
       purpose: 'wallet_top_up',
       amountHalalas: amount,
       idempotencyKey: 'request-key',
+      payerIp: '::ffff:203.0.113.7',
     });
   let http: { post: jest.Mock };
   let payments: ReturnType<typeof repositoryMock>;
@@ -100,14 +128,12 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
     http = {
       post: jest
         .fn()
-        .mockReturnValue(of({ data: { code: 200, data: { redirectUrl } } })),
+        .mockReturnValue(of({ data: { redirect_url: redirectUrl } })),
     };
     const values: Record<string, string> = {
-      EDFAPAY_API_KEY: 'test-api-key',
-      EDFAPAY_API_BASE_URL: 'https://app-api.edfapay.com/api/v1',
-      EDFAPAY_SUCCESS_URL: 'https://client.test/payment/success',
-      EDFAPAY_FAILURE_URL: 'https://client.test/payment/failure',
-      EDFAPAY_WEBHOOK_SECRET: secret,
+      EDFAPAY_CLIENT_KEY: 'test-client-key',
+      EDFAPAY_PASSWORD: password,
+      EDFAPAY_RETURN_URL: 'https://client.test/payment/return',
     };
     const config = {
       get: jest.fn(
@@ -124,12 +150,12 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
       ...payment,
       status: PaymentStatus.COMPLETED,
     });
-    wallet = walletMock({} as ClientSession);
+    wallet = walletMock(session);
     const users = {
       findById: jest.fn().mockResolvedValue({
         _id: ownerId,
         name: 'Test User',
-        email: 'user@example.test',
+        email: payerEmail,
         phoneNumber: '+966500000000',
       }),
     };
@@ -161,24 +187,38 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
   it('creates a hosted checkout and records one payment for it', async () => {
     const result = await startTopUp();
 
-    expect(http.post).toHaveBeenCalledWith(
-      'https://app-api.edfapay.com/api/v1/payment-gateway/initiate',
-      expect.objectContaining({
-        orderId,
-        amount: '12.50',
-        currency: 'SAR',
-        customerDetails: {
-          name: 'Test User',
-          email: 'user@example.test',
-          phone: '+966500000000',
-        },
-        auth: 'N',
-      }),
-      expect.objectContaining({
-        headers: { 'X-API-KEY': 'test-api-key' },
-        timeout: 15_000,
-      }),
-    );
+    expect(http.post).toHaveBeenCalledTimes(1);
+    const [url, form, options] = http.post.mock.calls[0] as [
+      string,
+      FormData,
+      object,
+    ];
+    expect(url).toBe('https://api.edfapay.com/payment/initiate');
+    expect(options).toEqual({ timeout: 15_000 });
+    const sent = Object.fromEntries(form.entries());
+    expect(sent).toEqual({
+      action: 'SALE',
+      edfa_merchant_id: 'test-client-key',
+      order_id: orderId,
+      order_amount: '12.50',
+      order_currency: 'SAR',
+      order_description: 'Ciro wallet top-up',
+      req_token: 'N',
+      payer_first_name: 'Test',
+      payer_last_name: 'User',
+      payer_email: payerEmail,
+      payer_phone: '966500000000',
+      payer_country: 'SA',
+      payer_ip: '203.0.113.7',
+      term_url_3ds: 'https://client.test/payment/return',
+      auth: 'N',
+      recurring_init: 'N',
+      hash: edfaPayRequestHash(
+        [orderId, '12.50', 'SAR', 'Ciro wallet top-up'],
+        password,
+      ),
+    });
+    expect(Object.values(sent)).not.toContain(password);
     expect(payments.create).toHaveBeenCalledTimes(1);
     expect(payments.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -187,6 +227,7 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
         provider: 'edfapay',
         amountHalalas,
         idempotencyKey: 'request-key',
+        payerEmail,
       }),
     );
     expect(result).toMatchObject({
@@ -197,7 +238,7 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
     });
   });
 
-  it('preserves the redirect URL when the webhook completes before checkout returns', async () => {
+  it('preserves the redirect URL when a callback completes the payment before checkout returns', async () => {
     payments.markPending.mockResolvedValue(null);
     payments.attachRedirectUrl.mockResolvedValue({
       ...payment,
@@ -218,12 +259,9 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
     });
   });
 
-  it('credits the wallet once for a verified EdfaPay purchase callback', async () => {
+  it('credits the wallet once for a verified card callback', async () => {
     await expect(
-      service.handleEdfaPayWebhook(
-        rawBody,
-        edfaPayWebhookSignature(rawBody, secret),
-      ),
+      service.handleEdfaPayCallback(cardCallback()),
     ).resolves.toEqual({ status: 'processed' });
 
     expect(wallet.transfer).toHaveBeenCalledWith(
@@ -235,79 +273,79 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
         idempotencyKey: `edfapay-top-up:${paymentId}`,
         initiator: { kind: 'system' },
       },
-      expect.anything(),
+      session,
     );
     expect(payments.markCompleted).toHaveBeenCalledWith(
       paymentId,
-      'Approved',
+      'SETTLED',
       providerTransactionId,
-      expect.anything(),
+      session,
     );
   });
 
-  it('does not credit a duplicate success callback twice', async () => {
-    await service.handleEdfaPayWebhook(
-      rawBody,
-      edfaPayWebhookSignature(rawBody, secret),
-    );
+  it('does not credit a repeated success callback twice', async () => {
+    await service.handleEdfaPayCallback(cardCallback());
     payments.findByOrderId.mockResolvedValue({
       ...payment,
       status: PaymentStatus.COMPLETED,
     });
 
-    await service.handleEdfaPayWebhook(
-      rawBody,
-      edfaPayWebhookSignature(rawBody, secret),
-    );
+    await service.handleEdfaPayCallback(cardCallback());
 
     expect(wallet.transfer).toHaveBeenCalledTimes(1);
     expect(payments.markCompleted).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects callbacks with an invalid signature', async () => {
+  it('keeps the payment id of a callback with a wrong hash, without crediting', async () => {
     await expect(
-      service.handleEdfaPayWebhook(rawBody, '0'.repeat(64)),
-    ).rejects.toThrow('Invalid EdfaPay webhook signature');
-    expect(payments.findByOrderId).not.toHaveBeenCalled();
+      service.handleEdfaPayCallback({
+        ...cardCallback(),
+        hash: 'f'.repeat(32),
+      }),
+    ).resolves.toEqual({ status: 'queued' });
+
+    expect(payments.addGatewayIdHint).toHaveBeenCalledWith(
+      paymentId,
+      providerTransactionId,
+    );
     expect(wallet.transfer).not.toHaveBeenCalled();
+    expect(payments.markCompleted).not.toHaveBeenCalled();
+    expect(payments.markFailed).not.toHaveBeenCalled();
   });
 
-  it('does not credit pending callbacks', async () => {
-    const pendingBody = Buffer.from(
-      JSON.stringify({ ...JSON.parse(rawBody.toString()), status: 'Pending' }),
-    );
+  it('answers 400 for a callback that names no order', async () => {
+    await expect(
+      service.handleEdfaPayCallback({ status: 'SETTLED' }),
+    ).rejects.toThrow(new BadRequestException('Invalid EdfaPay callback'));
+    expect(payments.findByOrderId).not.toHaveBeenCalled();
+  });
 
-    await service.handleEdfaPayWebhook(
-      pendingBody,
-      edfaPayWebhookSignature(pendingBody, secret),
+  it('records a 3DS callback without crediting', async () => {
+    await service.handleEdfaPayCallback(
+      cardCallback({ result: 'REDIRECT', status: '3DS/REDIRECT' }),
     );
 
     expect(payments.updateIntermediate).toHaveBeenCalledWith(
       paymentId,
-      'Pending',
+      '3DS/REDIRECT',
       providerTransactionId,
     );
     expect(wallet.transfer).not.toHaveBeenCalled();
   });
 
-  it('rejects a provider amount mismatch before crediting', async () => {
-    const incorrectAmount = Buffer.from(
-      JSON.stringify({ ...JSON.parse(rawBody.toString()), amount: '12.49' }),
-    );
-
+  it('refuses a paid callback for another amount, without crediting', async () => {
     await expect(
-      service.handleEdfaPayWebhook(
-        incorrectAmount,
-        edfaPayWebhookSignature(incorrectAmount, secret),
-      ),
+      service.handleEdfaPayCallback(cardCallback({ amount: '12.49' })),
     ).rejects.toThrow(
       new BadRequestException('EdfaPay payment amount does not match'),
     );
     expect(wallet.transfer).not.toHaveBeenCalled();
   });
 
-  it('does not mark an uncertain EdfaPay response as failed', async () => {
-    http.post.mockReturnValueOnce(of({ data: { code: 200, data: {} } }));
+  it('does not mark a checkout page outside edfapay.com as failed', async () => {
+    http.post.mockReturnValueOnce(
+      of({ data: { redirect_url: 'https://pay.example.test/checkout' } }),
+    );
 
     await expect(startTopUp()).rejects.toThrow(
       'Unable to confirm EdfaPay checkout initialization',
@@ -315,7 +353,7 @@ describe('PaymentsService: wallet top-up with EdfaPay', () => {
 
     expect(payments.markInitiationUncertain).toHaveBeenCalledWith(
       paymentId,
-      'EdfaPay checkout response was invalid; awaiting provider notification',
+      'EdfaPay checkout page is not on edfapay.com; awaiting provider notification',
     );
     expect(payments.markInitiationFailed).not.toHaveBeenCalled();
   });
@@ -369,6 +407,7 @@ describe('PaymentsService', () => {
     amountHalalas,
     status: PaymentStatus.INITIATING,
   };
+  const edfaPayPayment = { ...basePayment, provider: 'edfapay' };
   const input = {
     userId: ownerId,
     purpose: 'test_purchase',
@@ -376,11 +415,21 @@ describe('PaymentsService', () => {
     amountHalalas,
     idempotencyKey: 'request-key',
   };
+  const fields = { order_id: orderId };
   let calls: string[];
-  let handler: { purpose: string; canStart: jest.Mock; onPaid: jest.Mock };
+  let handler: {
+    purpose: string;
+    description: string;
+    canStart: jest.Mock;
+    onPaid: jest.Mock;
+  };
   let provider: { name: string; prepare: jest.Mock; start: jest.Mock };
   let selector: { select: jest.Mock };
-  let edfaPay: { name: string; parseWebhook: jest.Mock };
+  let edfaPay: {
+    name: string;
+    callbackOrderId: jest.Mock;
+    verifyCallback: jest.Mock;
+  };
   let payments: ReturnType<typeof repositoryMock>;
   let wallet: ReturnType<typeof walletMock>;
   let service: PaymentsService;
@@ -390,16 +439,20 @@ describe('PaymentsService', () => {
     providerStatus: 'paid',
     providerTransactionId: `mock-${paymentId}`,
   };
-  const webhookEvent = (
-    overrides: Partial<EdfaPayWebhookEvent> = {},
-  ): EdfaPayWebhookEvent => ({
+  const callbackEvent = (
+    overrides: Partial<EdfaPayCallbackEvent> = {},
+  ): EdfaPayCallbackEvent => ({
     orderId,
     providerTransactionId,
-    providerStatus: 'Approved',
+    providerStatus: 'SETTLED',
+    outcome: 'paid',
     amountHalalas,
     currency: 'SAR',
-    outcome: 'paid',
     ...overrides,
+  });
+  const verified = (overrides: Partial<EdfaPayCallbackEvent> = {}) => ({
+    verified: true,
+    event: callbackEvent(overrides),
   });
 
   beforeEach(() => {
@@ -412,12 +465,13 @@ describe('PaymentsService', () => {
       };
     handler = {
       purpose: 'test_purchase',
+      description: 'Test purchase',
       canStart: jest.fn(track('canStart', undefined)),
       onPaid: jest.fn(track('onPaid', undefined)),
     };
     provider = {
       name: 'fake',
-      prepare: jest.fn(track('prepare', 'prepared')),
+      prepare: jest.fn(track('prepare', { data: 'prepared' })),
       start: jest.fn().mockResolvedValue(paidOutcome),
     };
     selector = {
@@ -428,7 +482,8 @@ describe('PaymentsService', () => {
     };
     edfaPay = {
       name: 'edfapay',
-      parseWebhook: jest.fn(() => webhookEvent()),
+      callbackOrderId: jest.fn(() => orderId),
+      verifyCallback: jest.fn(() => verified()),
     };
     payments = repositoryMock(basePayment);
     payments.create.mockImplementation(() => {
@@ -475,6 +530,7 @@ describe('PaymentsService', () => {
       expect(provider.prepare).toHaveBeenCalledWith({
         ...input,
         platform: 'ios',
+        description: 'Test purchase',
       });
       expect(provider.start).toHaveBeenCalledWith(basePayment, 'prepared');
     });
@@ -483,7 +539,7 @@ describe('PaymentsService', () => {
       await service.start({ ...input, platform: 'android' });
 
       expect(payments.create).toHaveBeenCalledWith({
-        id: expect.any(String),
+        id: expect.any(String) as string,
         userId: ownerId,
         purpose: 'test_purchase',
         referenceId: 'product-1',
@@ -491,12 +547,26 @@ describe('PaymentsService', () => {
         provider: 'fake',
         platform: 'android',
         idempotencyKey: 'request-key',
-        orderId: expect.any(String),
+        orderId: expect.any(String) as string,
+        payerEmail: undefined,
       });
       const [{ id, orderId: newOrderId }] = payments.create.mock.calls[0] as [
         { id: string; orderId: string },
       ];
       expect(newOrderId).not.toEqual(id);
+    });
+
+    it('saves the payer email the provider prepared', async () => {
+      provider.prepare.mockResolvedValue({
+        data: 'prepared',
+        payerEmail: 'payer@example.test',
+      });
+
+      await service.start(input);
+
+      expect(payments.create).toHaveBeenCalledWith(
+        expect.objectContaining({ payerEmail: 'payer@example.test' }),
+      );
     });
 
     it('creates nothing when the handler refuses', async () => {
@@ -712,24 +782,25 @@ describe('PaymentsService', () => {
     });
   });
 
-  describe('EdfaPay webhook', () => {
-    const edfaPayPayment = { ...basePayment, provider: 'edfapay' };
-
+  describe('EdfaPay callback', () => {
     beforeEach(() => {
       payments.findByOrderId.mockResolvedValue(edfaPayPayment);
     });
 
-    it('passes the raw body and signature to the EdfaPay provider', async () => {
-      const body = Buffer.from('{}');
+    it('settles a verified paid callback', async () => {
+      await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
+        status: 'processed',
+      });
 
-      await expect(
-        service.handleEdfaPayWebhook(body, 'signature'),
-      ).resolves.toEqual({ status: 'processed' });
-      expect(edfaPay.parseWebhook).toHaveBeenCalledWith(body, 'signature');
+      expect(edfaPay.callbackOrderId).toHaveBeenCalledWith(fields);
+      expect(edfaPay.verifyCallback).toHaveBeenCalledWith(
+        fields,
+        edfaPayPayment,
+      );
       expect(handler.onPaid).toHaveBeenCalledWith(edfaPayPayment, session);
       expect(payments.markCompleted).toHaveBeenCalledWith(
         paymentId,
-        'Approved',
+        'SETTLED',
         providerTransactionId,
         session,
       );
@@ -738,9 +809,10 @@ describe('PaymentsService', () => {
     it('answers 404 for an unknown order', async () => {
       payments.findByOrderId.mockResolvedValue(null);
 
-      await expect(
-        service.handleEdfaPayWebhook(Buffer.from('{}'), 'signature'),
-      ).rejects.toThrow(new NotFoundException('Payment order not found'));
+      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
+        new NotFoundException('Payment order not found'),
+      );
+      expect(edfaPay.verifyCallback).not.toHaveBeenCalled();
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
     });
 
@@ -750,66 +822,117 @@ describe('PaymentsService', () => {
         provider: 'mock',
       });
 
-      await expect(
-        service.handleEdfaPayWebhook(Buffer.from('{}'), 'signature'),
-      ).rejects.toThrow(new NotFoundException('Payment order not found'));
+      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
+        new NotFoundException('Payment order not found'),
+      );
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
       expect(payments.markFailed).not.toHaveBeenCalled();
     });
 
-    it('refuses another currency', async () => {
-      edfaPay.parseWebhook.mockReturnValue(webhookEvent({ currency: '840' }));
+    it('keeps the payment id of an unverified callback, and moves no money', async () => {
+      edfaPay.verifyCallback.mockReturnValue({
+        verified: false,
+        gatewayPaymentId: 'gateway-id-1',
+      });
 
-      await expect(
-        service.handleEdfaPayWebhook(Buffer.from('{}'), 'signature'),
-      ).rejects.toThrow(
+      await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
+        status: 'queued',
+      });
+      expect(payments.addGatewayIdHint).toHaveBeenCalledWith(
+        paymentId,
+        'gateway-id-1',
+      );
+      expect(wallet.runInTransaction).not.toHaveBeenCalled();
+      expect(payments.markFailed).not.toHaveBeenCalled();
+      expect(payments.updateIntermediate).not.toHaveBeenCalled();
+    });
+
+    it('answers 400 for an unverified callback that names no payment id', async () => {
+      edfaPay.verifyCallback.mockReturnValue({ verified: false });
+
+      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
+        new BadRequestException(
+          'EdfaPay callback could not be verified and names no payment id',
+        ),
+      );
+      expect(payments.addGatewayIdHint).not.toHaveBeenCalled();
+    });
+
+    it('refuses another currency', async () => {
+      edfaPay.verifyCallback.mockReturnValue(verified({ currency: 'USD' }));
+
+      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
         new BadRequestException('EdfaPay payment currency does not match'),
       );
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
     });
 
-    it('refuses an amount that is not a valid SAR amount', async () => {
-      edfaPay.parseWebhook.mockReturnValue(
-        webhookEvent({ amountHalalas: null }),
-      );
+    it('refuses an amount it could not read', async () => {
+      edfaPay.verifyCallback.mockReturnValue(verified({ amountHalalas: null }));
 
-      await expect(
-        service.handleEdfaPayWebhook(Buffer.from('{}'), 'signature'),
-      ).rejects.toThrow(
+      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
         new BadRequestException('EdfaPay payment amount does not match'),
       );
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
     });
 
-    it('marks a failed payment failed, without the handler', async () => {
-      edfaPay.parseWebhook.mockReturnValue(
-        webhookEvent({ outcome: 'failed', providerStatus: 'Declined' }),
+    it('marks a declined payment failed, without the handler', async () => {
+      edfaPay.verifyCallback.mockReturnValue(
+        verified({ outcome: 'failed', providerStatus: 'DECLINED' }),
       );
 
-      await service.handleEdfaPayWebhook(Buffer.from('{}'), 'signature');
+      await service.handleEdfaPayCallback(fields);
 
       expect(payments.markFailed).toHaveBeenCalledWith(
         paymentId,
-        'Declined',
+        'DECLINED',
         providerTransactionId,
       );
       expect(wallet.runInTransaction).not.toHaveBeenCalled();
       expect(handler.onPaid).not.toHaveBeenCalled();
     });
 
-    it('refuses a status it does not know', async () => {
-      edfaPay.parseWebhook.mockReturnValue(
-        webhookEvent({ outcome: 'unsupported', providerStatus: 'Odd' }),
+    it('records a 3DS callback', async () => {
+      edfaPay.verifyCallback.mockReturnValue(
+        verified({ outcome: 'pending', providerStatus: '3DS/REDIRECT' }),
       );
 
-      await expect(
-        service.handleEdfaPayWebhook(Buffer.from('{}'), 'signature'),
-      ).rejects.toThrow(
-        new BadRequestException('Unsupported EdfaPay payment status'),
+      await service.handleEdfaPayCallback(fields);
+
+      expect(payments.updateIntermediate).toHaveBeenCalledWith(
+        paymentId,
+        '3DS/REDIRECT',
+        providerTransactionId,
+      );
+      expect(wallet.runInTransaction).not.toHaveBeenCalled();
+    });
+
+    it('logs a refund, and changes nothing', async () => {
+      edfaPay.verifyCallback.mockReturnValue(
+        verified({ outcome: 'refund', providerStatus: 'REFUND' }),
+      );
+
+      await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
+        status: 'processed',
+      });
+      expect(payments.markFailed).not.toHaveBeenCalled();
+      expect(payments.markCompleted).not.toHaveBeenCalled();
+      expect(payments.updateIntermediate).not.toHaveBeenCalled();
+    });
+
+    it('keeps the payment id of a status it does not know', async () => {
+      edfaPay.verifyCallback.mockReturnValue(
+        verified({ outcome: 'unsupported', providerStatus: 'ODD' }),
+      );
+
+      await expect(service.handleEdfaPayCallback(fields)).resolves.toEqual({
+        status: 'queued',
+      });
+      expect(payments.addGatewayIdHint).toHaveBeenCalledWith(
+        paymentId,
+        providerTransactionId,
       );
       expect(payments.markFailed).not.toHaveBeenCalled();
-      expect(payments.updateIntermediate).not.toHaveBeenCalled();
-      expect(wallet.runInTransaction).not.toHaveBeenCalled();
     });
 
     it('answers 409 when a success arrives for a failed payment', async () => {
@@ -818,9 +941,7 @@ describe('PaymentsService', () => {
         status: PaymentStatus.FAILED,
       });
 
-      await expect(
-        service.handleEdfaPayWebhook(Buffer.from('{}'), 'signature'),
-      ).rejects.toThrow(
+      await expect(service.handleEdfaPayCallback(fields)).rejects.toThrow(
         new ConflictException('Payment order has already failed'),
       );
       expect(handler.onPaid).not.toHaveBeenCalled();
