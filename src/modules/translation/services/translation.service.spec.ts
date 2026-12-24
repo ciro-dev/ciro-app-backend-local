@@ -137,4 +137,22 @@ describe('TranslationService', () => {
     expect(result).toEqual({ text: '[Hello there]', targetLanguage: 'fr-FR' });
     expect(translateTextMock).toHaveBeenCalledTimes(2);
   });
+
+  it('sends the Translation LLM short codes, which are all it takes', async () => {
+    await service.translate('hello', 'ar-EG', 'en-US', 'translation-llm');
+    expect(translateTextMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetLanguageCode: 'ar',
+        sourceLanguageCode: 'en',
+        model: expect.stringMatching(
+          /\/models\/general\/translation-llm$/,
+        ) as unknown,
+      }),
+    );
+
+    await service.translate('hello', 'ar-EG', 'en-US');
+    const [request] = translateTextMock.mock.calls[1] as [object];
+    expect(request).toMatchObject({ targetLanguageCode: 'ar-EG' });
+    expect(request).not.toHaveProperty('model');
+  });
 });

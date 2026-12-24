@@ -68,19 +68,12 @@ export class CaptionDispatchService {
 
     const data = new TextEncoder().encode(JSON.stringify(payload));
 
-    this.logger.debug(
-      `[publishData] speaker=${input.speakerId} type=${input.type} topic=${CAPTION_DATA_TOPIC} destinations=${JSON.stringify(input.listenerIdentities)} bytes=${data.length}`,
-    );
-
     try {
       await localParticipant.publishData(data, {
         reliable: input.type === 'final',
         destination_identities: input.listenerIdentities,
         topic: CAPTION_DATA_TOPIC,
       });
-      this.logger.debug(
-        `[publishData] OK — speaker=${input.speakerId} type=${input.type}`,
-      );
     } catch (error) {
       this.logger.error(
         `Failed to publish caption for speaker ${input.speakerId}: ${(error as Error).message}`,

@@ -220,6 +220,7 @@ describe('TranslationGateway', () => {
         'speaker-1',
         'listener-1',
         'es',
+        'captions',
       );
 
       expect(mockSocket.emit).toHaveBeenCalledWith('translation:subscribed', {
@@ -227,6 +228,7 @@ describe('TranslationGateway', () => {
         speakerId: payload.speakerId,
         targetLanguage: 'es',
         remainingSeconds: 90,
+        mode: 'captions',
       });
     });
 
@@ -266,6 +268,87 @@ describe('TranslationGateway', () => {
         reason: 'service_outage',
         transient: true,
       });
+    });
+  });
+
+  describe('modes and reconnects', () => {
+    const roomId = '6b29375600000000000000aa';
+    const payload = { roomId, speakerId: 'speaker-1', targetLanguage: 'es' };
+    const socket = (id: string) =>
+      ({
+        id,
+        user: { userId: 'listener-1', phoneNumber: '+1' },
+        emit: jest.fn(),
+      }) as unknown as AuthenticatedSocket;
+    let unsubscribe: jest.Mock;
+
+    beforeEach(() => {
+      (chatRoomsRepository.findOne as jest.Mock).mockResolvedValue({});
+      unsubscribe = jest.fn().mockResolvedValue(undefined);
+      translationManagerService.unsubscribe = unsubscribe;
+      (translationManagerService.subscribe as jest.Mock).mockResolvedValue({
+        status: 'subscribed',
+        targetLanguage: 'es',
+        remainingSeconds: 90,
+        voiceIdentity: 'translation-voice:speaker-1:es',
+        model: 'google-plus',
+      });
+    });
+
+    it.each(['handleSubscribe', 'handleChangeLanguage'] as const)(
+      'passes voice mode on and returns its fields: %s',
+      async (handler) => {
+        const client = socket('s1');
+        await gateway[handler](client, { ...payload, mode: 'voice' });
+        expect(translationManagerService.subscribe).toHaveBeenCalledWith(
+          roomId,
+          'speaker-1',
+          'listener-1',
+          'es',
+          'voice',
+        );
+        expect(client.emit).toHaveBeenCalledWith('translation:subscribed', {
+          roomId,
+          speakerId: 'speaker-1',
+          targetLanguage: 'es',
+          remainingSeconds: 90,
+          mode: 'voice',
+          voiceIdentity: 'translation-voice:speaker-1:es',
+          model: 'google-plus',
+        });
+      },
+    );
+
+    it('says nothing about a request that a newer one replaced', async () => {
+      (translationManagerService.subscribe as jest.Mock).mockResolvedValue({
+        status: 'superseded',
+      });
+      const client = socket('s1');
+      await gateway.handleSubscribe(client, payload);
+      expect(client.emit).not.toHaveBeenCalled();
+    });
+
+    it('ends the subscription when its socket disconnects', async () => {
+      const client = socket('s1');
+      await gateway.handleSubscribe(client, payload);
+      await gateway.handleDisconnect(client);
+      expect(unsubscribe).toHaveBeenCalledWith(
+        roomId,
+        'speaker-1',
+        'listener-1',
+        'left_call',
+      );
+    });
+
+    it('keeps the new socket subscribed when the old one disconnects late', async () => {
+      const old = socket('s1');
+      const current = socket('s2');
+      await gateway.handleSubscribe(old, payload);
+      await gateway.handleSubscribe(current, payload);
+      await gateway.handleDisconnect(old);
+      expect(unsubscribe).not.toHaveBeenCalled();
+      await gateway.handleDisconnect(current);
+      expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
   });
 

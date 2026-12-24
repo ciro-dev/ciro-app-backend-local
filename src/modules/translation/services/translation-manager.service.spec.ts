@@ -1,14 +1,19 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { TranslationManagerService } from './translation-manager.service';
+import { OpsAlertService } from '../../../common/ops-alert/ops-alert.service';
+import { AiServiceRouter } from '../../ai-services/ai-service-router.service';
+import { GoogleEngine } from '../engines/google/google.engine';
+import type { GoogleVoiceService } from '../engines/google/google-voice.service';
 import {
-  SpeechPipelineService,
-  type SpeechPipelineCallbacks,
-  type OpenPipelineHandle,
-} from './speech-pipeline.service';
+  fakeSpeechClient,
+  type FakeSttStream,
+} from '../engines/testing/fake-stt';
+import { TranslationEngines } from '../engines/translation-engines';
+import { SpeakerAudioService } from './speaker-audio.service';
 import { TranslationStateService } from './translation-state.service';
-import { TranslationService } from './translation.service';
+import type { TranslationService } from './translation.service';
 import { CaptionDispatchService } from './caption-dispatch.service';
-import { SpeakerLanguageCache } from './language-detection.util';
+import { VoicePublisherService } from './voice-publisher.service';
 import { UsersRepository } from '../../users/users.repository';
 import {
   BillingTickerService,
@@ -33,15 +38,15 @@ const config: TranslationConfig = {
   workerRole: 'translation-worker',
 };
 
+/** The Google engine throttles per session and target language. */
+const throttleKey = (language: string) =>
+  expect.stringMatching(new RegExp(`:${language}$`)) as unknown as string;
+
 describe('TranslationManagerService', () => {
   let service: TranslationManagerService;
-  let speechPipelineService: {
-    open: jest.Mock<
-      Promise<OpenPipelineHandle>,
-      [string, string, SpeechPipelineCallbacks]
-    >;
-    close: jest.Mock;
-  };
+  let sttStreams: FakeSttStream[];
+  let speakerAudioService: { open: jest.Mock };
+  let closeAudio: jest.Mock;
   let translationStateService: {
     addSubscriber: jest.Mock;
     removeSubscriber: jest.Mock;
@@ -56,7 +61,6 @@ describe('TranslationManagerService', () => {
     clearPending: jest.Mock;
   };
   let captionDispatchService: { dispatch: jest.Mock };
-  let speakerLanguageCache: { clear: jest.Mock };
   let usersRepository: { getTranslationBalanceSeconds: jest.Mock };
   let billingTickerService: {
     hasSession: jest.Mock;
@@ -70,17 +74,12 @@ describe('TranslationManagerService', () => {
   };
 
   beforeEach(async () => {
-    speechPipelineService = {
-      open: jest
-        .fn<
-          Promise<OpenPipelineHandle>,
-          [string, string, SpeechPipelineCallbacks]
-        >()
-        .mockResolvedValue({
-          livekitRoom: {},
-        } as unknown as OpenPipelineHandle),
-      close: jest.fn().mockResolvedValue(undefined),
+    closeAudio = jest.fn().mockResolvedValue(undefined);
+    speakerAudioService = {
+      open: jest.fn().mockResolvedValue({ livekitRoom: {}, close: closeAudio }),
     };
+    const speech = fakeSpeechClient();
+    sttStreams = speech.streams;
     translationStateService = {
       addSubscriber: jest.fn().mockResolvedValue(1),
       removeSubscriber: jest.fn().mockResolvedValue(0),
@@ -99,7 +98,6 @@ describe('TranslationManagerService', () => {
     captionDispatchService = {
       dispatch: jest.fn().mockResolvedValue(undefined),
     };
-    speakerLanguageCache = { clear: jest.fn() };
     usersRepository = {
       getTranslationBalanceSeconds: jest.fn().mockResolvedValue(120),
     };
@@ -116,11 +114,35 @@ describe('TranslationManagerService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TranslationManagerService,
-        { provide: SpeechPipelineService, useValue: speechPipelineService },
+        { provide: SpeakerAudioService, useValue: speakerAudioService },
+        { provide: VoicePublisherService, useValue: {} },
+        {
+          provide: TranslationEngines,
+          useValue: {
+            for: () =>
+              new GoogleEngine(
+                speech.client,
+                config,
+                translationService as unknown as TranslationService,
+                {} as GoogleVoiceService,
+              ),
+          },
+        },
+        {
+          provide: AiServiceRouter,
+          useValue: {
+            resolve: (service: string) =>
+              Promise.resolve({
+                service,
+                option: 'google-standard',
+                fallback: null,
+                isTestUser: false,
+              }),
+          },
+        },
+        { provide: OpsAlertService, useValue: { alert: jest.fn() } },
         { provide: TranslationStateService, useValue: translationStateService },
-        { provide: TranslationService, useValue: translationService },
         { provide: CaptionDispatchService, useValue: captionDispatchService },
-        { provide: SpeakerLanguageCache, useValue: speakerLanguageCache },
         { provide: UsersRepository, useValue: usersRepository },
         { provide: BillingTickerService, useValue: billingTickerService },
         { provide: TRANSLATION_CONFIG, useValue: config },
@@ -130,8 +152,19 @@ describe('TranslationManagerService', () => {
     service = module.get(TranslationManagerService);
   });
 
-  function pipelineCallbacks(): SpeechPipelineCallbacks {
-    return speechPipelineService.open.mock.calls[0][2];
+  afterEach(() => service.onModuleDestroy());
+
+  /** Drives the first pipeline as Speech-to-Text would. */
+  function pipelineCallbacks() {
+    const [stream] = sttStreams;
+    return {
+      onTranscript: (result: {
+        text: string;
+        isFinal: boolean;
+        sourceLanguage: string;
+      }) => stream.hear(result.text, result.isFinal, result.sourceLanguage),
+      breakDown: () => stream.emit('error', new Error('boom')),
+    };
   }
 
   it('opens exactly one pipeline for the first subscriber and reuses it for a second listener (FR-008, FR-010)', async () => {
@@ -146,7 +179,7 @@ describe('TranslationManagerService', () => {
       targetLanguage: 'es',
       remainingSeconds: 120,
     });
-    expect(speechPipelineService.open).toHaveBeenCalledTimes(1);
+    expect(speakerAudioService.open).toHaveBeenCalledTimes(1);
     expect(translationStateService.addSubscriber).toHaveBeenCalledWith(
       'room1',
       'speakerA',
@@ -165,7 +198,7 @@ describe('TranslationManagerService', () => {
       targetLanguage: 'fr',
       remainingSeconds: 120,
     });
-    expect(speechPipelineService.open).toHaveBeenCalledTimes(1);
+    expect(speakerAudioService.open).toHaveBeenCalledTimes(1);
   });
 
   it('translates and dispatches a final transcript to the subscribed listener', async () => {
@@ -179,10 +212,11 @@ describe('TranslationManagerService', () => {
     await flushPromises();
 
     expect(translationService.translateFinal).toHaveBeenCalledWith(
-      'room1:speakerA:es',
+      throttleKey('es'),
       'Hello',
       'es',
       'en-US',
+      'nmt',
     );
     expect(captionDispatchService.dispatch).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -218,11 +252,12 @@ describe('TranslationManagerService', () => {
       2,
     );
     expect(translationService.scheduleInterimTranslation).toHaveBeenCalledWith(
-      'room1:speakerA:es',
+      throttleKey('es'),
       'Hello',
       'es',
       'en-US',
       expect.any(Function),
+      'nmt',
     );
 
     // Segment finalizes: 'fr' (listener2) is still excluded from this segment's final.
@@ -234,10 +269,11 @@ describe('TranslationManagerService', () => {
     await flushPromises();
     expect(translationService.translateFinal).toHaveBeenCalledTimes(1);
     expect(translationService.translateFinal).toHaveBeenCalledWith(
-      'room1:speakerA:es',
+      throttleKey('es'),
       'Hello there',
       'es',
       'en-US',
+      'nmt',
     );
 
     // Next segment: listener2's 'fr' target is now active.
@@ -249,10 +285,11 @@ describe('TranslationManagerService', () => {
     });
     await flushPromises();
     expect(translationService.translateFinal).toHaveBeenCalledWith(
-      'room1:speakerA:fr',
+      throttleKey('fr'),
       'New segment',
       'fr',
       'en-US',
+      'nmt',
     );
   });
 
@@ -267,7 +304,7 @@ describe('TranslationManagerService', () => {
     };
     service.setEventHandler(eventHandler);
 
-    callbacks.onError('service_outage');
+    callbacks.breakDown();
     await flushPromises();
 
     expect(eventHandler.onTranslationUnavailable).toHaveBeenCalledWith(
@@ -279,7 +316,7 @@ describe('TranslationManagerService', () => {
         transient: true,
       },
     );
-    expect(speechPipelineService.close).toHaveBeenCalledTimes(1);
+    expect(closeAudio).toHaveBeenCalledTimes(1);
     expect(translationStateService.deleteSubscriptions).toHaveBeenCalledWith(
       'room1',
       'speakerA',
@@ -287,7 +324,7 @@ describe('TranslationManagerService', () => {
 
     // Pipeline was torn down — a fresh subscribe opens a new one.
     await service.subscribe('room1', 'speakerA', 'listener1', 'es');
-    expect(speechPipelineService.open).toHaveBeenCalledTimes(2);
+    expect(speakerAudioService.open).toHaveBeenCalledTimes(2);
   });
 
   describe('idle teardown (FR-009, T029/T030/T035)', () => {
@@ -299,32 +336,35 @@ describe('TranslationManagerService', () => {
       jest.useRealTimers();
     });
 
+    /** A speaker who says nothing for 10 seconds ends the pipeline too. */
+    const hearSomething = () =>
+      pipelineCallbacks().onTranscript({
+        text: 'Hi',
+        isFinal: true,
+        sourceLanguage: 'en-US',
+      });
+
     it('tears down the pipeline after the idle grace window once the last subscriber unsubscribes', async () => {
       await service.subscribe('room1', 'speakerA', 'listener1', 'es');
+      hearSomething();
 
       await service.unsubscribe('room1', 'speakerA', 'listener1');
 
-      expect(speechPipelineService.close).not.toHaveBeenCalled();
+      expect(closeAudio).not.toHaveBeenCalled();
 
       await jest.advanceTimersByTimeAsync(config.idleGraceMs);
 
-      expect(speechPipelineService.close).toHaveBeenCalledWith(
-        'room1',
-        'speakerA',
-      );
+      expect(closeAudio).toHaveBeenCalledTimes(1);
       expect(translationStateService.deleteSubscriptions).toHaveBeenCalledWith(
         'room1',
         'speakerA',
       );
       expect(translationStateService.releaseOwnership).toHaveBeenCalled();
-      expect(speakerLanguageCache.clear).toHaveBeenCalledWith(
-        'room1',
-        'speakerA',
-      );
     });
 
     it('cancels the pending teardown if a listener re-subscribes within the grace window', async () => {
       await service.subscribe('room1', 'speakerA', 'listener1', 'es');
+      hearSomething();
 
       await service.unsubscribe('room1', 'speakerA', 'listener1');
 
@@ -333,19 +373,20 @@ describe('TranslationManagerService', () => {
 
       await jest.advanceTimersByTimeAsync(config.idleGraceMs);
 
-      expect(speechPipelineService.close).not.toHaveBeenCalled();
-      expect(speechPipelineService.open).toHaveBeenCalledTimes(1);
+      expect(closeAudio).not.toHaveBeenCalled();
+      expect(speakerAudioService.open).toHaveBeenCalledTimes(1);
     });
 
     it('does not tear down if the refcount is no longer zero when the grace timer fires', async () => {
       await service.subscribe('room1', 'speakerA', 'listener1', 'es');
+      hearSomething();
 
       await service.unsubscribe('room1', 'speakerA', 'listener1');
 
       translationStateService.getRefCount.mockResolvedValue(1);
       await jest.advanceTimersByTimeAsync(config.idleGraceMs);
 
-      expect(speechPipelineService.close).not.toHaveBeenCalled();
+      expect(closeAudio).not.toHaveBeenCalled();
     });
   });
 
@@ -365,7 +406,7 @@ describe('TranslationManagerService', () => {
         reason: 'insufficient_credits',
       });
       expect(translationStateService.addSubscriber).not.toHaveBeenCalled();
-      expect(speechPipelineService.open).not.toHaveBeenCalled();
+      expect(speakerAudioService.open).not.toHaveBeenCalled();
       expect(billingTickerService.start).not.toHaveBeenCalled();
     });
 
@@ -499,10 +540,11 @@ describe('TranslationManagerService', () => {
 
       expect(translationService.translateFinal).toHaveBeenCalledTimes(1);
       expect(translationService.translateFinal).toHaveBeenCalledWith(
-        'room1:speakerA:es',
+        throttleKey('es'),
         'Hello',
         'es',
         'en-US',
+        'nmt',
       );
       expect(captionDispatchService.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -524,16 +566,18 @@ describe('TranslationManagerService', () => {
 
       expect(translationService.translateFinal).toHaveBeenCalledTimes(2);
       expect(translationService.translateFinal).toHaveBeenCalledWith(
-        'room1:speakerA:es',
+        throttleKey('es'),
         'Hello',
         'es',
         'en-US',
+        'nmt',
       );
       expect(translationService.translateFinal).toHaveBeenCalledWith(
-        'room1:speakerA:fr',
+        throttleKey('fr'),
         'Hello',
         'fr',
         'en-US',
+        'nmt',
       );
       expect(captionDispatchService.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({ listenerIdentities: ['listener1'] }),
@@ -551,7 +595,7 @@ describe('TranslationManagerService', () => {
       await service.subscribe('room1', 'speakerA', 'listener1', 'fr');
 
       expect(translationService.clearPending).toHaveBeenCalledWith(
-        'room1:speakerA:es',
+        throttleKey('es'),
       );
 
       pipelineCallbacks().onTranscript({
@@ -563,10 +607,11 @@ describe('TranslationManagerService', () => {
 
       expect(translationService.translateFinal).toHaveBeenCalledTimes(1);
       expect(translationService.translateFinal).toHaveBeenCalledWith(
-        'room1:speakerA:fr',
+        throttleKey('fr'),
         'Hello',
         'fr',
         'en-US',
+        'nmt',
       );
       expect(captionDispatchService.dispatch).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -582,7 +627,7 @@ describe('TranslationManagerService', () => {
       await service.unsubscribe('room1', 'speakerA', 'listener1');
 
       expect(translationService.clearPending).toHaveBeenCalledWith(
-        'room1:speakerA:es',
+        throttleKey('es'),
       );
 
       pipelineCallbacks().onTranscript({
@@ -594,10 +639,11 @@ describe('TranslationManagerService', () => {
 
       expect(translationService.translateFinal).toHaveBeenCalledTimes(1);
       expect(translationService.translateFinal).toHaveBeenCalledWith(
-        'room1:speakerA:fr',
+        throttleKey('fr'),
         'Hello',
         'fr',
         'en-US',
+        'nmt',
       );
     });
   });

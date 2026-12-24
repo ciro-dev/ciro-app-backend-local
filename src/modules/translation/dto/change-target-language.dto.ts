@@ -1,9 +1,16 @@
-import { IsNotEmpty, IsString, Matches } from 'class-validator';
-import { BCP47_PATTERN } from './subscribe-translation.dto';
-
-/** A ChatRoom ObjectId, or a 1-to-1 LiveKit call room `call_<callerId>_<receiverId>`. */
-export const TRANSLATION_ROOM_ID_PATTERN =
-  /^(call_[a-f0-9]{24}_[a-f0-9]{24}|[a-f0-9]{24})$/i;
+import {
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+} from 'class-validator';
+import {
+  BCP47_PATTERN,
+  TRANSLATION_MODES,
+  TRANSLATION_ROOM_ID_PATTERN,
+  type TranslationMode,
+} from './translation-fields';
 
 export class ChangeTargetLanguageDto {
   /** Chat room (call) the speaker and listener share. */
@@ -25,4 +32,9 @@ export class ChangeTargetLanguageDto {
     message: 'targetLanguage must be a valid BCP-47 language code',
   })
   targetLanguage: string;
+
+  /** Switches between text and voice during the call. Left out: `captions`. */
+  @IsOptional()
+  @IsIn(TRANSLATION_MODES)
+  mode?: TranslationMode;
 }

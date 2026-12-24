@@ -1,5 +1,5 @@
 import { IsNotEmpty, IsString, Matches } from 'class-validator';
-import { TRANSLATION_ROOM_ID_PATTERN } from './change-target-language.dto';
+import { TRANSLATION_ROOM_ID_PATTERN } from './translation-fields';
 
 export class UnsubscribeTranslationDto {
   /** Chat room (call) the speaker and listener share. */

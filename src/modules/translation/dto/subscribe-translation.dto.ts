@@ -1,8 +1,16 @@
-import { IsNotEmpty, IsString, Matches } from 'class-validator';
-import { TRANSLATION_ROOM_ID_PATTERN } from './change-target-language.dto';
-
-/** BCP-47-ish language tag, e.g. `en`, `en-US`, `zh-Hans-CN`. */
-export const BCP47_PATTERN = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})*$/;
+import {
+  IsIn,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  Matches,
+} from 'class-validator';
+import {
+  BCP47_PATTERN,
+  TRANSLATION_MODES,
+  TRANSLATION_ROOM_ID_PATTERN,
+  type TranslationMode,
+} from './translation-fields';
 
 export class SubscribeTranslationDto {
   /** Chat room (call) the speaker and listener share. */
@@ -24,4 +32,9 @@ export class SubscribeTranslationDto {
     message: 'targetLanguage must be a valid BCP-47 language code',
   })
   targetLanguage: string;
+
+  /** Left out by app versions without voice mode: `captions`. */
+  @IsOptional()
+  @IsIn(TRANSLATION_MODES)
+  mode?: TranslationMode;
 }

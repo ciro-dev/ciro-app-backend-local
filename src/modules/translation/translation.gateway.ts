@@ -14,6 +14,7 @@ import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import { ChatRoomsRepository } from '../chat/chat-rooms.repository';
 import { SubscribeTranslationDto } from './dto/subscribe-translation.dto';
+import type { TranslationMode } from './dto/translation-fields';
 import { ChangeTargetLanguageDto } from './dto/change-target-language.dto';
 import { UnsubscribeTranslationDto } from './dto/unsubscribe-translation.dto';
 import {
@@ -84,6 +85,8 @@ export class TranslationGateway
   server: Server;
 
   private readonly logger = new Logger(TranslationGateway.name);
+  /** The socket that asked last, per (user, room, speaker). */
+  private readonly owners = new Map<string, string>();
 
   constructor(
     private readonly jwtService: JwtService,
@@ -131,6 +134,10 @@ export class TranslationGateway
 
     const userId = client.user.userId;
     for (const key of client.translationSubscriptions) {
+      // The app reconnects before the server notices that the old socket is
+      // gone. That late disconnect must not end the new socket's subscription.
+      if (this.owners.get(`${userId}:${key}`) !== client.id) continue;
+      this.owners.delete(`${userId}:${key}`);
       const [roomId, speakerId] = key.split(':');
       await this.translationManagerService.unsubscribe(
         roomId,
@@ -178,6 +185,7 @@ export class TranslationGateway
       payload.roomId,
       payload.speakerId,
       payload.targetLanguage,
+      payload.mode ?? 'captions',
     );
   }
 
@@ -192,6 +200,7 @@ export class TranslationGateway
       payload.roomId,
       payload.speakerId,
       payload.targetLanguage,
+      payload.mode ?? 'captions',
     );
   }
 
@@ -204,13 +213,15 @@ export class TranslationGateway
   ) {
     if (!client.user) return;
 
+    this.release(
+      client,
+      client.user.userId,
+      this.subscriptionKey(payload.roomId, payload.speakerId),
+    );
     await this.translationManagerService.unsubscribe(
       payload.roomId,
       payload.speakerId,
       client.user.userId,
-    );
-    client.translationSubscriptions?.delete(
-      this.subscriptionKey(payload.roomId, payload.speakerId),
     );
 
     client.emit('translation:unsubscribed', {
@@ -225,6 +236,7 @@ export class TranslationGateway
     roomId: string,
     speakerId: string,
     targetLanguage: string,
+    mode: TranslationMode,
   ): Promise<void> {
     if (!client.user) {
       client.emit('translation:denied', {
@@ -245,28 +257,38 @@ export class TranslationGateway
       return;
     }
 
+    // Before the wait, so a disconnect during it ends the subscription too.
+    const { userId } = client.user;
+    const key = this.subscriptionKey(roomId, speakerId);
+    (client.translationSubscriptions ??= new Set()).add(key);
+    this.owners.set(`${userId}:${key}`, client.id);
+
     const result = await this.translationManagerService.subscribe(
       roomId,
       speakerId,
-      client.user.userId,
+      userId,
       targetLanguage,
+      mode,
     );
-
-    this.logger.debug(result, 'result');
+    if (result.status === 'denied' || result.status === 'unavailable') {
+      this.release(client, userId, key);
+    }
 
     // Server -> client event shapes below are load-bearing client contracts
     // (contracts/socket-events.md, Constitution IV) — coordinate with the
     // Flutter app before changing event names or payload fields.
     switch (result.status) {
       case 'subscribed':
-        (client.translationSubscriptions ??= new Set()).add(
-          this.subscriptionKey(roomId, speakerId),
-        );
         client.emit('translation:subscribed', {
           roomId,
           speakerId,
           targetLanguage: result.targetLanguage,
           remainingSeconds: result.remainingSeconds,
+          mode,
+          ...(result.voiceIdentity
+            ? { voiceIdentity: result.voiceIdentity }
+            : {}),
+          ...(result.model ? { model: result.model } : {}),
         });
         break;
       case 'denied':
@@ -284,6 +306,18 @@ export class TranslationGateway
           transient: result.transient,
         });
         break;
+    }
+  }
+
+  /** Forgets a subscription, unless a newer socket of the user holds it. */
+  private release(
+    client: AuthenticatedSocket,
+    userId: string,
+    key: string,
+  ): void {
+    client.translationSubscriptions?.delete(key);
+    if (this.owners.get(`${userId}:${key}`) === client.id) {
+      this.owners.delete(`${userId}:${key}`);
     }
   }
 

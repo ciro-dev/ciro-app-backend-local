@@ -24,7 +24,9 @@
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
     "@google-cloud/speech": "^7.3.2",
+    "@google-cloud/text-to-speech": "^7.3.1",
     "@google-cloud/translate": "^9.4.2",
+    "@google/genai": "^3.12.0",
     "@livekit/agents": "^1.4.5",
     "@livekit/rtc-node": "^0.13.29",
     "@nestjs/axios": "^4.0.1",

@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { v3 } from '@google-cloud/translate';
+import { baseLanguage, isSameLanguage } from '../engines/languages';
+import type { GoogleTranslationModel } from '../engines/model-options';
 import { GOOGLE_TRANSLATE_CLIENT } from '../providers/google-translate.provider';
 import { TRANSLATION_CONFIG } from '../translation.config';
 import type { TranslationConfig } from '../translation.config';
@@ -47,33 +49,29 @@ export class TranslationService {
     return `projects/${projectId}/locations/global`;
   }
 
-  /** True when two BCP-47 codes share the same base language (FR-012). */
-  private isSameLanguage(
-    sourceLanguage: string,
-    targetLanguage: string,
-  ): boolean {
-    return (
-      sourceLanguage.split('-')[0].toLowerCase() ===
-      targetLanguage.split('-')[0].toLowerCase()
-    );
-  }
-
   /** Translates `text` to `targetLanguage`, with same-language passthrough. */
   async translate(
     text: string,
     targetLanguage: string,
     sourceLanguage?: string,
+    model: GoogleTranslationModel = 'nmt',
   ): Promise<TranslationResult> {
-    if (sourceLanguage && this.isSameLanguage(sourceLanguage, targetLanguage)) {
+    if (sourceLanguage && isSameLanguage(sourceLanguage, targetLanguage)) {
       return { text, targetLanguage };
     }
 
+    const isLlm = model === 'translation-llm';
+    // The Translation LLM refuses most codes with a region, such as `ar-EG`.
+    const code = isLlm ? baseLanguage : (language: string) => language;
     const [response] = await this.translateClient.translateText({
       parent: this.parent,
       contents: [text],
       mimeType: 'text/plain',
-      targetLanguageCode: targetLanguage,
-      ...(sourceLanguage ? { sourceLanguageCode: sourceLanguage } : {}),
+      targetLanguageCode: code(targetLanguage),
+      ...(sourceLanguage ? { sourceLanguageCode: code(sourceLanguage) } : {}),
+      ...(isLlm
+        ? { model: `${this.parent}/models/general/translation-llm` }
+        : {}),
     });
 
     const translatedText = response.translations?.[0]?.translatedText ?? text;
@@ -86,11 +84,12 @@ export class TranslationService {
     text: string,
     targetLanguage: string,
     sourceLanguage?: string,
+    model?: GoogleTranslationModel,
   ): Promise<TranslationResult> {
     this.clearPending(key);
     this.lastTranslatedText.set(key, text);
     this.lastTranslationAt.set(key, Date.now());
-    return this.translate(text, targetLanguage, sourceLanguage);
+    return this.translate(text, targetLanguage, sourceLanguage, model);
   }
 
   /**
@@ -105,6 +104,7 @@ export class TranslationService {
     targetLanguage: string,
     sourceLanguage: string | undefined,
     onResult: (result: TranslationResult) => void,
+    model?: GoogleTranslationModel,
   ): void {
     if (this.lastTranslatedText.get(key) === text) {
       return;
@@ -114,8 +114,16 @@ export class TranslationService {
     const minIntervalMs = 1000 / this.config.interimRatePerSec;
     const elapsed = Date.now() - (this.lastTranslationAt.get(key) ?? 0);
 
+    const run = () =>
+      this.runInterimTranslation(
+        key,
+        targetLanguage,
+        sourceLanguage,
+        onResult,
+        model,
+      );
     if (elapsed >= minIntervalMs) {
-      this.runInterimTranslation(key, targetLanguage, sourceLanguage, onResult);
+      run();
       return;
     }
 
@@ -123,10 +131,7 @@ export class TranslationService {
       return;
     }
 
-    const timer = setTimeout(() => {
-      this.runInterimTranslation(key, targetLanguage, sourceLanguage, onResult);
-    }, minIntervalMs - elapsed);
-    this.pendingTimers.set(key, timer);
+    this.pendingTimers.set(key, setTimeout(run, minIntervalMs - elapsed));
   }
 
   private runInterimTranslation(
@@ -134,6 +139,7 @@ export class TranslationService {
     targetLanguage: string,
     sourceLanguage: string | undefined,
     onResult: (result: TranslationResult) => void,
+    model?: GoogleTranslationModel,
   ): void {
     this.pendingTimers.delete(key);
     const latestText = this.pendingText.get(key);
@@ -142,7 +148,7 @@ export class TranslationService {
     this.lastTranslatedText.set(key, latestText);
     this.lastTranslationAt.set(key, Date.now());
 
-    this.translate(latestText, targetLanguage, sourceLanguage)
+    this.translate(latestText, targetLanguage, sourceLanguage, model)
       .then(onResult)
       .catch((error: unknown) => {
         this.logger.error(

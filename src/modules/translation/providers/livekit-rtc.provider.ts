@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { AccessToken } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { Room, type RoomOptions } from '@livekit/rtc-node';
 
 /**
@@ -13,6 +13,8 @@ import { Room, type RoomOptions } from '@livekit/rtc-node';
  */
 @Injectable()
 export class LiveKitRtcProvider {
+  private roomService?: RoomServiceClient;
+
   constructor(private readonly configService: ConfigService) {}
 
   /** WebSocket URL of the LiveKit server (existing `LIVEKIT_WS_URL`). */
@@ -40,15 +42,7 @@ export class LiveKitRtcProvider {
     roomName: string,
     agentIdentity: string,
   ): Promise<string> {
-    const apiKey = this.configService.get<string>('LIVEKIT_API_KEY') as string;
-    const apiSecret = this.configService.get<string>(
-      'LIVEKIT_API_SECRET',
-    ) as string;
-
-    const token = new AccessToken(apiKey, apiSecret, {
-      identity: agentIdentity,
-      name: agentIdentity,
-    });
+    const token = this.createToken(agentIdentity);
     token.addGrant({
       roomJoin: true,
       room: roomName,
@@ -59,5 +53,55 @@ export class LiveKitRtcProvider {
     });
 
     return token.toJwt();
+  }
+
+  /**
+   * Mints a join token for the participant that speaks a translation. Unlike
+   * the caption agent it is visible, because a hidden participant can't publish.
+   */
+  async createVoiceToken(roomName: string, identity: string): Promise<string> {
+    const token = this.createToken(identity);
+    token.addGrant({
+      roomJoin: true,
+      room: roomName,
+      canPublish: true,
+      canPublishData: false,
+      canSubscribe: false,
+    });
+    return token.toJwt();
+  }
+
+  /** Stops `identity` from receiving a track. */
+  async hideTrack(
+    roomName: string,
+    identity: string,
+    trackSid: string,
+  ): Promise<void> {
+    this.roomService ??= new RoomServiceClient(
+      this.wsUrl,
+      this.apiKey,
+      this.apiSecret,
+    );
+    await this.roomService.updateSubscriptions(
+      roomName,
+      identity,
+      [trackSid],
+      false,
+    );
+  }
+
+  private createToken(identity: string): AccessToken {
+    return new AccessToken(this.apiKey, this.apiSecret, {
+      identity,
+      name: identity,
+    });
+  }
+
+  private get apiKey(): string {
+    return this.configService.get<string>('LIVEKIT_API_KEY') as string;
+  }
+
+  private get apiSecret(): string {
+    return this.configService.get<string>('LIVEKIT_API_SECRET') as string;
   }
 }

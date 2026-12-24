@@ -1,20 +1,25 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { TranslationManagerService } from './translation-manager.service';
+import { OpsAlertService } from '../../../common/ops-alert/ops-alert.service';
+import { AiServiceRouter } from '../../ai-services/ai-service-router.service';
+import { GoogleEngine } from '../engines/google/google.engine';
+import type { GoogleVoiceService } from '../engines/google/google-voice.service';
 import {
-  SpeechPipelineService,
-  type SpeechPipelineCallbacks,
-  type OpenPipelineHandle,
-} from './speech-pipeline.service';
+  fakeSpeechClient,
+  type FakeSttStream,
+} from '../engines/testing/fake-stt';
+import { TranslationEngines } from '../engines/translation-engines';
+import { SpeakerAudioService } from './speaker-audio.service';
 import { TranslationStateService } from './translation-state.service';
-import {
+import type {
+  TranslationResult,
   TranslationService,
-  type TranslationResult,
 } from './translation.service';
 import {
   CaptionDispatchService,
   type DispatchCaptionInput,
 } from './caption-dispatch.service';
-import { SpeakerLanguageCache } from './language-detection.util';
+import { VoicePublisherService } from './voice-publisher.service';
 import { UsersRepository } from '../../users/users.repository';
 import { BillingTickerService } from './billing-ticker.service';
 import { TRANSLATION_CONFIG } from '../translation.config';
@@ -70,7 +75,7 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
   const SESSION_COUNT = SPEAKER_COUNT * TARGET_LANGUAGES.length; // 20
 
   let service: TranslationManagerService;
-  let speechPipelineService: { open: jest.Mock; close: jest.Mock };
+  let speakerAudioService: { open: jest.Mock };
   let translationStateService: {
     addSubscriber: jest.Mock;
     removeSubscriber: jest.Mock;
@@ -85,7 +90,6 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
     clearPending: jest.Mock;
   };
   let captionDispatchService: { dispatch: jest.Mock };
-  let speakerLanguageCache: { clear: jest.Mock };
   let usersRepository: { getTranslationBalanceSeconds: jest.Mock };
   let billingTickerService: {
     hasSession: jest.Mock;
@@ -95,36 +99,26 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
     recordCaption: jest.Mock;
   };
 
-  /** Captures the STT callbacks registered for each speaker's pipeline. */
-  let callbacksBySpeaker: Map<string, SpeechPipelineCallbacks>;
+  /** The Speech-to-Text stream of each speaker, in the order they opened. */
+  let sttStreams: FakeSttStream[];
   /** `transcriptStart.get(speakerId)` is the timestamp the simulated transcript was emitted. */
   let transcriptStart: Map<string, number>;
   let interimLatencies: number[];
   let finalLatencies: number[];
 
   beforeEach(async () => {
-    callbacksBySpeaker = new Map();
     transcriptStart = new Map();
     interimLatencies = [];
     finalLatencies = [];
 
-    speechPipelineService = {
-      open: jest
-        .fn()
-        .mockImplementation(
-          (
-            roomId: string,
-            speakerId: string,
-            callbacks: SpeechPipelineCallbacks,
-          ) => {
-            callbacksBySpeaker.set(speakerId, callbacks);
-            return Promise.resolve({
-              livekitRoom: {},
-            } as unknown as OpenPipelineHandle);
-          },
-        ),
-      close: jest.fn().mockResolvedValue(undefined),
+    speakerAudioService = {
+      open: jest.fn().mockResolvedValue({
+        livekitRoom: {},
+        close: jest.fn().mockResolvedValue(undefined),
+      }),
     };
+    const speech = fakeSpeechClient();
+    sttStreams = speech.streams;
     translationStateService = {
       addSubscriber: jest.fn().mockResolvedValue(1),
       removeSubscriber: jest.fn().mockResolvedValue(0),
@@ -178,7 +172,6 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
         return Promise.resolve();
       }),
     };
-    speakerLanguageCache = { clear: jest.fn() };
     usersRepository = {
       getTranslationBalanceSeconds: jest.fn().mockResolvedValue(1_000),
     };
@@ -193,11 +186,35 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         TranslationManagerService,
-        { provide: SpeechPipelineService, useValue: speechPipelineService },
+        { provide: SpeakerAudioService, useValue: speakerAudioService },
+        { provide: VoicePublisherService, useValue: {} },
+        {
+          provide: TranslationEngines,
+          useValue: {
+            for: () =>
+              new GoogleEngine(
+                speech.client,
+                config,
+                translationService as unknown as TranslationService,
+                {} as GoogleVoiceService,
+              ),
+          },
+        },
+        {
+          provide: AiServiceRouter,
+          useValue: {
+            resolve: (service: string) =>
+              Promise.resolve({
+                service,
+                option: 'google-standard',
+                fallback: null,
+                isTestUser: false,
+              }),
+          },
+        },
+        { provide: OpsAlertService, useValue: { alert: jest.fn() } },
         { provide: TranslationStateService, useValue: translationStateService },
-        { provide: TranslationService, useValue: translationService },
         { provide: CaptionDispatchService, useValue: captionDispatchService },
-        { provide: SpeakerLanguageCache, useValue: speakerLanguageCache },
         { provide: UsersRepository, useValue: usersRepository },
         { provide: BillingTickerService, useValue: billingTickerService },
         { provide: TRANSLATION_CONFIG, useValue: config },
@@ -206,6 +223,8 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
 
     service = module.get(TranslationManagerService);
   });
+
+  afterEach(() => service.onModuleDestroy());
 
   it('opens exactly one recognition stream per distinct speaker for 20 concurrent (speaker, listener) sessions (SC-005)', async () => {
     const subscriptions = [];
@@ -228,7 +247,7 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
     expect(results.every((r) => r.status === 'subscribed')).toBe(true);
     // One STT recognition stream per distinct speaker, regardless of how many
     // (listener, targetLanguage) branches it feeds.
-    expect(speechPipelineService.open).toHaveBeenCalledTimes(SPEAKER_COUNT);
+    expect(speakerAudioService.open).toHaveBeenCalledTimes(SPEAKER_COUNT);
   });
 
   it('keeps interim caption latency p95 < 1s and final caption latency p95 < 2s under 20 concurrent sessions (SC-001, SC-002)', async () => {
@@ -250,13 +269,8 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
     // Every speaker's pipeline emits an interim transcript concurrently,
     // fanning out to its 4 target-language branches (20 dispatches total).
     for (let s = 0; s < SPEAKER_COUNT; s++) {
-      const speakerId = `speaker${s}`;
-      transcriptStart.set(speakerId, Date.now());
-      callbacksBySpeaker.get(speakerId)!.onTranscript({
-        text: 'Hel',
-        isFinal: false,
-        sourceLanguage: 'en-US',
-      });
+      transcriptStart.set(`speaker${s}`, Date.now());
+      sttStreams[s].hear('Hel', false, 'en-US');
     }
     await delay(INTERIM_DELAY_MS + 100);
 
@@ -270,13 +284,8 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
 
     // Now every pipeline emits the final transcript for the same segment.
     for (let s = 0; s < SPEAKER_COUNT; s++) {
-      const speakerId = `speaker${s}`;
-      transcriptStart.set(speakerId, Date.now());
-      callbacksBySpeaker.get(speakerId)!.onTranscript({
-        text: 'Hello',
-        isFinal: true,
-        sourceLanguage: 'en-US',
-      });
+      transcriptStart.set(`speaker${s}`, Date.now());
+      sttStreams[s].hear('Hello', true, 'en-US');
     }
     await delay(FINAL_DELAY_MS + 100);
 
