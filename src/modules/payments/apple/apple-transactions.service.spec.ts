@@ -10,7 +10,6 @@ import {
   PaymentHandlerRegistry,
   type PaymentHandler,
 } from '../payment-handler';
-import type { PaymentProviderSelector } from '../payment-provider';
 import {
   PaymentChangedMeanwhileError,
   type PaymentRefundsService,
@@ -86,7 +85,6 @@ describe('AppleTransactionsService', () => {
     productForStore: jest.Mock;
     appFields: jest.Mock;
   };
-  let providers: { purposesSoldThrough: jest.Mock };
   let alert: jest.Mock;
   let warn: jest.SpyInstance;
   let service: AppleTransactionsService;
@@ -138,9 +136,6 @@ describe('AppleTransactionsService', () => {
     };
     const registry = new PaymentHandlerRegistry();
     registry.register(handler as PaymentHandler);
-    providers = {
-      purposesSoldThrough: jest.fn().mockReturnValue(['translation_minutes']),
-    };
     alert = jest.fn().mockResolvedValue(undefined);
     service = new AppleTransactionsService(
       verifier as AppleVerifier,
@@ -150,7 +145,6 @@ describe('AppleTransactionsService', () => {
       payments as unknown as PaymentsService,
       refunds as unknown as PaymentRefundsService,
       registry,
-      providers as unknown as PaymentProviderSelector,
       { alert } as unknown as OpsAlertService,
     );
   });
@@ -247,7 +241,6 @@ describe('AppleTransactionsService', () => {
       repository.findOpenStorePayment.mockResolvedValue(null);
 
       await expect(submit()).resolves.toMatchObject({ status: 'completed' });
-      expect(providers.purposesSoldThrough).toHaveBeenCalledWith('apple');
       expect(handler.productForStore).toHaveBeenCalledWith(
         'apple',
         'minutes.60',
@@ -269,6 +262,18 @@ describe('AppleTransactionsService', () => {
         }) as object,
       });
       expect(payments.retrySettlement).toHaveBeenCalledWith(paidPayment);
+    });
+
+    it('finds the package even when Apple no longer sells new purchases', async () => {
+      // The lookup reads the handlers, not PAYMENT_PROVIDER_* settings.
+      repository.findOpenStorePayment.mockResolvedValue(null);
+      handler.productForStore.mockResolvedValueOnce({
+        referenceId: 'p1',
+        amountHalalas: 1500,
+      });
+
+      await expect(submit()).resolves.toMatchObject({ status: 'completed' });
+      expect(repository.createStorePurchase).toHaveBeenCalledTimes(1);
     });
 
     it('creates a payment when the open one expired meanwhile', async () => {
@@ -563,13 +568,13 @@ describe('AppleTransactionsService', () => {
         expect(tokens.userIdFor).not.toHaveBeenCalled();
       });
 
-      it('reports a refund of a transaction no payment carries', async () => {
+      it('reports a refund of a transaction no payment carries, and fails so Apple sends it again', async () => {
         config.production = true;
         repository.findByProviderTransaction.mockResolvedValue(null);
 
         await expect(
           notify({ notificationType: 'REFUND' }),
-        ).resolves.toBeUndefined();
+        ).rejects.toMatchObject({ status: 503 });
         expect(alert).toHaveBeenCalledWith(
           'APPLE_REFUND_UNMATCHED',
           expect.any(String),

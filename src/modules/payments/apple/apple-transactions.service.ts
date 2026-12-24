@@ -5,6 +5,7 @@ import {
   Inject,
   Injectable,
   Logger,
+  ServiceUnavailableException,
   UnprocessableEntityException,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
@@ -14,7 +15,6 @@ import {
   PaymentHandlerRegistry,
   type StoreProductMatch,
 } from '../payment-handler';
-import { PaymentProviderSelector } from '../payment-provider';
 import {
   PaymentChangedMeanwhileError,
   PaymentRefundsService,
@@ -119,7 +119,6 @@ export class AppleTransactionsService {
     private readonly payments: PaymentsService,
     private readonly refunds: PaymentRefundsService,
     private readonly handlers: PaymentHandlerRegistry,
-    private readonly providers: PaymentProviderSelector,
     private readonly alerts: OpsAlertService,
   ) {}
 
@@ -381,10 +380,15 @@ export class AppleTransactionsService {
     });
   }
 
+  /**
+   * Every purpose that can sell a store product is asked, whatever the
+   * provider settings say now: the transaction is paid, also after Apple was
+   * turned off for new purchases.
+   */
   private async productFor(
     productId: string,
   ): Promise<(StoreProductMatch & { purpose: string }) | null> {
-    for (const purpose of this.providers.purposesSoldThrough(APPLE_PROVIDER)) {
+    for (const purpose of this.handlers.purposes()) {
       const handler = this.handlers.get(purpose);
       const match = await handler?.productForStore?.(APPLE_PROVIDER, productId);
       if (match) return { ...match, purpose };
@@ -398,10 +402,19 @@ export class AppleTransactionsService {
       : Promise.resolve(payment);
   }
 
-  /** Apple refunded the transaction: all of it is taken back. */
+  /**
+   * Apple refunded the transaction: all of it is taken back. A refund of a
+   * purchase that is not saved yet fails, so Apple sends it again: the
+   * purchase may still arrive, and would then add minutes that were paid
+   * back.
+   */
   private async refund(transaction: AppleTransaction): Promise<void> {
     const payment = await this.paymentOf(transaction, 'refunded');
-    if (!payment) return;
+    if (!payment) {
+      throw new ServiceUnavailableException(
+        'No payment carries this transaction yet; send the refund again later',
+      );
+    }
     if (transaction.revocationDate === undefined) {
       this.logger.warn(
         `Apple reported a refund of transaction ${transaction.transactionId} with no refund date`,

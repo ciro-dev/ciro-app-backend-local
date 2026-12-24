@@ -493,6 +493,42 @@ describe('Buying translation minutes through Apple (e2e)', () => {
     expect(await purchasesOf(user)).toHaveLength(2);
   });
 
+  it('still credits a paid transaction after Apple is turned off for new purchases', async () => {
+    const user = await createUser(app);
+    const token = await tokens.tokenFor(user.id);
+    delete process.env.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS;
+    try {
+      await notify('ONE_TIME_CHARGE', transaction(token));
+    } finally {
+      process.env.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS = 'apple';
+    }
+    expect(await balanceOf(user)).toBe(1_800);
+  });
+
+  it('asks Apple to send again a refund that comes before its purchase', async () => {
+    const user = await createUser(app);
+    const token = await tokens.tokenFor(user.id);
+    const paid = transaction(token);
+    const refunded = { ...paid, revocationDate: 1_766_000_000_000 };
+    const refund = () =>
+      http()
+        .post('/payments/webhook/apple')
+        .send({
+          signedPayload: JSON.stringify({
+            notificationType: 'REFUND',
+            environment: 'Sandbox',
+            signedTransactionInfo: JSON.stringify(refunded),
+          }),
+        });
+
+    await refund().expect(503);
+    // Apple's retry of the purchase arrives, then the refund again.
+    await notify('ONE_TIME_CHARGE', paid);
+    expect(await balanceOf(user)).toBe(1_800);
+    await refund().expect(200);
+    expect(await balanceOf(user)).toBe(0);
+  });
+
   it("refuses another user's transaction, and changes nothing", async () => {
     const owner = await createUser(app);
     const thief = await createUser(app);
