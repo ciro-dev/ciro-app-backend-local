@@ -4,12 +4,14 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
+import type { SystemAccountCode } from '../wallet/schemas/ledger-account.schema';
 import { WalletService } from '../wallet/wallet.service';
 import { PaymentStatus } from './enums/payment-status.enum';
 import {
   PaymentHandlerRefusal,
   PaymentHandlerRegistry,
 } from './payment-handler';
+import { PaymentProviderSelector } from './payment-provider';
 import { PaymentsRepository } from './payments.repository';
 import type { PaymentDocument } from './schemas/payment.schema';
 
@@ -63,6 +65,7 @@ export class PaymentsAdminService {
     private readonly payments: PaymentsRepository,
     private readonly handlers: PaymentHandlerRegistry,
     private readonly wallet: WalletService,
+    private readonly providers: PaymentProviderSelector,
   ) {}
 
   list(
@@ -122,6 +125,7 @@ export class PaymentsAdminService {
       );
     }
     const onRefunded = handler.onRefunded.bind(handler);
+    const fundsAccountId = await this.fundsAccount(payment);
     return this.wallet.runInTransaction(async (session) => {
       const current = await this.payments.findById(paymentId, session);
       if (
@@ -142,6 +146,7 @@ export class PaymentsAdminService {
         refund.amountHalalas,
         refund.providerReference,
         session,
+        fundsAccountId,
       );
       const updated = await this.payments.addRefund(
         current._id,
@@ -172,12 +177,13 @@ export class PaymentsAdminService {
       );
     }
     try {
+      const fundsAccountId = await this.fundsAccount(payment);
       return await this.wallet.runInTransaction(async (session) => {
         const current = await this.payments.findById(paymentId, session);
         if (!current || !COMPLETABLE_STATUSES.includes(current.status)) {
           throw changedMeanwhile();
         }
-        await handler.onPaid(current, session);
+        await handler.onPaid(current, session, fundsAccountId);
         const completed = await this.payments.completeByHand(
           current._id,
           note,
@@ -201,6 +207,25 @@ export class PaymentsAdminService {
         error: 'HANDLER_FAILED',
       });
     }
+  }
+
+  /**
+   * The ledger account of the payment's provider. Found before the
+   * transaction: a system account created inside one would be invisible to
+   * it. 409 when this server has no such provider.
+   */
+  private async fundsAccount(payment: PaymentDocument) {
+    let code: SystemAccountCode;
+    try {
+      code = this.providers.ledgerAccountOf(payment);
+    } catch (error) {
+      if (!(error instanceof PaymentHandlerRefusal)) throw error;
+      throw new ConflictException({
+        message: error.message,
+        error: error.code,
+      });
+    }
+    return this.wallet.getSystemAccount(code);
   }
 
   private async get(paymentId: string): Promise<PaymentDocument> {

@@ -21,6 +21,11 @@ import { UpdateNotificationSettingsDto } from './dto/update-notification-setting
 import { AVATAR_PUBLIC_PREFIX, removeAvatarFile } from './avatar-storage';
 import { ciroIdChangeTooSoon, ciroIdTaken } from './ciro-id-errors';
 import { profileCodeFor, profileLinkFor } from '../app-links/app-links.util';
+import { TRANSLATION_SERVICE } from '../subscriptions/subscription-services';
+import {
+  SubscriptionsService,
+  legacySubscriptionFields,
+} from '../subscriptions/subscriptions.service';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_PRIVACY,
@@ -88,6 +93,7 @@ function definedOnly<T extends object>(dto: T): Partial<T> {
 export class UsersService {
   constructor(
     private readonly usersRepository: UsersRepository,
+    private readonly subscriptions: SubscriptionsService,
     // Optional for older test setups: without it nothing is masked.
     @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
@@ -133,15 +139,37 @@ export class UsersService {
   }
 
   /**
-   * The caller's own profile (no secrets), with `completionPercentage` and
-   * `profileLink`. 404 if the account no longer exists.
+   * The own profile as `/users/me` returns it: the stored and computed
+   * fields, and `subscription` filled from the translation balance in
+   * the shape it had when it lived on `User` (Payment task 5).
+   */
+  private async ownProfile<T extends Parameters<typeof withComputedFields>[0]>(
+    profile: T,
+  ) {
+    const balance = await this.subscriptions.getBalance(
+      profile._id,
+      TRANSLATION_SERVICE,
+    );
+    return {
+      ...withComputedFields(profile),
+      subscription: {
+        ...legacySubscriptionFields(balance),
+        translationSecondsBalance: balance.balanceUnits,
+        ...(balance.expiresAt ? { expiresAt: balance.expiresAt } : {}),
+      },
+    };
+  }
+
+  /**
+   * The caller's own profile (no secrets), with `completionPercentage`,
+   * `profileLink` and `subscription`. 404 if the account no longer exists.
    */
   async getMe(userId: string) {
     const user = await this.usersRepository.findProfileById(userId);
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return withComputedFields(user);
+    return this.ownProfile(user);
   }
 
   /**
@@ -179,7 +207,7 @@ export class UsersService {
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return withComputedFields(user);
+    return this.ownProfile(user);
   }
 
   /**
@@ -206,7 +234,7 @@ export class UsersService {
         if ((error as { code?: number })?.code === 11000) throw ciroIdTaken();
         throw error;
       });
-    if (updated) return withComputedFields(updated);
+    if (updated) return this.ownProfile(updated);
 
     // Refused by the 15-day filter, or the account was deleted meanwhile
     // (then getMe throws 404). Read again: a parallel request may have made

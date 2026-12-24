@@ -4,7 +4,7 @@ import type {
   AiServiceChoice,
   AiServiceRouter,
 } from '../../ai-services/ai-service-router.service';
-import type { UsersRepository } from '../../users/users.repository';
+import type { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { FakeEngine } from '../engines/testing/fake-engine';
 import { tone } from '../engines/testing/fake-stt';
 import { UnsupportedLanguageError } from '../engines/translation-engine';
@@ -132,8 +132,8 @@ describe('TranslationManagerService: options and voice', () => {
       } as unknown as TranslationStateService,
       { dispatch } as unknown as CaptionDispatchService,
       {
-        getTranslationBalanceSeconds: () => Promise.resolve(120),
-      } as unknown as UsersRepository,
+        getBalance: () => Promise.resolve({ balanceUnits: 120 }),
+      } as unknown as SubscriptionsService,
       billing as unknown as BillingTickerService,
       {
         idleGraceMs: 10,

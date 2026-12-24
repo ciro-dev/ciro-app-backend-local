@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { TranslationStateService } from './translation-state.service';
-import { UsersRepository } from '../../users/users.repository';
+import { TRANSLATION_SERVICE } from '../../subscriptions/subscription-services';
+import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { TranslationUsageRepository } from '../repositories/translation-usage.repository';
 import { TranslationUsageEndReason } from '../schemas/translation-usage.schema';
 import { TRANSLATION_CONFIG } from '../translation.config';
@@ -53,7 +54,7 @@ export class BillingTickerService {
 
   constructor(
     private readonly translationStateService: TranslationStateService,
-    private readonly usersRepository: UsersRepository,
+    private readonly subscriptions: SubscriptionsService,
     private readonly translationUsageRepository: TranslationUsageRepository,
     @Inject(TRANSLATION_CONFIG) private readonly config: TranslationConfig,
   ) {}
@@ -178,10 +179,14 @@ export class BillingTickerService {
     const delta = session.secondsConsumed - session.lastFlushedSeconds;
     if (delta <= 0) return;
 
-    await this.usersRepository.decrementTranslationBalance(
-      session.listenerId,
-      delta,
-    );
+    // The key holds the session's running total, so the same state
+    // flushed twice (stop and exhaust racing) is taken once.
+    await this.subscriptions.consume({
+      userId: session.listenerId,
+      service: TRANSLATION_SERVICE,
+      units: delta,
+      idempotencyKey: `translation-usage:${session.sessionId}:${session.secondsConsumed}`,
+    });
 
     const [detectedSourceLanguage] = session.detectedSourceLanguages;
     await this.translationUsageRepository.flushConsumption(session.sessionId, {

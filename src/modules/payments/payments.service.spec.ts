@@ -92,7 +92,9 @@ function walletMock(session: ClientSession) {
     findUserWallet: jest
       .fn()
       .mockResolvedValue({ _id: 'owner-wallet', frozen: false }),
-    getSystemAccount: jest.fn().mockResolvedValue('settlement-account'),
+    getSystemAccount: jest.fn((code: string) =>
+      Promise.resolve(`${code}-account`),
+    ),
     getOrCreateUserWallet: jest.fn().mockResolvedValue({ _id: 'owner-wallet' }),
     runInTransaction: jest.fn(
       (fn: (session: ClientSession) => Promise<unknown>) => fn(session),
@@ -313,15 +315,17 @@ describe('PaymentsService: wallet top-up with EdfaPay Checkout', () => {
     expect(payments.create).not.toHaveBeenCalled();
   });
 
-  it('credits the wallet once for a verified card callback', async () => {
+  it('credits the wallet once for a verified card callback, from gateway_clearing', async () => {
     await expect(
       service.handleEdfaPayCallback(cardCallback()),
     ).resolves.toEqual({ status: 'processed' });
 
+    expect(wallet.getSystemAccount).toHaveBeenCalledTimes(1);
+    expect(wallet.getSystemAccount).toHaveBeenCalledWith('gateway_clearing');
     expect(wallet.transfer).toHaveBeenCalledWith(
       {
         type: EntryType.TOP_UP,
-        fromAccountId: 'settlement-account',
+        fromAccountId: 'gateway_clearing-account',
         toAccountId: 'owner-wallet',
         amountHalalas,
         idempotencyKey: `edfapay-top-up:${paymentId}`,
@@ -514,7 +518,7 @@ describe('PaymentsService', () => {
     onPaid: jest.Mock;
   };
   let provider: { name: string; prepare: jest.Mock; start: jest.Mock };
-  let selector: { select: jest.Mock };
+  let selector: { select: jest.Mock; ledgerAccountOf: jest.Mock };
   let edfaPay: {
     name: string;
     callbackOrderId: jest.Mock;
@@ -570,6 +574,20 @@ describe('PaymentsService', () => {
       select: jest.fn(() => {
         calls.push('select');
         return provider;
+      }),
+      ledgerAccountOf: jest.fn((payment: { provider: string }) => {
+        const accounts: Record<string, string> = {
+          edfapay: 'gateway_clearing',
+          fake: 'simulation_funding',
+        };
+        const account = accounts[payment.provider];
+        if (!account) {
+          throw new PaymentHandlerRefusal(
+            'UNKNOWN_PROVIDER',
+            `This server has no payment provider "${payment.provider}"`,
+          );
+        }
+        return account;
       }),
     };
     edfaPay = {
@@ -707,7 +725,11 @@ describe('PaymentsService', () => {
       expect(wallet.runInTransaction).toHaveBeenCalledTimes(1);
       expect(payments.findByOrderId).toHaveBeenCalledWith(orderId, session);
       expect(handler.onPaid).toHaveBeenCalledTimes(1);
-      expect(handler.onPaid).toHaveBeenCalledWith(basePayment, session);
+      expect(handler.onPaid).toHaveBeenCalledWith(
+        basePayment,
+        session,
+        'simulation_funding-account',
+      );
       expect(payments.markCompleted).toHaveBeenCalledWith(
         paymentId,
         'paid',
@@ -949,6 +971,45 @@ describe('PaymentsService', () => {
       );
     });
 
+    it('credits from the ledger account of the payment’s provider, found before the transaction', async () => {
+      await service.start(input);
+
+      expect(selector.ledgerAccountOf).toHaveBeenCalledWith(basePayment);
+      expect(wallet.getSystemAccount).toHaveBeenCalledWith(
+        'simulation_funding',
+      );
+      // A system account made inside a transaction would be invisible to it.
+      expect(wallet.getSystemAccount.mock.invocationCallOrder[0]).toBeLessThan(
+        wallet.runInTransaction.mock.invocationCallOrder[0],
+      );
+      expect(handler.onPaid).toHaveBeenCalledWith(
+        basePayment,
+        session,
+        'simulation_funding-account',
+      );
+    });
+
+    it('sends a payment whose provider this server does not have to review, moving no money', async () => {
+      const retired = { ...basePayment, provider: 'retired' };
+      payments.findByOrderId.mockResolvedValue(retired);
+
+      await expect(service.start(input)).resolves.toMatchObject({
+        status: PaymentStatus.NEEDS_REVIEW,
+      });
+      expect(wallet.runInTransaction).not.toHaveBeenCalled();
+      expect(handler.onPaid).not.toHaveBeenCalled();
+      expect(payments.markNeedsReview).toHaveBeenCalledWith(
+        paymentId,
+        OPEN,
+        expect.objectContaining({
+          reason: 'handler_failed',
+          note: expect.stringContaining(
+            'UNKNOWN_PROVIDER: This server has no payment provider "retired"',
+          ) as string,
+        }),
+      );
+    });
+
     it('answers with the closed payment when another request closed it meanwhile', async () => {
       handler.onPaid.mockRejectedValue(new Error('write conflict'));
       payments.recordCreditFailure.mockResolvedValue(null);
@@ -982,7 +1043,11 @@ describe('PaymentsService', () => {
         fields,
         edfaPayPayment,
       );
-      expect(handler.onPaid).toHaveBeenCalledWith(edfaPayPayment, session);
+      expect(handler.onPaid).toHaveBeenCalledWith(
+        edfaPayPayment,
+        session,
+        'gateway_clearing-account',
+      );
       expect(payments.markCompleted).toHaveBeenCalledWith(
         paymentId,
         'SETTLED',
@@ -1276,7 +1341,11 @@ describe('PaymentsService', () => {
     it('settles a paid answer', async () => {
       await service.applyStatusCheck(asPayment(basePayment), paid);
 
-      expect(handler.onPaid).toHaveBeenCalledWith(basePayment, session);
+      expect(handler.onPaid).toHaveBeenCalledWith(
+        basePayment,
+        session,
+        'simulation_funding-account',
+      );
       expect(payments.markCompleted).toHaveBeenCalledWith(
         paymentId,
         'settled',
@@ -1354,7 +1423,11 @@ describe('PaymentsService', () => {
       await expect(
         service.retrySettlement(asPayment(reported)),
       ).resolves.toMatchObject({ status: PaymentStatus.COMPLETED });
-      expect(handler.onPaid).toHaveBeenCalledWith(reported, session);
+      expect(handler.onPaid).toHaveBeenCalledWith(
+        reported,
+        session,
+        'simulation_funding-account',
+      );
       expect(payments.markCompleted).toHaveBeenCalledWith(
         paymentId,
         'SETTLED',

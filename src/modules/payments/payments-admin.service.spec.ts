@@ -1,4 +1,5 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
+import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import { WalletService } from '../wallet/wallet.service';
 import { PaymentStatus } from './enums/payment-status.enum';
@@ -7,6 +8,7 @@ import {
   PaymentHandlerRefusal,
   PaymentHandlerRegistry,
 } from './payment-handler';
+import { PaymentProviderSelector } from './payment-provider';
 import { PaymentsAdminService } from './payments-admin.service';
 import { PaymentsRepository } from './payments.repository';
 
@@ -20,10 +22,13 @@ const NOT_CREDITED = [
 
 describe('PaymentsAdminService', () => {
   const session = { id: 'session' } as unknown as ClientSession;
+  // The ledger account of the payment's provider.
+  const fundsAccountId = new Types.ObjectId();
   const base = {
     _id: paymentId,
     user: '507f1f77bcf86cd799439011',
     purpose: 'wallet_top_up',
+    provider: 'edfapay',
     amountHalalas: 1250,
     status: PaymentStatus.COMPLETED,
     refunds: [] as { amountHalalas: number; providerReference: string }[],
@@ -47,7 +52,8 @@ describe('PaymentsAdminService', () => {
     onRefunded?: jest.Mock;
   };
   let registry: PaymentHandlerRegistry;
-  let wallet: { runInTransaction: jest.Mock };
+  let wallet: { runInTransaction: jest.Mock; getSystemAccount: jest.Mock };
+  let providers: { ledgerAccountOf: jest.Mock };
   let admin: PaymentsAdminService;
 
   const withPayment = (overrides: Record<string, unknown> = {}) => {
@@ -85,11 +91,16 @@ describe('PaymentsAdminService', () => {
       runInTransaction: jest.fn(
         (fn: (session: ClientSession) => Promise<unknown>) => fn(session),
       ),
+      getSystemAccount: jest.fn().mockResolvedValue(fundsAccountId),
+    };
+    providers = {
+      ledgerAccountOf: jest.fn().mockReturnValue('gateway_clearing'),
     };
     admin = new PaymentsAdminService(
       payments as unknown as PaymentsRepository,
       registry,
       wallet as unknown as WalletService,
+      providers as unknown as PaymentProviderSelector,
     );
   });
 
@@ -225,11 +236,17 @@ describe('PaymentsAdminService', () => {
         ).resolves.toMatchObject({ status: PaymentStatus.COMPLETED });
         expect(wallet.runInTransaction).toHaveBeenCalledTimes(1);
         expect(payments.findById).toHaveBeenLastCalledWith(paymentId, session);
+        expect(providers.ledgerAccountOf).toHaveBeenCalledWith(current);
+        expect(wallet.getSystemAccount).toHaveBeenCalledWith(
+          'gateway_clearing',
+        );
+        // Back to the account the money arrived in.
         expect(handler.onRefunded).toHaveBeenCalledWith(
           current,
           500,
           'refund-ref-1',
           session,
+          fundsAccountId,
         );
         expect(payments.addRefund).toHaveBeenCalledWith(
           paymentId,
@@ -238,6 +255,28 @@ describe('PaymentsAdminService', () => {
           false,
           session,
         );
+      });
+
+      it('answers 409 UNKNOWN_PROVIDER, and moves no money, when the provider is gone', async () => {
+        withPayment({ provider: 'retired' });
+        providers.ledgerAccountOf.mockImplementation(() => {
+          throw new PaymentHandlerRefusal(
+            'UNKNOWN_PROVIDER',
+            'This server has no payment provider "retired"',
+          );
+        });
+
+        const error = await admin
+          .recordRefund(paymentId, refund)
+          .catch((e: unknown) => e);
+
+        expect(error).toBeInstanceOf(ConflictException);
+        expect((error as ConflictException).getResponse()).toEqual({
+          message: 'This server has no payment provider "retired"',
+          error: 'UNKNOWN_PROVIDER',
+        });
+        expect(wallet.runInTransaction).not.toHaveBeenCalled();
+        expect(handler.onRefunded).not.toHaveBeenCalled();
       });
 
       it('marks the payment refunded when the refunds reach its amount', async () => {
@@ -333,7 +372,15 @@ describe('PaymentsAdminService', () => {
           admin.complete(paymentId, 'Paid in the EdfaPay dashboard'),
         ).resolves.toMatchObject({ status: PaymentStatus.COMPLETED });
         expect(payments.findById).toHaveBeenLastCalledWith(paymentId, session);
-        expect(handler.onPaid).toHaveBeenCalledWith(current, session);
+        expect(providers.ledgerAccountOf).toHaveBeenCalledWith(current);
+        expect(wallet.getSystemAccount).toHaveBeenCalledWith(
+          'gateway_clearing',
+        );
+        expect(handler.onPaid).toHaveBeenCalledWith(
+          current,
+          session,
+          fundsAccountId,
+        );
         expect(payments.completeByHand).toHaveBeenCalledWith(
           paymentId,
           'Paid in the EdfaPay dashboard',
@@ -407,6 +454,28 @@ describe('PaymentsAdminService', () => {
       await expect(admin.complete(paymentId, 'checked')).rejects.toThrow(
         new ConflictException('The payment changed meanwhile; try again'),
       );
+    });
+
+    it('answers 409 UNKNOWN_PROVIDER, and moves no money, when the provider is gone', async () => {
+      withPayment({ status: PaymentStatus.PENDING, provider: 'retired' });
+      providers.ledgerAccountOf.mockImplementation(() => {
+        throw new PaymentHandlerRefusal(
+          'UNKNOWN_PROVIDER',
+          'This server has no payment provider "retired"',
+        );
+      });
+
+      const error = await admin
+        .complete(paymentId, 'checked')
+        .catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ConflictException);
+      expect((error as ConflictException).getResponse()).toEqual({
+        message: 'This server has no payment provider "retired"',
+        error: 'UNKNOWN_PROVIDER',
+      });
+      expect(wallet.runInTransaction).not.toHaveBeenCalled();
+      expect(handler.onPaid).not.toHaveBeenCalled();
     });
   });
 });

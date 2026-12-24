@@ -10,7 +10,8 @@ import {
   AiServiceRouter,
   type AiServiceChoice,
 } from '../../ai-services/ai-service-router.service';
-import { UsersRepository } from '../../users/users.repository';
+import { TRANSLATION_SERVICE } from '../../subscriptions/subscription-services';
+import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import type { TranslationMode } from '../dto/translation-fields';
 import { isSupportedLanguage } from '../engines/languages';
 import { modelOption } from '../engines/model-options';
@@ -157,7 +158,7 @@ export class TranslationManagerService implements OnModuleDestroy {
     private readonly opsAlertService: OpsAlertService,
     private readonly translationStateService: TranslationStateService,
     private readonly captionDispatchService: CaptionDispatchService,
-    private readonly usersRepository: UsersRepository,
+    private readonly subscriptions: SubscriptionsService,
     private readonly billingTickerService: BillingTickerService,
     @Inject(TRANSLATION_CONFIG) private readonly config: TranslationConfig,
   ) {}
@@ -225,8 +226,8 @@ export class TranslationManagerService implements OnModuleDestroy {
       return { status: 'denied', reason: 'voice_not_supported' };
     }
 
-    const remainingSeconds =
-      await this.usersRepository.getTranslationBalanceSeconds(listenerId);
+    const { balanceUnits: remainingSeconds } =
+      await this.subscriptions.getBalance(listenerId, TRANSLATION_SERVICE);
 
     // FR-021/SC-011: deny activation before opening any stream when balance is insufficient.
     if (remainingSeconds < this.config.activationMinSeconds) {

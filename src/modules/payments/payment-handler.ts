@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import type { ClientSession } from 'mongoose';
+import type { ClientSession, Types } from 'mongoose';
 import type { PaymentDocument } from './schemas/payment.schema';
 
 /**
@@ -18,18 +18,29 @@ export interface PaymentHandler {
   /**
    * Runs in the same transaction that marks the payment completed. Throw a
    * `PaymentHandlerRefusal` when retrying cannot help.
+   *
+   * `fundsAccountId` is the ledger account the money arrived in: the
+   * provider's, such as gateway_clearing for EdfaPay. Post from it, to the
+   * user's wallet or to the service's own account, such as
+   * translation_revenue for minutes.
    */
-  onPaid(payment: PaymentDocument, session: ClientSession): Promise<void>;
+  onPaid(
+    payment: PaymentDocument,
+    session: ClientSession,
+    fundsAccountId: Types.ObjectId,
+  ): Promise<void>;
   /**
    * Takes back a refund that was made by hand, in the transaction that
-   * records it. `refundKey` is unique per refund. Without this method, a
-   * completed payment of this purpose cannot record a refund.
+   * records it. `refundKey` is unique per refund. Post the refund back to
+   * `fundsAccountId`, the account `onPaid` posted from. Without this
+   * method, a completed payment of this purpose cannot record a refund.
    */
   onRefunded?(
     payment: PaymentDocument,
     amountHalalas: number,
     refundKey: string,
     session: ClientSession,
+    fundsAccountId: Types.ObjectId,
   ): Promise<void>;
 }
 

@@ -9,6 +9,7 @@ import { UsersService } from './users.service';
 import { UsersRepository } from './users.repository';
 import { UsersController } from './users.controller';
 import { UserSettingsModule } from './settings/user-settings.module';
+import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
 
 @Module({
   imports: [
@@ -18,6 +19,8 @@ import { UserSettingsModule } from './settings/user-settings.module';
       { name: User.name, schema: UserSchema },
       { name: Status.name, schema: StatusSchema },
     ]),
+    // GET /users/me shows the translation balance.
+    SubscriptionsModule,
     PassportModule,
     JwtModule.registerAsync({
       imports: [ConfigModule],

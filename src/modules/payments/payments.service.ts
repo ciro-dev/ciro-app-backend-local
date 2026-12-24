@@ -351,7 +351,7 @@ export class PaymentsService {
       if (!isOpenPaymentStatus(payment.status)) return payment;
 
       try {
-        return await this.completePaid(orderId, paid);
+        return await this.completePaid(payment, paid);
       } catch (error) {
         if (
           error instanceof PaymentStateChangedError &&
@@ -364,12 +364,20 @@ export class PaymentsService {
     }
   }
 
-  private completePaid(
-    orderId: string,
+  private async completePaid(
+    payment: PaymentDocument,
     paid: ProviderSignal,
   ): Promise<PaymentDocument> {
+    // Found before the transaction: a system account created inside one
+    // would be invisible to it.
+    const fundsAccountId = await this.wallet.getSystemAccount(
+      this.providers.ledgerAccountOf(payment),
+    );
     return this.wallet.runInTransaction(async (session) => {
-      const current = await this.payments.findByOrderId(orderId, session);
+      const current = await this.payments.findByOrderId(
+        payment.orderId,
+        session,
+      );
       if (!current || !isOpenPaymentStatus(current.status)) {
         throw new PaymentStateChangedError();
       }
@@ -380,7 +388,7 @@ export class PaymentsService {
           `No payment handler is registered for "${current.purpose}"`,
         );
       }
-      await handler.onPaid(current, session);
+      await handler.onPaid(current, session, fundsAccountId);
       const completed = await this.payments.markCompleted(
         current._id,
         paid.providerStatus,

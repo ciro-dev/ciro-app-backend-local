@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import {
@@ -61,7 +62,7 @@ describe('CiroFuelPaymentWalletService', () => {
     );
   });
 
-  it('moves funds into the clearing account with an attempt-specific purchase', async () => {
+  it('moves funds into fuel_settlement with an attempt-specific purchase', async () => {
     await expect(
       service.reservePayment(
         '507f1f77bcf86cd799439011',
@@ -82,6 +83,53 @@ describe('CiroFuelPaymentWalletService', () => {
       },
       session,
     );
+    expect(wallet.getSystemAccount).toHaveBeenCalledWith('fuel_settlement');
+  });
+
+  it('uses fuel’s own account in every step, never the kids’ card account', async () => {
+    const owner = ownerId.toString();
+    const released = 'c0a80123-4567-489a-9abc-000000000002';
+    await service.reservePayment(owner, transactionId, amountHalalas, 1);
+    await service.settlePayment(owner, transactionId, amountHalalas, 1);
+    await service.reservePayment(owner, released, amountHalalas, 1);
+    await service.releasePayment(owner, released, amountHalalas, 1);
+    await service.releaseActiveHold(owner, released, amountHalalas, 1);
+
+    expect(wallet.getSystemAccount.mock.calls).toEqual(
+      Array.from({ length: 5 }, () => ['fuel_settlement']),
+    );
+  });
+
+  // Payment task 4: open fuel payments are finished before the change ships.
+  it('refuses a hold posted to another account, such as card_settlement before the change', async () => {
+    ledgerEntries.set(`ciro-fuel-payment:${transactionId}:purchase:1`, {
+      type: EntryType.PURCHASE,
+      debitAccountId: ownerId,
+      creditAccountId: new Types.ObjectId(),
+      amountHalalas,
+    });
+
+    await expect(
+      service.settlePayment(
+        ownerId.toString(),
+        transactionId,
+        amountHalalas,
+        1,
+      ),
+    ).rejects.toThrow(
+      new ConflictException(
+        'Fuel payment ledger entry does not match the requested operation',
+      ),
+    );
+    await expect(
+      service.releasePayment(
+        ownerId.toString(),
+        transactionId,
+        amountHalalas,
+        1,
+      ),
+    ).rejects.toThrow(ConflictException);
+    expect(wallet.transfer).not.toHaveBeenCalled();
   });
 
   it('reuses an unreleased hold when a claimed payment is recovered', async () => {

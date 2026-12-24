@@ -5,7 +5,11 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PaymentHandlerRegistry } from './payment-handler';
+import type { SystemAccountCode } from '../wallet/schemas/ledger-account.schema';
+import {
+  PaymentHandlerRefusal,
+  PaymentHandlerRegistry,
+} from './payment-handler';
 import {
   PAYMENT_PLATFORMS,
   PaymentDocument,
@@ -89,6 +93,11 @@ export type PaymentStartOutcome =
  */
 export interface PaymentProvider<TPrepared = unknown> {
   readonly name: string;
+  /**
+   * The ledger account this provider's money arrives in. A handler posts a
+   * paid payment from it, and a refund back to it.
+   */
+  readonly ledgerAccount: SystemAccountCode;
   prepare(input: PreparePaymentInput): Promise<PreparedPayment<TPrepared>>;
   start(
     payment: PaymentDocument,
@@ -158,6 +167,21 @@ export class PaymentProviderSelector implements OnApplicationBootstrap {
   /** The provider of an existing payment, by the name saved on it. */
   byName(name: string): PaymentProvider | undefined {
     return this.providers.get(name);
+  }
+
+  /**
+   * The ledger account a payment's money arrived in: its provider's. Throws
+   * when this server has no provider by the name saved on the payment.
+   */
+  ledgerAccountOf(payment: PaymentDocument): SystemAccountCode {
+    const provider = this.providers.get(payment.provider);
+    if (!provider) {
+      throw new PaymentHandlerRefusal(
+        'UNKNOWN_PROVIDER',
+        `This server has no payment provider "${payment.provider}"`,
+      );
+    }
+    return provider.ledgerAccount;
   }
 
   /** 503 when no provider is set for this purpose. */

@@ -4,6 +4,7 @@ import { AiServicesModule } from '../ai-services/ai-services.module';
 import { AuthModule } from '../auth/auth.module';
 import { ChatModule } from '../chat/chat.module';
 import { UsersModule } from '../users/users.module';
+import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
 import { TranslationEnginesModule } from './engines/translation-engines.module';
 import { TranslationGateway } from './translation.gateway';
 import { TranslationController } from './translation.controller';
@@ -39,6 +40,7 @@ import { LiveKitRtcProvider } from './providers/livekit-rtc.provider';
     AuthModule,
     ChatModule,
     UsersModule,
+    SubscriptionsModule,
     AiServicesModule,
     TranslationEnginesModule,
   ],

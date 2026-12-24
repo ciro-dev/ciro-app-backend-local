@@ -3,47 +3,6 @@ import { Document, Types } from 'mongoose';
 
 export type UserDocument = User & Document;
 
-export enum SubscriptionTier {
-  FREE = 'FREE',
-  PRO = 'PRO',
-  BUSINESS = 'BUSINESS',
-}
-
-export enum SubscriptionStatus {
-  ACTIVE = 'ACTIVE',
-  EXPIRED = 'EXPIRED',
-  CANCELLED = 'CANCELLED',
-}
-
-@Schema({ _id: false })
-export class Subscription {
-  @Prop({
-    type: String,
-    enum: SubscriptionTier,
-    default: SubscriptionTier.FREE,
-  })
-  tier: string;
-
-  @Prop({
-    type: String,
-    enum: SubscriptionStatus,
-    default: SubscriptionStatus.ACTIVE,
-  })
-  status: string;
-
-  // Authoritative remaining translation balance, stored in SECONDS to match
-  // per-second billing (FR-026). Purchase/top-up flows MUST convert package
-  // minutes → seconds (×60) at the purchase boundary before writing here.
-  @Prop({ type: Number, default: 0 })
-  translationSecondsBalance: number;
-
-  @Prop({ type: Date, required: false })
-  expiresAt?: Date;
-
-  @Prop({ type: String, required: false })
-  paymentCustomerId?: string;
-}
-
 /** Who may see a piece of the user's profile (privacy screen in the app). */
 export enum PrivacyAudience {
   EVERYONE = 'everyone',
@@ -236,9 +195,6 @@ export class User {
   // until they start sharing again.
   @Prop({ default: false })
   isSharingLocation: boolean;
-
-  @Prop({ type: Subscription, default: () => ({}) })
-  subscription: Subscription;
 
   @Prop({ type: PrivacySettings, default: () => ({}) })
   privacy: PrivacySettings;

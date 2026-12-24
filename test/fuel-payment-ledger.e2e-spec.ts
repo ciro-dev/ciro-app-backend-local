@@ -50,7 +50,7 @@ describe('Ciro Fuel payments on the ledger (e2e)', () => {
     entries = t.app.get(LedgerEntriesRepository);
     accountModel = t.app.get(getModelToken(LedgerAccount.name));
     entryModel = t.app.get(getModelToken(LedgerEntry.name));
-    settlement = await wallet.getSystemAccount('card_settlement');
+    settlement = await wallet.getSystemAccount('fuel_settlement');
   }, 120_000);
 
   afterAll(async () => {
@@ -88,7 +88,7 @@ describe('Ciro Fuel payments on the ledger (e2e)', () => {
       .find({ idempotencyKey: new RegExp(`^ciro-fuel-payment:${txId}:`) })
       .lean();
 
-  it('reserve moves the amount from the user wallet to card settlement, once', async () => {
+  it('reserve moves the amount from the user wallet to fuel settlement, once', async () => {
     const owner = await fundedOwner(10_000);
     const tx = nextTx();
     const settlementBefore = await wallet.getBalance(settlement);

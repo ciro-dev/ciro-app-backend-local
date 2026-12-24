@@ -12,6 +12,7 @@ import { createHash, timingSafeEqual } from 'crypto';
 import { isIP } from 'net';
 import { firstValueFrom } from 'rxjs';
 import { UsersService } from '../../users/users.service';
+import type { SystemAccountCode } from '../../wallet/schemas/ledger-account.schema';
 import type {
   PaymentProvider,
   PaymentStartOutcome,
@@ -305,6 +306,7 @@ function walletOutcome(
 @Injectable()
 export class EdfaPayProvider implements PaymentProvider<EdfaPayCheckout> {
   readonly name = 'edfapay';
+  readonly ledgerAccount: SystemAccountCode = 'gateway_clearing';
   private readonly logger = new Logger(EdfaPayProvider.name);
 
   constructor(

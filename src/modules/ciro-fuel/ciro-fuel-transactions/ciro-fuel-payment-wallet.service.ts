@@ -6,6 +6,7 @@ import {
   LedgerInvariantError,
 } from '../../wallet/ledger.errors';
 import { LedgerEntriesRepository } from '../../wallet/repositories/ledger-entries.repository';
+import type { SystemAccountCode } from '../../wallet/schemas/ledger-account.schema';
 import {
   EntryType,
   LedgerEntryDocument,
@@ -16,6 +17,13 @@ import { PaymentFailureReason } from './enum/payment-failure-reason.enum';
 export interface FuelPaymentHold {
   attempt: number;
 }
+
+/**
+ * Fuel's own ledger account: what owners paid for fuel. Holds posted to
+ * card_settlement before Payment task 4 fail the entry checks here, so open
+ * fuel payments are finished before that change is deployed.
+ */
+const FUEL_SETTLEMENT: SystemAccountCode = 'fuel_settlement';
 
 /** The ledger refused the payment for good; retrying cannot succeed. */
 export class FuelPaymentRejectedException extends ConflictException {
@@ -71,7 +79,7 @@ interface LatestHold {
 
 /**
  * The owner's side of a fuel payment on the shared ledger. A hold is a
- * PURCHASE from the owner's wallet into the `card_settlement` account, keyed
+ * PURCHASE from the owner's wallet into the `fuel_settlement` account, keyed
  * by transaction and attempt; releasing it posts the matching reversal.
  */
 @Injectable()
@@ -94,7 +102,7 @@ export class CiroFuelPaymentWalletService {
   ): Promise<FuelPaymentHold> {
     this.validatePayment(ownerId, transactionId, amountHalalas, attempt);
     const settlementAccountId =
-      await this.wallet.getSystemAccount('card_settlement');
+      await this.wallet.getSystemAccount(FUEL_SETTLEMENT);
 
     try {
       return await this.wallet.runInTransaction(async (session) => {
@@ -153,7 +161,7 @@ export class CiroFuelPaymentWalletService {
   ): Promise<void> {
     this.validatePayment(ownerId, transactionId, amountHalalas, attempt);
     const settlementAccountId =
-      await this.wallet.getSystemAccount('card_settlement');
+      await this.wallet.getSystemAccount(FUEL_SETTLEMENT);
 
     await this.wallet.runInTransaction(async (session) => {
       const owner = await this.wallet.getOrCreateUserWallet(ownerId, session);
@@ -191,7 +199,7 @@ export class CiroFuelPaymentWalletService {
   ): Promise<void> {
     this.validatePayment(ownerId, transactionId, amountHalalas, attempt);
     const settlementAccountId =
-      await this.wallet.getSystemAccount('card_settlement');
+      await this.wallet.getSystemAccount(FUEL_SETTLEMENT);
 
     await this.wallet.runInTransaction(async (session) => {
       const owner = await this.wallet.getOrCreateUserWallet(ownerId, session);
@@ -219,7 +227,7 @@ export class CiroFuelPaymentWalletService {
   ): Promise<boolean> {
     this.validatePayment(ownerId, transactionId, amountHalalas, attempt);
     const settlementAccountId =
-      await this.wallet.getSystemAccount('card_settlement');
+      await this.wallet.getSystemAccount(FUEL_SETTLEMENT);
 
     return this.wallet.runInTransaction(async (session) => {
       const owner = await this.wallet.getOrCreateUserWallet(ownerId, session);

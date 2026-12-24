@@ -1,7 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { BillingTickerService } from './billing-ticker.service';
 import { TranslationStateService } from './translation-state.service';
-import { UsersRepository } from '../../users/users.repository';
+import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { TranslationUsageRepository } from '../repositories/translation-usage.repository';
 import { TranslationUsageEndReason } from '../schemas/translation-usage.schema';
 import { TRANSLATION_CONFIG } from '../translation.config';
@@ -28,7 +28,7 @@ describe('BillingTickerService', () => {
     markLowBalanceEmitted: jest.Mock;
     deleteBalance: jest.Mock;
   };
-  let usersRepository: { decrementTranslationBalance: jest.Mock };
+  let subscriptions: { consume: jest.Mock };
   let translationUsageRepository: {
     startSession: jest.Mock;
     flushConsumption: jest.Mock;
@@ -59,8 +59,12 @@ describe('BillingTickerService', () => {
         .mockResolvedValue(false),
       deleteBalance: jest.fn().mockResolvedValue(undefined),
     };
-    usersRepository = {
-      decrementTranslationBalance: jest.fn().mockResolvedValue(0),
+    subscriptions = {
+      consume: jest.fn().mockResolvedValue({
+        balanceUnits: 0,
+        consumedUnits: 0,
+        replayed: false,
+      }),
     };
     translationUsageRepository = {
       startSession: jest
@@ -78,7 +82,7 @@ describe('BillingTickerService', () => {
           provide: TranslationStateService,
           useValue: translationStateService,
         },
-        { provide: UsersRepository, useValue: usersRepository },
+        { provide: SubscriptionsService, useValue: subscriptions },
         {
           provide: TranslationUsageRepository,
           useValue: translationUsageRepository,
@@ -194,14 +198,34 @@ describe('BillingTickerService', () => {
 
     await jest.advanceTimersByTimeAsync(15_000);
 
-    expect(usersRepository.decrementTranslationBalance).toHaveBeenCalledWith(
-      'listener1',
-      15,
-    );
+    expect(subscriptions.consume).toHaveBeenCalledWith({
+      userId: 'listener1',
+      service: 'translation',
+      units: 15,
+      idempotencyKey: 'translation-usage:session-1:15',
+    });
     expect(translationUsageRepository.flushConsumption).toHaveBeenCalledWith(
       'session-1',
       expect.objectContaining({ secondsConsumed: 15 }),
     );
+  });
+
+  it('gives each flush its own key, from the running total', async () => {
+    await start(100);
+
+    await jest.advanceTimersByTimeAsync(30_000);
+
+    expect(
+      subscriptions.consume.mock.calls.map(
+        ([input]: [{ units: number; idempotencyKey: string }]) => [
+          input.units,
+          input.idempotencyKey,
+        ],
+      ),
+    ).toEqual([
+      [15, 'translation-usage:session-1:15'],
+      [15, 'translation-usage:session-1:30'],
+    ]);
   });
 
   it('reconciles the final delta and finalizes the usage record on stop', async () => {
@@ -215,10 +239,12 @@ describe('BillingTickerService', () => {
       TranslationUsageEndReason.LEFT_CALL,
     );
 
-    expect(usersRepository.decrementTranslationBalance).toHaveBeenCalledWith(
-      'listener1',
-      5,
-    );
+    expect(subscriptions.consume).toHaveBeenCalledWith({
+      userId: 'listener1',
+      service: 'translation',
+      units: 5,
+      idempotencyKey: 'translation-usage:session-1:5',
+    });
     expect(translationUsageRepository.finalizeSession).toHaveBeenCalledWith(
       'session-1',
       TranslationUsageEndReason.LEFT_CALL,
