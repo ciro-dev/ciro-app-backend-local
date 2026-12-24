@@ -1,6 +1,5 @@
 import {
   Body,
-  BadRequestException,
   Controller,
   Get,
   Headers,
@@ -11,66 +10,81 @@ import {
   Request,
   UseGuards,
 } from '@nestjs/common';
-import type { Request as ExpressRequest } from 'express';
 import { IdempotencyKey } from '../../../common/decorators/idempotency-key.decorator';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { PaymentsService } from '../../payments/payments.service';
+import { readRawWebhookBody } from '../../payments/raw-webhook-body';
+import type { RawWebhookRequest } from '../../payments/raw-webhook-body';
+import type { PaymentDocument } from '../../payments/schemas/payment.schema';
 import { CreateCiroFuelPaymentDto } from './dto/create-ciro-fuel-payment.dto';
-import { CiroFuelPaymentService } from './ciro-fuel-payment.service';
+import { WALLET_TOP_UP_PURPOSE } from './wallet-top-up.handler';
 
 interface AuthedRequest {
   user: { userId: string };
 }
 
-interface RawWebhookRequest extends ExpressRequest {
-  body: string | Buffer;
-  rawBody?: Buffer;
+/** The app reads this shape. It must not change. */
+function toCheckoutResponse(payment: PaymentDocument) {
+  return {
+    paymentId: payment._id,
+    orderId: payment.orderId,
+    amountHalalas: payment.amountHalalas,
+    currency: 'SAR',
+    status: payment.status,
+    redirectUrl: payment.redirectUrl,
+    providerTransactionId: payment.providerTransactionId,
+    providerStatus: payment.providerStatus,
+  };
 }
 
+/** Wallet top-up, on top of the payments module. */
 @Controller('ciro-fuel-payment')
 export class CiroFuelPaymentController {
-  constructor(
-    private readonly ciroFuelPaymentService: CiroFuelPaymentService,
-  ) {}
+  constructor(private readonly payments: PaymentsService) {}
 
   @Post('checkout')
   @UseGuards(JwtAuthGuard)
   @HttpCode(HttpStatus.OK)
-  createCheckout(
+  async createCheckout(
     @Request() req: AuthedRequest,
     @IdempotencyKey() idempotencyKey: string,
     @Body() dto: CreateCiroFuelPaymentDto,
   ) {
-    return this.ciroFuelPaymentService.createCheckout(
-      req.user.userId,
+    const { payment } = await this.payments.start({
+      userId: req.user.userId,
+      purpose: WALLET_TOP_UP_PURPOSE,
+      amountHalalas: dto.amountHalalas,
       idempotencyKey,
-      dto,
-    );
+      email: dto.email,
+    });
+    return toCheckoutResponse(payment);
   }
 
   @Get(':id')
   @UseGuards(JwtAuthGuard)
-  getPayment(@Request() req: AuthedRequest, @Param('id') id: string) {
-    return this.ciroFuelPaymentService.getPayment(req.user.userId, id);
+  async getPayment(@Request() req: AuthedRequest, @Param('id') id: string) {
+    return toCheckoutResponse(
+      await this.payments.findForUser(
+        id,
+        req.user.userId,
+        WALLET_TOP_UP_PURPOSE,
+      ),
+    );
   }
 
+  /**
+   * The old EdfaPay webhook path. Kept until the EdfaPay dashboard points at
+   * POST /payments/webhook/edfapay; both run the same code.
+   */
   @Post('webhook')
   @HttpCode(HttpStatus.OK)
   handleWebhook(
     @Request() req: RawWebhookRequest,
     @Headers('x-edfapay-signature') signature?: string,
   ) {
-    const rawBody =
-      req.rawBody ??
-      (Buffer.isBuffer(req.body)
-        ? req.body
-        : typeof req.body === 'string'
-          ? Buffer.from(req.body, 'utf8')
-          : null);
-    if (!rawBody) {
-      throw new BadRequestException(
-        'EdfaPay webhook body must be received as raw text',
-      );
-    }
-    return this.ciroFuelPaymentService.handleWebhook(rawBody, signature);
+    return this.payments.handleEdfaPayWebhook(
+      readRawWebhookBody(req),
+      signature,
+    );
   }
 }

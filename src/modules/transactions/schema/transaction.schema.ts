@@ -2,7 +2,6 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { TransactionType } from '../enum/transaction-type.enum';
 import { HydratedDocument } from 'mongoose';
 import { CiroFuelTransaction } from '../../ciro-fuel/ciro-fuel-transactions/schemas/ciro-fuel-transaction.schema';
-import { CiroFuelPayment } from '../../ciro-fuel/ciro-fuel-payment/schemas/ciro-fuel-payment.schema';
 import type { UUID } from 'crypto';
 
 export type TransactionDocument = HydratedDocument<Transaction>;
@@ -17,7 +16,7 @@ export class Transaction {
     refPath: 'type',
     required: true,
   })
-  transaction: UUID | CiroFuelTransaction | CiroFuelPayment;
+  transaction: UUID | CiroFuelTransaction;
 }
 
 export const TransactionSchema = SchemaFactory.createForClass(Transaction);

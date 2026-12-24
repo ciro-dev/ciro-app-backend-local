@@ -1,4 +1,4 @@
-export enum CiroFuelPaymentStatus {
+export enum PaymentStatus {
   INITIATING = 'initiating',
   PENDING = 'pending',
   COMPLETED = 'completed',

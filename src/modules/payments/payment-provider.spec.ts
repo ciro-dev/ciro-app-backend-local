@@ -1,0 +1,213 @@
+import { ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { PaymentHandler, PaymentHandlerRegistry } from './payment-handler';
+import {
+  PaymentProvider,
+  PaymentProviderSelector,
+  providerSettingName,
+} from './payment-provider';
+import { MockPaymentProvider } from './providers/mock.provider';
+import type { PaymentDocument } from './schemas/payment.schema';
+
+function fakeProvider(name: string): PaymentProvider {
+  return {
+    name,
+    prepare: jest.fn().mockResolvedValue(undefined),
+    start: jest.fn(),
+  };
+}
+
+function handler(purpose: string, defaultProvider?: string): PaymentHandler {
+  return {
+    purpose,
+    defaultProvider,
+    canStart: jest.fn().mockResolvedValue(undefined),
+    onPaid: jest.fn().mockResolvedValue(undefined),
+  };
+}
+
+describe('providerSettingName', () => {
+  it('names the setting for a purpose, and for a platform', () => {
+    expect(providerSettingName('translation_minutes')).toBe(
+      'PAYMENT_PROVIDER_TRANSLATION_MINUTES',
+    );
+    expect(providerSettingName('translation_minutes', 'ios')).toBe(
+      'PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS',
+    );
+  });
+});
+
+describe('PaymentProviderSelector', () => {
+  const edfapay = fakeProvider('edfapay');
+  const mock = fakeProvider('mock');
+  const apple = fakeProvider('apple');
+  let settings: Record<string, string>;
+  let registry: PaymentHandlerRegistry;
+  let selector: PaymentProviderSelector;
+
+  beforeEach(() => {
+    settings = {};
+    const config = {
+      get: jest.fn((key: string) => settings[key]),
+    } as unknown as ConfigService;
+    registry = new PaymentHandlerRegistry();
+    registry.register(handler('wallet_top_up', 'edfapay'));
+    registry.register(handler('translation_minutes'));
+    selector = new PaymentProviderSelector(
+      [edfapay, mock, apple],
+      registry,
+      config,
+    );
+  });
+
+  describe('select', () => {
+    it('uses the handler default when nothing is set', () => {
+      expect(selector.select('wallet_top_up')).toBe(edfapay);
+      expect(selector.select('wallet_top_up', 'ios')).toBe(edfapay);
+    });
+
+    it('prefers the setting for the purpose over the default', () => {
+      settings.PAYMENT_PROVIDER_WALLET_TOP_UP = 'mock';
+
+      expect(selector.select('wallet_top_up')).toBe(mock);
+      expect(selector.select('wallet_top_up', 'android')).toBe(mock);
+    });
+
+    it('prefers the setting for the platform over the purpose', () => {
+      settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES = 'mock';
+      settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS = 'apple';
+
+      expect(selector.select('translation_minutes', 'ios')).toBe(apple);
+      expect(selector.select('translation_minutes', 'android')).toBe(mock);
+      expect(selector.select('translation_minutes')).toBe(mock);
+    });
+
+    it('reads the name without case or spaces', () => {
+      settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES = ' Mock ';
+
+      expect(selector.select('translation_minutes')).toBe(mock);
+    });
+
+    it('skips an empty setting', () => {
+      settings.PAYMENT_PROVIDER_WALLET_TOP_UP = '';
+
+      expect(selector.select('wallet_top_up')).toBe(edfapay);
+    });
+
+    it.each([
+      ['no provider', {}],
+      ['an unknown provider', { PAYMENT_PROVIDER_TRANSLATION_MINUTES: 'x' }],
+    ])('answers 503 for %s', (_label, values) => {
+      Object.assign(settings, values);
+
+      expect(() => selector.select('translation_minutes')).toThrow(
+        new ServiceUnavailableException(
+          'No payment provider is configured for this payment',
+        ),
+      );
+    });
+  });
+
+  describe('startup check', () => {
+    it('passes with known providers', () => {
+      settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES = 'mock';
+      settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS = 'apple';
+
+      expect(() => selector.onApplicationBootstrap()).not.toThrow();
+    });
+
+    it('passes for a purpose with no provider: it answers 503 instead', () => {
+      expect(() => selector.onApplicationBootstrap()).not.toThrow();
+    });
+
+    it.each([
+      'PAYMENT_PROVIDER_WALLET_TOP_UP',
+      'PAYMENT_PROVIDER_WALLET_TOP_UP_ANDROID',
+      'PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS',
+    ])('refuses an unknown provider in %s', (setting) => {
+      settings[setting] = 'stripe';
+
+      expect(() => selector.onApplicationBootstrap()).toThrow(
+        `${setting} names an unknown payment provider "stripe"`,
+      );
+    });
+
+    it('refuses an unknown default provider', () => {
+      registry.register(handler('gift_cards', 'stripe'));
+
+      expect(() => selector.onApplicationBootstrap()).toThrow(
+        'The default provider of "gift_cards" names an unknown payment provider "stripe"',
+      );
+    });
+
+    describe('in production', () => {
+      beforeEach(() => {
+        settings.NODE_ENV = 'production';
+      });
+
+      it('passes without mock', () => {
+        settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS = 'apple';
+
+        expect(() => selector.onApplicationBootstrap()).not.toThrow();
+      });
+
+      it.each([
+        'PAYMENT_PROVIDER_WALLET_TOP_UP',
+        'PAYMENT_PROVIDER_TRANSLATION_MINUTES',
+        'PAYMENT_PROVIDER_TRANSLATION_MINUTES_ANDROID',
+      ])('refuses mock in %s', (setting) => {
+        settings[setting] = 'mock';
+
+        expect(() => selector.onApplicationBootstrap()).toThrow(
+          `${setting} names the mock payment provider, which is refused in production`,
+        );
+      });
+
+      it('refuses mock as a default provider', () => {
+        registry.register(handler('gift_cards', 'mock'));
+
+        expect(() => selector.onApplicationBootstrap()).toThrow(
+          'The default provider of "gift_cards" names the mock payment provider, which is refused in production',
+        );
+      });
+    });
+
+    it('allows mock outside production', () => {
+      settings.NODE_ENV = 'staging';
+      settings.PAYMENT_PROVIDER_WALLET_TOP_UP = 'mock';
+
+      expect(() => selector.onApplicationBootstrap()).not.toThrow();
+    });
+  });
+});
+
+describe('MockPaymentProvider', () => {
+  const payment = { _id: 'payment-1' } as unknown as PaymentDocument;
+  const withNodeEnv = (nodeEnv?: string) =>
+    new MockPaymentProvider({
+      get: jest.fn((key: string) => (key === 'NODE_ENV' ? nodeEnv : undefined)),
+    } as unknown as ConfigService);
+
+  it('reports the payment paid at once', async () => {
+    await expect(withNodeEnv('staging').start(payment)).resolves.toEqual({
+      kind: 'paid',
+      providerStatus: 'paid',
+      providerTransactionId: 'mock-payment-1',
+    });
+  });
+
+  it.each(['development', 'test', 'staging', undefined])(
+    'can start a payment when NODE_ENV is %s',
+    async (nodeEnv) => {
+      await expect(withNodeEnv(nodeEnv).prepare()).resolves.toBeUndefined();
+    },
+  );
+
+  it('refuses a payment in production', async () => {
+    await expect(withNodeEnv('production').prepare()).rejects.toThrow(
+      new ServiceUnavailableException(
+        'The mock payment provider is refused in production',
+      ),
+    );
+  });
+});

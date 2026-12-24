@@ -18,8 +18,9 @@ async function bootstrap() {
     rawBody: true,
   });
 
+  // EdfaPay signs the exact body bytes, so its webhooks keep the raw text.
   app.use(
-    '/ciro-fuel-payment/webhook',
+    ['/payments/webhook/edfapay', '/ciro-fuel-payment/webhook'],
     express.text({
       type: 'text/plain',
       limit: '32kb',

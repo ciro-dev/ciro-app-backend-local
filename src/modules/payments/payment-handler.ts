@@ -1,0 +1,49 @@
+import { Injectable } from '@nestjs/common';
+import type { ClientSession } from 'mongoose';
+import type { PaymentDocument } from './schemas/payment.schema';
+
+/**
+ * What a service that sells something gives the payments module. The
+ * service registers it with `PaymentHandlerRegistry` in `onModuleInit`.
+ */
+export interface PaymentHandler {
+  /** Such as 'wallet_top_up'. Also names the PAYMENT_PROVIDER_* setting. */
+  readonly purpose: string;
+  /** The provider to use when no PAYMENT_PROVIDER_* setting names one. */
+  readonly defaultProvider?: string;
+  /** Throws to refuse before any money moves, such as for a frozen wallet. */
+  canStart(userId: string, referenceId?: string): Promise<void>;
+  /** Runs in the same transaction that marks the payment completed. */
+  onPaid(payment: PaymentDocument, session: ClientSession): Promise<void>;
+}
+
+// The purpose becomes part of an environment variable name.
+const PURPOSE_PATTERN = /^[a-z][a-z0-9_]*$/;
+
+/** One handler per purpose. */
+@Injectable()
+export class PaymentHandlerRegistry {
+  private readonly handlers = new Map<string, PaymentHandler>();
+
+  register(handler: PaymentHandler): void {
+    if (!PURPOSE_PATTERN.test(handler.purpose)) {
+      throw new Error(
+        `Invalid payment purpose "${handler.purpose}": use lowercase letters, digits and underscores`,
+      );
+    }
+    if (this.handlers.has(handler.purpose)) {
+      throw new Error(
+        `A payment handler is already registered for "${handler.purpose}"`,
+      );
+    }
+    this.handlers.set(handler.purpose, handler);
+  }
+
+  get(purpose: string): PaymentHandler | undefined {
+    return this.handlers.get(purpose);
+  }
+
+  purposes(): string[] {
+    return [...this.handlers.keys()];
+  }
+}

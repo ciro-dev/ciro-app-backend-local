@@ -1,0 +1,36 @@
+import { Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import type { PaymentProvider, PaymentStartOutcome } from '../payment-provider';
+import type { PaymentDocument } from '../schemas/payment.schema';
+
+/**
+ * Pays at once, with no money arriving, so a service can be tested before a
+ * real provider exists. Choose it with PAYMENT_PROVIDER_<PURPOSE>=mock.
+ * The server refuses to start with it in production.
+ */
+@Injectable()
+export class MockPaymentProvider implements PaymentProvider<void> {
+  readonly name = 'mock';
+
+  constructor(private readonly config: ConfigService) {}
+
+  /** A second guard after the startup check. */
+  prepare(): Promise<void> {
+    if (this.config.get<string>('NODE_ENV') === 'production') {
+      return Promise.reject(
+        new ServiceUnavailableException(
+          'The mock payment provider is refused in production',
+        ),
+      );
+    }
+    return Promise.resolve();
+  }
+
+  start(payment: PaymentDocument): Promise<PaymentStartOutcome> {
+    return Promise.resolve({
+      kind: 'paid',
+      providerStatus: 'paid',
+      providerTransactionId: `mock-${payment._id}`,
+    });
+  }
+}

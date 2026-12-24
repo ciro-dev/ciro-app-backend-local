@@ -21,17 +21,13 @@ const CLOSED_ROUTES: Array<[keyof typeof RequestMethod, string]> = [
 
 // AppModule validates its environment when its file loads. Dummy values for
 // the required variables keep this test independent of `.env`. Nothing uses
-// them, because no provider is created. The EdfaPay three are required even
-// without EDFAPAY_API_KEY, because a Joi `is` condition matches a missing key.
+// them, because no provider is created.
 const REQUIRED_ENV: Record<string, string> = {
   MONGODB_URI: 'mongodb://127.0.0.1:1/unused',
   JWT_SECRET: 'unused',
   LIVEKIT_API_KEY: 'unused',
   LIVEKIT_API_SECRET: 'unused',
   LIVEKIT_WS_URL: 'wss://unused.invalid',
-  EDFAPAY_SUCCESS_URL: 'https://unused.invalid/success',
-  EDFAPAY_FAILURE_URL: 'https://unused.invalid/failure',
-  EDFAPAY_WEBHOOK_SECRET: 'unused',
 };
 
 type ModuleEntry =
@@ -174,6 +170,10 @@ describe('Routes closed by Payment task 1', () => {
     expect(routes).toContainEqual({
       method: 'POST',
       path: '/ciro-fuel-payment/webhook',
+    });
+    expect(routes).toContainEqual({
+      method: 'POST',
+      path: '/payments/webhook/edfapay',
     });
   });
 
