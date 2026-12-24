@@ -19,7 +19,9 @@ import { PaymentsModule } from '../../payments/payments.module';
 import { PaymentsService } from '../../payments/payments.service';
 import { PaymentsSweepProcessor } from '../../payments/payments-sweep.processor';
 import { PaymentsWebhookController } from '../../payments/payments-webhook.controller';
+import { PaymentsController } from '../../payments/payments.controller';
 import { Payment } from '../../payments/schemas/payment.schema';
+import { StoreAccountToken } from '../../payments/schemas/store-account-token.schema';
 import { UsersService } from '../../users/users.service';
 import { WalletService } from '../../wallet/wallet.service';
 import { CiroFuelPaymentController } from './ciro-fuel-payment.controller';
@@ -46,6 +48,7 @@ async function boot(settings: Record<string, string>): Promise<TestingModule> {
         declared<Provider>(MODULE_METADATA.PROVIDERS, m),
       ),
       { provide: getModelToken(Payment.name), useValue: {} },
+      { provide: getModelToken(StoreAccountToken.name), useValue: {} },
       { provide: HttpService, useValue: {} },
       { provide: UsersService, useValue: {} },
       { provide: WalletService, useValue: {} },
@@ -88,6 +91,7 @@ describe('CiroFuelPaymentModule with PaymentsModule', () => {
     moduleRef = await boot({});
 
     expect(declared(MODULE_METADATA.CONTROLLERS, PaymentsModule)).toEqual([
+      PaymentsController,
       PaymentsWebhookController,
       PaymentsAdminController,
     ]);
@@ -104,6 +108,15 @@ describe('CiroFuelPaymentModule with PaymentsModule', () => {
     expect(
       moduleRef.get(PaymentProviderSelector).select('wallet_top_up').name,
     ).toBe('edfapay');
+  });
+
+  it('refuses to start when Apple sells a purpose that cannot sell through it', async () => {
+    await expect(
+      boot({
+        PAYMENT_PROVIDER_WALLET_TOP_UP_IOS: 'apple',
+        APPLE_BUNDLE_ID: 'com.example.app',
+      }),
+    ).rejects.toThrow('it has no productForStore');
   });
 
   it('schedules the recovery job at startup, every 5 minutes by default', async () => {

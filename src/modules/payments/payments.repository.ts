@@ -11,6 +11,7 @@ import {
   PaymentPlatform,
   PaymentRefund,
   PaymentReviewReason,
+  StoreEnvironment,
 } from './schemas/payment.schema';
 
 export interface NewPayment {
@@ -24,6 +25,37 @@ export interface NewPayment {
   idempotencyKey: string;
   orderId: string;
   payerEmail?: string;
+  storeProductId?: string;
+  storeAccountToken?: string;
+}
+
+/** A store's transaction, as it is saved on its payment. */
+export interface StoreTransaction {
+  transactionId: string;
+  environment: StoreEnvironment;
+  /** What the store charged, in thousandths of `currency`. */
+  priceMilli?: number;
+  currency?: string;
+  providerStatus: string;
+  /** When the transaction arrived: the payment's `paidAt`. */
+  at: Date;
+}
+
+/** A store transaction that arrived without a payment record. */
+export interface NewStorePurchase extends NewPayment {
+  storeProductId: string;
+  storeAccountToken: string;
+  transaction: StoreTransaction;
+}
+
+/** How a reversed refund leaves its payment. */
+export interface RefundReversal {
+  providerReference: string;
+  at: Date;
+  fromStatuses: PaymentStatus[];
+  toStatus: PaymentStatus.COMPLETED | PaymentStatus.NEEDS_REVIEW;
+  /** For `needs_review`: why a person must look. */
+  review?: { reason: PaymentReviewReason; note: string };
 }
 
 export interface CreditFailure {
@@ -55,6 +87,20 @@ function defined(values: Record<string, unknown>): Record<string, unknown> {
   );
 }
 
+/** The payment fields a store transaction sets. */
+function storeTransactionFields(
+  transaction: StoreTransaction,
+): Record<string, unknown> {
+  return defined({
+    providerTransactionId: transaction.transactionId,
+    providerStatus: transaction.providerStatus,
+    paidAt: transaction.at,
+    storeEnvironment: transaction.environment,
+    storePriceMilli: transaction.priceMilli,
+    storeCurrency: transaction.currency,
+  });
+}
+
 @Injectable()
 export class PaymentsRepository {
   constructor(
@@ -82,6 +128,8 @@ export class PaymentsRepository {
           idempotencyKey: input.idempotencyKey,
           orderId: input.orderId,
           payerEmail: input.payerEmail,
+          storeProductId: input.storeProductId,
+          storeAccountToken: input.storeAccountToken,
           status: PaymentStatus.INITIATING,
         },
       ]);
@@ -120,6 +168,111 @@ export class PaymentsRepository {
       .exec();
   }
 
+  /** The user's payment started with this idempotency key, if any. */
+  findByIdempotencyKey(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<PaymentDocument | null> {
+    return this.model.findOne({ user: userId, idempotencyKey }).exec();
+  }
+
+  /** The payment that carries the store transaction, if any. */
+  findByProviderTransaction(
+    provider: string,
+    transactionId: string,
+  ): Promise<PaymentDocument | null> {
+    return this.model
+      .findOne({ provider, providerTransactionId: transactionId })
+      .exec();
+  }
+
+  /**
+   * The user's open store payment for the product that has no transaction
+   * yet: the one with `id` when given, otherwise the oldest.
+   */
+  findOpenStorePayment(
+    userId: string,
+    provider: string,
+    storeProductId: string,
+    id?: string,
+  ): Promise<PaymentDocument | null> {
+    return this.model
+      .findOne({
+        ...(id === undefined ? {} : { _id: id }),
+        user: userId,
+        provider,
+        storeProductId,
+        status: { $in: OPEN_PAYMENT_STATUSES },
+        paidAt: null,
+        providerTransactionId: null,
+      })
+      .sort({ createdAt: 1, _id: 1 })
+      .exec();
+  }
+
+  /**
+   * Puts the store's transaction on an open payment that has none, and
+   * records the money as reported. Null when the payment changed first: it
+   * closed, expired or got another transaction. Throws a duplicate key
+   * error when another payment already carries this transaction.
+   */
+  attachStoreTransaction(
+    id: string,
+    provider: string,
+    transaction: StoreTransaction,
+  ): Promise<PaymentDocument | null> {
+    return this.model
+      .findOneAndUpdate(
+        {
+          _id: id,
+          provider,
+          status: { $in: OPEN_PAYMENT_STATUSES },
+          paidAt: null,
+          providerTransactionId: null,
+        },
+        { $set: storeTransactionFields(transaction) },
+        AFTER,
+      )
+      .exec();
+  }
+
+  /**
+   * Creates a pending payment for a store transaction that arrived without
+   * one. A transaction or key that is already saved returns that payment.
+   */
+  async createStorePurchase(input: NewStorePurchase): Promise<PaymentDocument> {
+    try {
+      const [payment] = await this.model.create([
+        {
+          _id: input.id,
+          user: input.userId,
+          purpose: input.purpose,
+          referenceId: input.referenceId,
+          amountHalalas: input.amountHalalas,
+          provider: input.provider,
+          platform: input.platform,
+          idempotencyKey: input.idempotencyKey,
+          orderId: input.orderId,
+          storeProductId: input.storeProductId,
+          storeAccountToken: input.storeAccountToken,
+          status: PaymentStatus.PENDING,
+          ...storeTransactionFields(input.transaction),
+        },
+      ]);
+      return payment;
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+      const existing =
+        (await this.findByProviderTransaction(
+          input.provider,
+          input.transaction.transactionId,
+        )) ??
+        (await this.findByIdempotencyKey(input.userId, input.idempotencyKey));
+      if (!existing) throw error;
+      return existing;
+    }
+  }
+
   findByOrderId(
     orderId: string,
     session?: ClientSession,
@@ -127,6 +280,17 @@ export class PaymentsRepository {
     return this.model
       .findOne({ orderId })
       .session(session ?? null)
+      .exec();
+  }
+
+  /** A store payment waits for the app to buy the product. */
+  markStorePending(id: string): Promise<PaymentDocument | null> {
+    return this.model
+      .findOneAndUpdate(
+        { _id: id, status: PaymentStatus.INITIATING },
+        { $set: { status: PaymentStatus.PENDING } },
+        AFTER,
+      )
       .exec();
   }
 
@@ -371,13 +535,24 @@ export class PaymentsRepository {
       .exec();
   }
 
-  /** Open payments started before `startedBefore` that were not reported yet. */
-  findStuck(startedBefore: Date, limit: number): Promise<PaymentDocument[]> {
+  /**
+   * Open payments started before `startedBefore` that were not reported
+   * yet. A payment of a quiet provider is left out until money is reported
+   * for it.
+   */
+  findStuck(
+    startedBefore: Date,
+    limit: number,
+    quietProviders: string[] = [],
+  ): Promise<PaymentDocument[]> {
     return this.model
       .find({
         status: { $in: OPEN_PAYMENT_STATUSES },
         createdAt: { $lte: startedBefore },
         stuckAlertedAt: null,
+        ...(quietProviders.length > 0
+          ? { $nor: [{ provider: { $in: quietProviders }, paidAt: null }] }
+          : {}),
       })
       .sort({ createdAt: 1 })
       .limit(limit)
@@ -397,18 +572,27 @@ export class PaymentsRepository {
 
   /**
    * Open payments started before `startedBefore`, with no word of money,
-   * that were already reported as stuck.
+   * that were already reported as stuck. A quiet provider's payments are
+   * never reported, so they need no report.
    */
   findExpirable(
     startedBefore: Date,
     limit: number,
+    quietProviders: string[] = [],
   ): Promise<PaymentDocument[]> {
     return this.model
       .find({
         status: { $in: OPEN_PAYMENT_STATUSES },
         createdAt: { $lte: startedBefore },
         paidAt: null,
-        stuckAlertedAt: { $ne: null },
+        ...(quietProviders.length > 0
+          ? {
+              $or: [
+                { stuckAlertedAt: { $ne: null } },
+                { provider: { $in: quietProviders } },
+              ],
+            }
+          : { stuckAlertedAt: { $ne: null } }),
       })
       .sort({ createdAt: 1 })
       .limit(limit)
@@ -468,6 +652,52 @@ export class PaymentsRepository {
             : {}),
         },
         { ...AFTER, session },
+      )
+      .exec();
+  }
+
+  /**
+   * Marks the refund reversed and moves the payment to `toStatus`. Null
+   * when the payment is in none of `fromStatuses`, or the refund is not
+   * there or already reversed.
+   */
+  reverseRefund(
+    id: string,
+    reversal: RefundReversal,
+    session?: ClientSession,
+  ): Promise<PaymentDocument | null> {
+    return this.model
+      .findOneAndUpdate(
+        {
+          _id: id,
+          status: { $in: reversal.fromStatuses },
+          refunds: {
+            $elemMatch: {
+              providerReference: reversal.providerReference,
+              reversedAt: null,
+            },
+          },
+        },
+        {
+          $set: {
+            'refunds.$[refund].reversedAt': reversal.at,
+            status: reversal.toStatus,
+            ...(reversal.review
+              ? {
+                  reviewReason: reversal.review.reason,
+                  reviewNote: reversal.review.note,
+                  reviewSince: reversal.at,
+                }
+              : {}),
+          },
+        },
+        {
+          ...AFTER,
+          session,
+          arrayFilters: [
+            { 'refund.providerReference': reversal.providerReference },
+          ],
+        },
       )
       .exec();
   }

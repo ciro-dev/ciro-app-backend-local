@@ -31,10 +31,53 @@ import { PaymentsRepository } from './payments.repository';
 import { EdfaPayProvider } from './providers/edfapay.provider';
 import { PaymentDocument, PaymentReviewReason } from './schemas/payment.schema';
 
-/** What the app does next. */
+/**
+ * What the app does next: open the provider's page, buy the product in the
+ * store's own sheet with the user's account token, or nothing.
+ */
 export type PaymentNextStep =
   | { kind: 'redirect'; url: string }
+  | { kind: 'store'; storeProductId: string; accountToken: string }
   | { kind: 'none' };
+
+/** A payment's status as the app sees it. */
+export type AppPaymentStatus = 'pending' | 'completed' | 'failed';
+
+/**
+ * A payment in review may still be credited, so the app keeps waiting. A
+ * refunded one shows as failed.
+ */
+export function appStatusOf(status: PaymentStatus): AppPaymentStatus {
+  switch (status) {
+    case PaymentStatus.COMPLETED:
+      return 'completed';
+    case PaymentStatus.FAILED:
+    case PaymentStatus.REFUNDED:
+      return 'failed';
+    default:
+      return 'pending';
+  }
+}
+
+/** The app's next step for a payment, from what is saved on it. */
+function nextStepOf(payment: PaymentDocument): PaymentNextStep {
+  if (payment.status !== PaymentStatus.PENDING) return { kind: 'none' };
+  if (payment.redirectUrl)
+    return { kind: 'redirect', url: payment.redirectUrl };
+  // Once the store's transaction is here, buying again would pay twice.
+  if (
+    payment.storeProductId &&
+    payment.storeAccountToken &&
+    !payment.providerTransactionId
+  ) {
+    return {
+      kind: 'store',
+      storeProductId: payment.storeProductId,
+      accountToken: payment.storeAccountToken,
+    };
+  }
+  return { kind: 'none' };
+}
 
 export interface StartPaymentResult {
   paymentId: string;
@@ -140,6 +183,8 @@ export class PaymentsService {
       idempotencyKey: input.idempotencyKey,
       orderId: randomUUID(),
       payerEmail: prepared.payerEmail,
+      storeProductId: prepared.store?.productId,
+      storeAccountToken: prepared.store?.accountToken,
     });
     if (payment.amountHalalas !== input.amountHalalas) {
       throw new ConflictException(
@@ -170,6 +215,10 @@ export class PaymentsService {
         return this.toResult(
           await this.recordRedirect(payment, input.userId, outcome.url),
         );
+      case 'store':
+        return this.toResult(
+          await this.recordStorePending(payment, input.userId),
+        );
       case 'paid':
         return this.toResult(await this.settlePaid(payment.orderId, outcome));
       case 'rejected':
@@ -188,6 +237,29 @@ export class PaymentsService {
           paymentId: payment._id,
         });
     }
+  }
+
+  /**
+   * The user's payment started with `idempotencyKey`, answered as a repeat
+   * of `start` answers it. Null when there is none. A service calls it
+   * before its own checks, so a repeated request gets the first payment
+   * even when the price changed in between.
+   */
+  async resume(
+    userId: string,
+    idempotencyKey: string,
+  ): Promise<StartPaymentResult | null> {
+    const payment = await this.payments.findByIdempotencyKey(
+      userId,
+      idempotencyKey,
+    );
+    if (!payment) return null;
+    if (payment.redirectUrl || payment.status !== PaymentStatus.INITIATING) {
+      return this.toResult(payment);
+    }
+    throw new ConflictException(
+      'Checkout initialization is already in progress for this idempotency key',
+    );
   }
 
   /** The user's own payment, of one purpose when given. 404 otherwise. */
@@ -273,8 +345,9 @@ export class PaymentsService {
   }
 
   /**
-   * Credits a payment the provider already reported paid, after crediting
-   * failed. The recovery job calls it.
+   * Credits a payment whose money the provider already reported: after
+   * crediting failed, from the recovery job, or once a store's transaction
+   * is saved on it. No amount is compared: a store charges its own price.
    */
   retrySettlement(payment: PaymentDocument): Promise<PaymentDocument> {
     return this.settlePaid(payment.orderId, {
@@ -530,6 +603,17 @@ export class PaymentsService {
     return current;
   }
 
+  private async recordStorePending(
+    payment: PaymentDocument,
+    userId: string,
+  ): Promise<PaymentDocument> {
+    const current =
+      (await this.payments.markStorePending(payment._id)) ??
+      (await this.payments.findForUser(payment._id, userId));
+    if (!current) throw new NotFoundException('Payment order not found');
+    return current;
+  }
+
   private handlerFor(purpose: string): PaymentHandler {
     const handler = this.handlers.get(purpose);
     if (!handler) {
@@ -542,10 +626,7 @@ export class PaymentsService {
     return {
       paymentId: payment._id,
       status: payment.status,
-      next:
-        payment.status === PaymentStatus.PENDING && payment.redirectUrl
-          ? { kind: 'redirect', url: payment.redirectUrl }
-          : { kind: 'none' },
+      next: nextStepOf(payment),
       payment,
     };
   }

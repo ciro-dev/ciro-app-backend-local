@@ -30,7 +30,11 @@ import {
 } from './payment-provider';
 import { DEFAULT_PAYMENTS_CONFIG } from './payments.config';
 import { PaymentsRepository, ReviewChange } from './payments.repository';
-import { paymentAlertDetails, PaymentsService } from './payments.service';
+import {
+  appStatusOf,
+  paymentAlertDetails,
+  PaymentsService,
+} from './payments.service';
 import {
   EdfaPayCallbackEvent,
   edfaPayCardCallbackHash,
@@ -84,6 +88,8 @@ function repositoryMock(payment: object) {
         }),
     ),
     addGatewayIdHint: jest.fn().mockResolvedValue(undefined),
+    markStorePending: jest.fn().mockResolvedValue(null),
+    findByIdempotencyKey: jest.fn().mockResolvedValue(null),
   };
 }
 
@@ -1434,6 +1440,169 @@ describe('PaymentsService', () => {
         providerTransactionId,
         session,
       );
+    });
+
+    it('credits a store payment with no amount check', async () => {
+      const reported = {
+        ...basePayment,
+        amountHalalas: 999,
+        status: PaymentStatus.PENDING,
+        providerStatus: 'ONE_TIME_CHARGE',
+        providerTransactionId: '2000000123',
+        paidAt: new Date(),
+      };
+      payments.findByOrderId.mockResolvedValue(reported);
+
+      await expect(
+        service.retrySettlement(asPayment(reported)),
+      ).resolves.toMatchObject({ status: PaymentStatus.COMPLETED });
+      expect(payments.markCompleted).toHaveBeenCalledWith(
+        paymentId,
+        'ONE_TIME_CHARGE',
+        '2000000123',
+        session,
+      );
+    });
+  });
+
+  describe('a store payment', () => {
+    const store = { productId: 'minutes.60', accountToken: 'token-1' };
+    const storePending = {
+      ...basePayment,
+      provider: 'apple',
+      status: PaymentStatus.PENDING,
+      storeProductId: 'minutes.60',
+      storeAccountToken: 'token-1',
+    };
+
+    beforeEach(() => {
+      provider.prepare.mockResolvedValue({ data: 'prepared', store });
+      provider.start.mockResolvedValue({ kind: 'store' });
+    });
+
+    it('saves the product and the token, and tells the app to buy it', async () => {
+      payments.markStorePending.mockResolvedValue(storePending);
+
+      await expect(service.start(input)).resolves.toEqual({
+        paymentId,
+        status: PaymentStatus.PENDING,
+        next: {
+          kind: 'store',
+          storeProductId: 'minutes.60',
+          accountToken: 'token-1',
+        },
+        payment: storePending,
+      });
+      expect(payments.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          storeProductId: 'minutes.60',
+          storeAccountToken: 'token-1',
+        }),
+      );
+      expect(payments.markStorePending).toHaveBeenCalledWith(paymentId);
+      expect(handler.onPaid).not.toHaveBeenCalled();
+    });
+
+    it('answers with the payment as it is when the store got there first', async () => {
+      const completed = {
+        ...storePending,
+        status: PaymentStatus.COMPLETED,
+        providerTransactionId: '2000000123',
+      };
+      payments.findForUser.mockResolvedValue(completed);
+
+      await expect(service.start(input)).resolves.toMatchObject({
+        status: PaymentStatus.COMPLETED,
+        next: { kind: 'none' },
+      });
+      expect(payments.findForUser).toHaveBeenCalledWith(paymentId, ownerId);
+    });
+
+    it('answers 404 when the payment is gone', async () => {
+      payments.findForUser.mockResolvedValue(null);
+
+      await expect(service.start(input)).rejects.toThrow(NotFoundException);
+    });
+
+    it('stops showing the product once its transaction is saved', async () => {
+      payments.markStorePending.mockResolvedValue({
+        ...storePending,
+        providerTransactionId: '2000000123',
+      });
+
+      await expect(service.start(input)).resolves.toMatchObject({
+        status: PaymentStatus.PENDING,
+        next: { kind: 'none' },
+      });
+    });
+  });
+
+  describe('resume', () => {
+    it('answers null when the key started no payment', async () => {
+      await expect(service.resume(ownerId, 'request-key')).resolves.toBeNull();
+      expect(payments.findByIdempotencyKey).toHaveBeenCalledWith(
+        ownerId,
+        'request-key',
+      );
+    });
+
+    it.each([
+      [
+        'an open page',
+        { status: PaymentStatus.PENDING, redirectUrl: 'https://pay.test/1' },
+        { kind: 'redirect', url: 'https://pay.test/1' },
+      ],
+      [
+        'an open store purchase',
+        {
+          status: PaymentStatus.PENDING,
+          storeProductId: 'minutes.60',
+          storeAccountToken: 'token-1',
+        },
+        {
+          kind: 'store',
+          storeProductId: 'minutes.60',
+          accountToken: 'token-1',
+        },
+      ],
+      [
+        'a completed payment',
+        { status: PaymentStatus.COMPLETED, redirectUrl: 'https://pay.test/1' },
+        { kind: 'none' },
+      ],
+      ['a failed payment', { status: PaymentStatus.FAILED }, { kind: 'none' }],
+    ])('answers %s as start answered it', async (_why, fields, next) => {
+      const earlier = { ...basePayment, ...fields };
+      payments.findByIdempotencyKey.mockResolvedValue(earlier);
+
+      await expect(service.resume(ownerId, 'request-key')).resolves.toEqual({
+        paymentId,
+        status: fields.status,
+        next,
+        payment: earlier,
+      });
+      expect(provider.start).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 while the first request is still starting', async () => {
+      payments.findByIdempotencyKey.mockResolvedValue(basePayment);
+
+      await expect(service.resume(ownerId, 'request-key')).rejects.toThrow(
+        ConflictException,
+      );
+    });
+  });
+
+  describe('appStatusOf', () => {
+    it.each([
+      [PaymentStatus.INITIATING, 'pending'],
+      [PaymentStatus.PENDING, 'pending'],
+      [PaymentStatus.NEEDS_REVIEW, 'pending'],
+      [PaymentStatus.COMPLETED, 'completed'],
+      [PaymentStatus.FAILED, 'failed'],
+      [PaymentStatus.REFUNDED, 'failed'],
+    ])('shows a %s payment as %s', (status, shown) => {
+      expect(appStatusOf(status)).toBe(shown);
     });
   });
 

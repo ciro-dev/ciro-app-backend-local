@@ -1,6 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
+import { OpsAlertService } from '../../common/ops-alert/ops-alert.service';
 import { WalletService } from '../wallet/wallet.service';
 import { PaymentStatus } from './enums/payment-status.enum';
 import {
@@ -9,6 +10,7 @@ import {
   PaymentHandlerRegistry,
 } from './payment-handler';
 import { PaymentProviderSelector } from './payment-provider';
+import { PaymentRefundsService } from './payment-refunds.service';
 import { PaymentsAdminService } from './payments-admin.service';
 import { PaymentsRepository } from './payments.repository';
 
@@ -96,11 +98,19 @@ describe('PaymentsAdminService', () => {
     providers = {
       ledgerAccountOf: jest.fn().mockReturnValue('gateway_clearing'),
     };
+    // The refund rules live in PaymentRefundsService; the admin route uses
+    // them as they are.
     admin = new PaymentsAdminService(
       payments as unknown as PaymentsRepository,
       registry,
       wallet as unknown as WalletService,
-      providers as unknown as PaymentProviderSelector,
+      new PaymentRefundsService(
+        payments as unknown as PaymentsRepository,
+        registry,
+        wallet as unknown as WalletService,
+        providers as unknown as PaymentProviderSelector,
+        { alert: jest.fn() } as unknown as OpsAlertService,
+      ),
     );
   });
 

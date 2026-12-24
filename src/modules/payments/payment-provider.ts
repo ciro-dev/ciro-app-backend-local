@@ -31,6 +31,11 @@ export interface StartPaymentInput {
   email?: string;
   /** The payer's IP address, for a provider that asks for it. */
   payerIp?: string;
+  /**
+   * The store product that sells it, for a store provider such as Apple:
+   * the app buys this product in the store's own payment sheet.
+   */
+  storeProductId?: string;
 }
 
 /** What the payments module gives a provider to prepare. */
@@ -44,6 +49,11 @@ export interface PreparedPayment<TData> {
   data: TData;
   /** Saved on the payment, for a provider that signs callbacks with it. */
   payerEmail?: string;
+  /**
+   * Saved on the payment, for a store purchase: the product the app buys,
+   * and the user's account token, which the store's transaction carries.
+   */
+  store?: { productId: string; accountToken: string };
 }
 
 /**
@@ -78,10 +88,13 @@ export type PaymentStatusCheck =
  * - paid: the money is there; the payment is settled at once.
  * - rejected: the provider refused; no money can arrive.
  * - unknown: no clear answer; a webhook may still bring the money.
+ * - store: the user pays in the store's own sheet, such as Apple's, and the
+ *   app reports the store's transaction.
  * `reason` is saved on the payment; `message` is the API's answer.
  */
 export type PaymentStartOutcome =
   | { kind: 'redirect'; url: string }
+  | { kind: 'store' }
   | { kind: 'paid'; providerStatus: string; providerTransactionId: string }
   | { kind: 'rejected'; reason: string; message: string }
   | { kind: 'unknown'; reason: string; message: string };
@@ -98,6 +111,27 @@ export interface PaymentProvider<TPrepared = unknown> {
    * paid payment from it, and a refund back to it.
    */
   readonly ledgerAccount: SystemAccountCode;
+  /**
+   * The platforms this provider serves, such as `ios` for Apple. Startup
+   * refuses a setting that names it for another platform, or for all of
+   * them. Absent: every platform.
+   */
+  readonly platforms?: readonly PaymentPlatform[];
+  /**
+   * The app store this provider sells through, such as 'apple'. A purpose
+   * sold through it needs the handler's `productForStore`.
+   */
+  readonly store?: string;
+  /**
+   * A payment with no word of money fails after the usual time with no
+   * alert: the user usually just cancelled in the store's sheet. A paid one
+   * whose credit fails still alerts.
+   */
+  readonly expiresQuietly?: boolean;
+  /** The ledger account of one payment, when it depends on the payment. */
+  ledgerAccountFor?(payment: PaymentDocument): SystemAccountCode;
+  /** Throws at startup when a purpose selects the provider but it is not set up. */
+  assertReady?(): void;
   prepare(input: PreparePaymentInput): Promise<PreparedPayment<TPrepared>>;
   start(
     payment: PaymentDocument,
@@ -141,16 +175,20 @@ export class PaymentProviderSelector implements OnApplicationBootstrap {
 
   /**
    * Refuses to start the server when a purpose, on any platform, names an
-   * unknown provider, or names `mock` in production. Handlers register in
-   * `onModuleInit`, which runs before this.
+   * unknown provider, names `mock` in production, names a provider for a
+   * platform it does not serve, or names a store provider its handler
+   * cannot sell through. A provider that is selected must also be set up.
+   * Handlers register in `onModuleInit`, which runs before this.
    */
   onApplicationBootstrap(): void {
     const production = this.config.get<string>('NODE_ENV') === 'production';
+    const selected = new Set<PaymentProvider>();
     for (const purpose of this.handlers.purposes()) {
       for (const platform of [undefined, ...PAYMENT_PLATFORMS]) {
         const choice = this.choose(purpose, platform);
         if (!choice) continue;
-        if (!this.providers.has(choice.name)) {
+        const provider = this.providers.get(choice.name);
+        if (!provider) {
           throw new Error(
             `${choice.source} names an unknown payment provider "${choice.name}"`,
           );
@@ -160,8 +198,26 @@ export class PaymentProviderSelector implements OnApplicationBootstrap {
             `${choice.source} names the mock payment provider, which is refused in production`,
           );
         }
+        if (
+          provider.platforms &&
+          (!platform || !provider.platforms.includes(platform))
+        ) {
+          const settings = provider.platforms
+            .map((served) => providerSettingName(purpose, served))
+            .join(' or ');
+          throw new Error(
+            `${choice.source} names the ${provider.name} payment provider, which serves only ${provider.platforms.join(', ')}: name it in ${settings} instead`,
+          );
+        }
+        if (provider.store && !this.handlers.get(purpose)?.productForStore) {
+          throw new Error(
+            `${choice.source} names the ${provider.name} payment provider, but the "${purpose}" handler cannot sell through it: it has no productForStore`,
+          );
+        }
+        selected.add(provider);
       }
     }
+    for (const provider of selected) provider.assertReady?.();
   }
 
   /** The provider of an existing payment, by the name saved on it. */
@@ -181,7 +237,25 @@ export class PaymentProviderSelector implements OnApplicationBootstrap {
         `This server has no payment provider "${payment.provider}"`,
       );
     }
-    return provider.ledgerAccount;
+    return provider.ledgerAccountFor?.(payment) ?? provider.ledgerAccount;
+  }
+
+  /** Providers whose payments with no word of money fail with no alert. */
+  quietProviderNames(): string[] {
+    return [...this.providers.values()]
+      .filter((provider) => provider.expiresQuietly)
+      .map((provider) => provider.name);
+  }
+
+  /** The purposes that some platform sells through the provider `name`. */
+  purposesSoldThrough(name: string): string[] {
+    return this.handlers
+      .purposes()
+      .filter((purpose) =>
+        [undefined, ...PAYMENT_PLATFORMS].some(
+          (platform) => this.choose(purpose, platform)?.name === name,
+        ),
+      );
   }
 
   /** 503 when no provider is set for this purpose. */

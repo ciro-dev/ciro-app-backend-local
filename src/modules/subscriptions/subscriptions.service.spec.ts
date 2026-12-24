@@ -441,6 +441,236 @@ describe('SubscriptionsService', () => {
     });
   });
 
+  describe('takeBack and giveBack', () => {
+    const subscriptionId = new Types.ObjectId();
+    const paymentId = randomUUID();
+    const purchase = {
+      userId,
+      service: 'translation',
+      reason: 'purchase',
+      units: 3600,
+      paymentId,
+    };
+    const takeBack = {
+      userId: userId.toHexString(),
+      service: TRANSLATION_SERVICE,
+      grantKey: `purchase:${paymentId}`,
+      idempotencyKey: `refund:${paymentId}:r1`,
+    };
+    const giveBack = {
+      userId: userId.toHexString(),
+      service: TRANSLATION_SERVICE,
+      takeBackKey: `refund:${paymentId}:r1`,
+      idempotencyKey: `refund:${paymentId}:r1:reversed`,
+    };
+    let stored: Record<string, object>;
+
+    beforeEach(() => {
+      stored = { [`purchase:${paymentId}`]: purchase };
+      entries.findByIdempotencyKey.mockImplementation((key: string) =>
+        Promise.resolve(stored[key] ?? null),
+      );
+      subscriptions.findFor.mockResolvedValue({
+        _id: subscriptionId,
+        balanceUnits: 5000,
+      });
+    });
+
+    it("takes back the grant's units, with a refund entry of the payment", async () => {
+      subscriptions.take.mockResolvedValue({ balanceUnits: 1400 });
+
+      await expect(service.takeBack(takeBack)).resolves.toEqual({
+        balanceUnits: 1400,
+        takenUnits: 3600,
+        replayed: false,
+      });
+      expect(subscriptions.take).toHaveBeenCalledWith(
+        subscriptionId,
+        3600,
+        ownSession,
+      );
+      expect(entries.insert).toHaveBeenCalledWith(
+        {
+          idempotencyKey: `refund:${paymentId}:r1`,
+          userId,
+          service: 'translation',
+          subscriptionId,
+          reason: 'refund',
+          units: -3600,
+          balanceAfterUnits: 1400,
+          paymentId,
+        },
+        ownSession,
+      );
+    });
+
+    it('takes the whole balance when it holds less than the grant', async () => {
+      subscriptions.findFor.mockResolvedValue({
+        _id: subscriptionId,
+        balanceUnits: 600,
+      });
+      subscriptions.take.mockResolvedValue({ balanceUnits: 0 });
+
+      await expect(service.takeBack(takeBack)).resolves.toMatchObject({
+        balanceUnits: 0,
+        takenUnits: 600,
+      });
+      expect(subscriptions.take).toHaveBeenCalledWith(
+        subscriptionId,
+        600,
+        ownSession,
+      );
+    });
+
+    it('writes nothing when the balance is empty', async () => {
+      subscriptions.findFor.mockResolvedValue({
+        _id: subscriptionId,
+        balanceUnits: 0,
+      });
+
+      await expect(service.takeBack(takeBack)).resolves.toEqual({
+        balanceUnits: 0,
+        takenUnits: 0,
+        replayed: false,
+      });
+      expect(subscriptions.take).not.toHaveBeenCalled();
+      expect(entries.insert).not.toHaveBeenCalled();
+    });
+
+    it('returns what an earlier take-back took, and writes nothing', async () => {
+      stored[takeBack.idempotencyKey] = {
+        userId,
+        service: 'translation',
+        reason: 'refund',
+        units: -600,
+      };
+
+      await expect(service.takeBack(takeBack)).resolves.toEqual({
+        balanceUnits: 5000,
+        takenUnits: 600,
+        replayed: true,
+      });
+      expect(subscriptions.take).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['there is no grant with the key', null],
+      [
+        'the grant is another user’s',
+        { ...purchase, userId: new Types.ObjectId() },
+      ],
+      ['the grant is of another service', { ...purchase, service: 'other' }],
+      ['the key names usage', { ...purchase, reason: 'usage', units: -60 }],
+      ['the key names a refund', { ...purchase, reason: 'refund', units: -60 }],
+    ])('refuses when %s', async (_why, grant) => {
+      stored[takeBack.grantKey] = grant as object;
+
+      await expect(service.takeBack(takeBack)).rejects.toBeInstanceOf(
+        SubscriptionInvariantError,
+      );
+      expect(subscriptions.take).not.toHaveBeenCalled();
+    });
+
+    it('refuses a key that a grant or a give-back used', async () => {
+      stored[takeBack.idempotencyKey] = { ...purchase, reason: 'welcome' };
+      await expect(service.takeBack(takeBack)).rejects.toBeInstanceOf(
+        SubscriptionInvariantError,
+      );
+      stored[takeBack.idempotencyKey] = {
+        ...purchase,
+        reason: 'refund',
+        units: 60,
+      };
+      await expect(service.takeBack(takeBack)).rejects.toBeInstanceOf(
+        SubscriptionInvariantError,
+      );
+    });
+
+    it('fails when the balance changed outside the transaction', async () => {
+      subscriptions.take.mockResolvedValue(null);
+
+      await expect(service.takeBack(takeBack)).rejects.toBeInstanceOf(
+        SubscriptionInvariantError,
+      );
+      expect(entries.insert).not.toHaveBeenCalled();
+    });
+
+    it('gives back exactly what the take-back took', async () => {
+      stored[giveBack.takeBackKey] = {
+        userId,
+        service: 'translation',
+        reason: 'refund',
+        units: -600,
+        paymentId,
+      };
+      subscriptions.add.mockResolvedValue({
+        _id: subscriptionId,
+        balanceUnits: 650,
+      });
+
+      await expect(service.giveBack(giveBack)).resolves.toEqual({
+        balanceUnits: 650,
+        givenUnits: 600,
+        replayed: false,
+      });
+      expect(subscriptions.add).toHaveBeenCalledWith(
+        userId,
+        'translation',
+        'second',
+        600,
+        ownSession,
+      );
+      expect(entries.insert).toHaveBeenCalledWith(
+        {
+          idempotencyKey: `refund:${paymentId}:r1:reversed`,
+          userId,
+          service: 'translation',
+          subscriptionId,
+          reason: 'refund',
+          units: 600,
+          balanceAfterUnits: 650,
+          paymentId,
+        },
+        ownSession,
+      );
+    });
+
+    it('gives nothing back when the take-back took nothing', async () => {
+      await expect(service.giveBack(giveBack)).resolves.toEqual({
+        balanceUnits: 5000,
+        givenUnits: 0,
+        replayed: false,
+      });
+      expect(subscriptions.add).not.toHaveBeenCalled();
+      expect(entries.insert).not.toHaveBeenCalled();
+    });
+
+    it('returns what an earlier give-back gave, and writes nothing', async () => {
+      stored[giveBack.idempotencyKey] = {
+        userId,
+        service: 'translation',
+        reason: 'refund',
+        units: 600,
+      };
+
+      await expect(service.giveBack(giveBack)).resolves.toEqual({
+        balanceUnits: 5000,
+        givenUnits: 600,
+        replayed: true,
+      });
+      expect(subscriptions.add).not.toHaveBeenCalled();
+    });
+
+    it('refuses a key that names no take-back', async () => {
+      stored[giveBack.takeBackKey] = purchase;
+
+      await expect(service.giveBack(giveBack)).rejects.toBeInstanceOf(
+        SubscriptionInvariantError,
+      );
+      expect(subscriptions.add).not.toHaveBeenCalled();
+    });
+  });
+
   describe('legacySubscriptionFields', () => {
     it.each([
       ['active', 'ACTIVE'],

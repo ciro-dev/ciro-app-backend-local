@@ -70,10 +70,24 @@ export interface ProductChangeInput {
   priceHalalas?: number;
   active?: boolean;
   sortOrder?: number;
+  /** Accepted only while the product has none. */
+  appleProductId?: string;
 }
 
-/** What a change may set. `units` never changes, so old payments match. */
-const CHANGEABLE = ['name', 'priceHalalas', 'active', 'sortOrder'] as const;
+/**
+ * What a change may set. `units` never changes, so old payments match, and
+ * `appleProductId` is set once.
+ */
+const CHANGEABLE = [
+  'name',
+  'priceHalalas',
+  'active',
+  'sortOrder',
+  'appleProductId',
+] as const;
+
+export const APPLE_PRODUCT_NEVER_CHANGES =
+  'appleProductId never changes once set: add a new package and turn this one off';
 
 const OBJECT_ID = /^[0-9a-f]{24}$/i;
 
@@ -91,6 +105,15 @@ function snapshotOf(product: ProductFields): ProductSnapshot {
     active: product.active,
     sortOrder: product.sortOrder,
   };
+}
+
+/** 409 when another product sells the Apple product; `err` otherwise. */
+function duplicateAppleProduct(err: unknown, appleProductId?: string): unknown {
+  return isDuplicateKeyError(err, 'appleProductId')
+    ? new ConflictException(
+        `Another product already sells the Apple product ${appleProductId ?? ''}`,
+      )
+    : err;
 }
 
 function view(product: ServiceProductRecord): ServiceProductView {
@@ -140,6 +163,20 @@ export class ServiceProductsService {
     return product?.service === service ? view(product) : null;
   }
 
+  /**
+   * The product of `service` that the Apple product sells, also when it is
+   * turned off: a transaction is paid for. `null` when there is none.
+   */
+  async findByAppleProductId(
+    appleProductId: string,
+    service: string,
+  ): Promise<ServiceProductView | null> {
+    this.assertService(service);
+    if (typeof appleProductId !== 'string' || !appleProductId) return null;
+    const product = await this.products.findByAppleProductId(appleProductId);
+    return product?.service === service ? view(product) : null;
+  }
+
   /** Every product of `service`, the ones turned off included. */
   async list(service: string): Promise<ServiceProductView[]> {
     this.refuseUnknownService(service);
@@ -186,19 +223,15 @@ export class ServiceProductsService {
         return view(product);
       });
     } catch (err) {
-      if (isDuplicateKeyError(err, 'appleProductId')) {
-        throw new ConflictException(
-          `Another product already sells the Apple product ${input.appleProductId}`,
-        );
-      }
-      throw err;
+      throw duplicateAppleProduct(err, input.appleProductId);
     }
   }
 
   /**
-   * Changes `name`, `priceHalalas`, `active` or `sortOrder`. A change made
-   * from an old version is refused, so two admins never overwrite each
-   * other. A change that sets nothing new writes nothing.
+   * Changes `name`, `priceHalalas`, `active` or `sortOrder`, and sets
+   * `appleProductId` while the product has none. A change made from an old
+   * version is refused, so two admins never overwrite each other. A change
+   * that sets nothing new writes nothing.
    */
   async update(
     id: string,
@@ -213,6 +246,14 @@ export class ServiceProductsService {
     }
     const before = await this.current(id);
     if (before.version !== change.version) this.refuseOldVersion(before);
+    const appleProductId = before.appleProductId ?? null;
+    if (
+      change.appleProductId !== undefined &&
+      appleProductId !== null &&
+      change.appleProductId !== appleProductId
+    ) {
+      throw new BadRequestException(APPLE_PRODUCT_NEVER_CHANGES);
+    }
 
     const changes = Object.fromEntries(
       sent
@@ -222,28 +263,33 @@ export class ServiceProductsService {
     if (Object.keys(changes).length === 0) return view(before);
 
     const changedBy = this.adminObjectId(adminId);
-    const saved = await runInTransaction(this.connection, async (session) => {
-      const after = await this.products.updateAtVersion(
-        before._id,
-        before.version,
-        changes,
-        session,
-      );
-      if (!after) return null;
-      await this.changes.insert(
-        {
-          productId: after._id,
-          service: after.service,
-          version: after.version,
-          changedBy,
-          changedAt: new Date(),
-          before: snapshotOf(before),
-          after: snapshotOf(after),
-        },
-        session,
-      );
-      return after;
-    });
+    let saved: ServiceProductRecord | null;
+    try {
+      saved = await runInTransaction(this.connection, async (session) => {
+        const after = await this.products.updateAtVersion(
+          before._id,
+          before.version,
+          changes,
+          session,
+        );
+        if (!after) return null;
+        await this.changes.insert(
+          {
+            productId: after._id,
+            service: after.service,
+            version: after.version,
+            changedBy,
+            changedAt: new Date(),
+            before: snapshotOf(before),
+            after: snapshotOf(after),
+          },
+          session,
+        );
+        return after;
+      });
+    } catch (err) {
+      throw duplicateAppleProduct(err, change.appleProductId);
+    }
     if (!saved) this.refuseOldVersion(await this.current(id));
     return view(saved);
   }

@@ -64,6 +64,53 @@ export interface ConsumeResult {
   replayed: boolean;
 }
 
+export interface TakeBackInput {
+  userId: string | Types.ObjectId;
+  service: string;
+  /** The idempotency key of the grant to take back, such as a purchase's. */
+  grantKey: string;
+  /** The same key writes once, however often the call is made. */
+  idempotencyKey: string;
+}
+
+export interface TakeBackResult {
+  /** The balance left. */
+  balanceUnits: number;
+  /** What was taken: the grant's units, or the whole balance if lower. */
+  takenUnits: number;
+  /** True when the key was used before and nothing was written. */
+  replayed: boolean;
+}
+
+export interface GiveBackInput {
+  userId: string | Types.ObjectId;
+  service: string;
+  /** The idempotency key of the take-back to undo. */
+  takeBackKey: string;
+  /** The same key writes once, however often the call is made. */
+  idempotencyKey: string;
+}
+
+export interface GiveBackResult {
+  /** The balance after the units came back. */
+  balanceUnits: number;
+  /** What came back: exactly what the take-back took. */
+  givenUnits: number;
+  /** True when the key was used before and nothing was written. */
+  replayed: boolean;
+}
+
+/** The kinds of change one idempotency key can name. */
+type ChangeKind = 'grant' | 'consume' | 'take_back' | 'give_back';
+
+function kindOf(entry: ServiceBalanceEntryDocument): ChangeKind {
+  if (entry.reason === 'usage') return 'consume';
+  if (entry.reason === 'refund') {
+    return entry.units < 0 ? 'take_back' : 'give_back';
+  }
+  return 'grant';
+}
+
 /** A call the module refuses: a bug in the caller, never a user's mistake. */
 export class SubscriptionInvariantError extends Error {
   constructor(message: string) {
@@ -298,6 +345,174 @@ export class SubscriptionsService {
     });
   }
 
+  /**
+   * Takes back the units of a grant, such as a refunded purchase, with a
+   * `refund` entry. The balance never goes below 0: when it holds fewer
+   * units than the grant, all of it is taken. Taking 0 writes nothing.
+   */
+  async takeBack(
+    input: TakeBackInput,
+    session?: ClientSession,
+  ): Promise<TakeBackResult> {
+    this.definition(input.service);
+    assertKey(input.grantKey);
+    assertKey(input.idempotencyKey);
+    const userId = objectId(input.userId, 'userId');
+
+    return this.inTransaction(session, async (s) => {
+      const previous = await this.previousEntry(
+        input.idempotencyKey,
+        userId,
+        input.service,
+        'take_back',
+        s,
+      );
+      if (previous) {
+        return {
+          balanceUnits: await this.balanceOf(userId, input.service, s),
+          takenUnits: -previous.units,
+          replayed: true,
+        };
+      }
+
+      const grant = await this.entries.findByIdempotencyKey(input.grantKey, s);
+      if (
+        !grant ||
+        !grant.userId.equals(userId) ||
+        grant.service !== input.service ||
+        kindOf(grant) !== 'grant'
+      ) {
+        throw new SubscriptionInvariantError(
+          `No ${input.service} grant of ${userId.toHexString()} has the key "${input.grantKey}"`,
+        );
+      }
+
+      const subscription = await this.subscriptions.findFor(
+        userId,
+        input.service,
+        s,
+      );
+      const taken = Math.min(grant.units, subscription?.balanceUnits ?? 0);
+      if (!subscription || taken === 0) {
+        return {
+          balanceUnits: subscription?.balanceUnits ?? 0,
+          takenUnits: 0,
+          replayed: false,
+        };
+      }
+
+      const after = await this.subscriptions.take(subscription._id, taken, s);
+      if (!after) {
+        // As in consume: only a write outside this module gets here.
+        throw new SubscriptionInvariantError(
+          `The ${input.service} balance of ${userId.toHexString()} changed during the transaction`,
+        );
+      }
+      await this.entries.insert(
+        {
+          idempotencyKey: input.idempotencyKey,
+          userId,
+          service: input.service,
+          subscriptionId: subscription._id,
+          reason: 'refund',
+          units: -taken,
+          balanceAfterUnits: after.balanceUnits,
+          ...(grant.paymentId === undefined
+            ? {}
+            : { paymentId: grant.paymentId }),
+        },
+        s,
+      );
+      return {
+        balanceUnits: after.balanceUnits,
+        takenUnits: taken,
+        replayed: false,
+      };
+    });
+  }
+
+  /**
+   * Gives back exactly what a take-back took, when its refund was reversed,
+   * with a `refund` entry. A take-back that took nothing wrote no entry, so
+   * nothing comes back.
+   */
+  async giveBack(
+    input: GiveBackInput,
+    session?: ClientSession,
+  ): Promise<GiveBackResult> {
+    const { unit } = this.definition(input.service);
+    assertKey(input.takeBackKey);
+    assertKey(input.idempotencyKey);
+    const userId = objectId(input.userId, 'userId');
+
+    return this.inTransaction(session, async (s) => {
+      const previous = await this.previousEntry(
+        input.idempotencyKey,
+        userId,
+        input.service,
+        'give_back',
+        s,
+      );
+      if (previous) {
+        return {
+          balanceUnits: await this.balanceOf(userId, input.service, s),
+          givenUnits: previous.units,
+          replayed: true,
+        };
+      }
+
+      const takeBack = await this.entries.findByIdempotencyKey(
+        input.takeBackKey,
+        s,
+      );
+      if (!takeBack) {
+        return {
+          balanceUnits: await this.balanceOf(userId, input.service, s),
+          givenUnits: 0,
+          replayed: false,
+        };
+      }
+      if (
+        !takeBack.userId.equals(userId) ||
+        takeBack.service !== input.service ||
+        kindOf(takeBack) !== 'take_back'
+      ) {
+        throw new SubscriptionInvariantError(
+          `The key "${input.takeBackKey}" names no ${input.service} take-back of ${userId.toHexString()}`,
+        );
+      }
+
+      const given = -takeBack.units;
+      const subscription = await this.subscriptions.add(
+        userId,
+        input.service,
+        unit,
+        given,
+        s,
+      );
+      await this.entries.insert(
+        {
+          idempotencyKey: input.idempotencyKey,
+          userId,
+          service: input.service,
+          subscriptionId: subscription._id,
+          reason: 'refund',
+          units: given,
+          balanceAfterUnits: subscription.balanceUnits,
+          ...(takeBack.paymentId === undefined
+            ? {}
+            : { paymentId: takeBack.paymentId }),
+        },
+        s,
+      );
+      return {
+        balanceUnits: subscription.balanceUnits,
+        givenUnits: given,
+        replayed: false,
+      };
+    });
+  }
+
   private definition(service: string): SubscriptionServiceDefinition {
     const definition = Object.prototype.hasOwnProperty.call(
       this.services,
@@ -322,16 +537,15 @@ export class SubscriptionsService {
     key: string,
     userId: Types.ObjectId,
     service: string,
-    kind: 'grant' | 'consume',
+    kind: ChangeKind,
     session: ClientSession,
   ): Promise<ServiceBalanceEntryDocument | null> {
     const entry = await this.entries.findByIdempotencyKey(key, session);
     if (!entry) return null;
-    const sameKind = (entry.reason === 'usage') === (kind === 'consume');
     if (
       !entry.userId.equals(userId) ||
       entry.service !== service ||
-      !sameKind
+      kindOf(entry) !== kind
     ) {
       throw new SubscriptionInvariantError(
         `The idempotency key "${key}" was used for another change`,

@@ -19,9 +19,14 @@ export type NewServiceProductRecord = Omit<
   'createdAt' | 'updatedAt'
 >;
 
-/** The fields a change may set. Everything else is fixed at creation. */
+/**
+ * The fields a change may set. `appleProductId` only while it is empty.
+ * Everything else is fixed at creation.
+ */
 export type ServiceProductChanges = Partial<
-  Pick<ProductSnapshot, 'name' | 'priceHalalas' | 'active' | 'sortOrder'>
+  Pick<ProductSnapshot, 'name' | 'priceHalalas' | 'active' | 'sortOrder'> & {
+    appleProductId: string;
+  }
 >;
 
 @Injectable()
@@ -47,6 +52,16 @@ export class ServiceProductsRepository extends BaseRepository<ServiceProductDocu
 
   findById(id: Types.ObjectId): Promise<ServiceProductRecord | null> {
     return this.model.findById(id).lean<ServiceProductRecord>().exec();
+  }
+
+  /** At most one product sells an Apple product: the index is unique. */
+  findByAppleProductId(
+    appleProductId: string,
+  ): Promise<ServiceProductRecord | null> {
+    return this.model
+      .findOne({ appleProductId })
+      .lean<ServiceProductRecord>()
+      .exec();
   }
 
   async insert(

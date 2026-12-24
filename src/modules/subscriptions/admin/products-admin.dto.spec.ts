@@ -166,12 +166,34 @@ describe('products admin DTOs', () => {
       ).toEqual(['priceHalalas']);
     });
 
-    it.each(['type', 'service', 'appleProductId', 'changedBy', 'updatedBy'])(
+    it.each(['type', 'service', 'changedBy', 'updatedBy'])(
       'refuses %s',
       async (field) => {
         expect(
           await refusal(body(UpdateProductDto, { [field]: 'x', version: 3 })),
         ).toEqual([`property ${field} should not exist`]);
+      },
+    );
+
+    it('accepts the Apple product: the service sets it only while it is empty', async () => {
+      await expect(
+        body(UpdateProductDto, { appleProductId: 'minutes.60', version: 3 }),
+      ).resolves.toEqual(
+        Object.assign(new UpdateProductDto(), {
+          appleProductId: 'minutes.60',
+          version: 3,
+        }),
+      );
+    });
+
+    it.each([null, '', 60])(
+      'refuses an Apple product of %p',
+      async (appleProductId) => {
+        expect(
+          await refusedFields(
+            body(UpdateProductDto, { appleProductId, version: 3 }),
+          ),
+        ).toEqual(['appleProductId']);
       },
     );
   });

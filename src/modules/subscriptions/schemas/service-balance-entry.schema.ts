@@ -11,8 +11,9 @@ export const BALANCE_ENTRIES_IMMUTABLE_MESSAGE =
 
 /**
  * One change to a balance, and why (Payment task 5). `units` is signed: a
- * grant adds, usage takes. A subscription's entries add up to its
- * balance. Append-only, like the wallet ledger.
+ * grant adds, usage takes, and a refund takes back or gives back. A
+ * subscription's entries add up to its balance. Append-only, like the
+ * wallet ledger.
  */
 @Schema({
   collection: 'service_balance_entries',
@@ -55,7 +56,10 @@ export class ServiceBalanceEntry {
   })
   balanceAfterUnits: number;
 
-  /** The payment that paid for a `purchase`: its `Payment._id`, a UUID. */
+  /**
+   * The payment that paid for a `purchase`, or whose refund made a `refund`
+   * entry: its `Payment._id`, a UUID.
+   */
   @Prop({ type: String, ref: 'Payment' })
   paymentId?: string;
 

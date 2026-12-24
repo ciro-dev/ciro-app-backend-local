@@ -4,11 +4,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PaymentStatus } from '../../payments/enums/payment-status.enum';
 import { providerSettingName } from '../../payments/payment-provider';
 import {
+  appStatusOf,
   PaymentsService,
+  type AppPaymentStatus,
   type PaymentNextStep,
+  type StartPaymentResult,
 } from '../../payments/payments.service';
 import type { PaymentPlatform } from '../../payments/schemas/payment.schema';
 import {
@@ -31,7 +33,7 @@ export interface MinutesPackage {
 
 export interface MinutesPurchase {
   paymentId: string;
-  status: 'pending' | 'completed' | 'failed';
+  status: AppPaymentStatus;
   next: PaymentNextStep;
   remainingSeconds: number;
 }
@@ -61,13 +63,31 @@ export class TranslationPackagesService {
       }));
   }
 
-  /** The minutes and the price come from the package, never from the app. */
+  /**
+   * The minutes and the price come from the package, never from the app. A
+   * repeated `Idempotency-Key` answers with the first payment, before any
+   * check: the price may have changed since, and the payment keeps its own.
+   */
   async purchase(
     userId: string,
     { packageId, shownPriceHalalas, platform }: PurchaseMinutesDto,
     idempotencyKey: string,
     payerIp?: string,
   ): Promise<MinutesPurchase> {
+    const earlier = await this.payments.resume(userId, idempotencyKey);
+    if (earlier) {
+      const { purpose, referenceId } = earlier.payment;
+      if (
+        purpose !== TRANSLATION_MINUTES_PURPOSE ||
+        referenceId !== packageId
+      ) {
+        throw new ConflictException(
+          'Idempotency key was already used for another payment',
+        );
+      }
+      return this.answer(userId, earlier);
+    }
+
     const product = await this.products.findForService(
       packageId,
       TRANSLATION_SERVICE,
@@ -84,7 +104,7 @@ export class TranslationPackagesService {
       });
     }
 
-    const { paymentId, status, next } = await this.payments.start({
+    const started = await this.payments.start({
       userId,
       purpose: TRANSLATION_MINUTES_PURPOSE,
       referenceId: product.id,
@@ -92,10 +112,21 @@ export class TranslationPackagesService {
       idempotencyKey,
       platform,
       payerIp,
+      // On iPhone the app buys this product in Apple's payment sheet.
+      ...(platform === 'ios' && product.appleProductId
+        ? { storeProductId: product.appleProductId }
+        : {}),
     });
+    return this.answer(userId, started);
+  }
+
+  private async answer(
+    userId: string,
+    { paymentId, status, next }: StartPaymentResult,
+  ): Promise<MinutesPurchase> {
     return {
       paymentId,
-      status: appStatus(status),
+      status: appStatusOf(status),
       next,
       remainingSeconds: await this.credits.remainingSeconds(userId),
     };
@@ -126,17 +157,4 @@ function isSoldOn(
 ): boolean {
   if (product.type !== 'pack') return false;
   return platform !== 'ios' || product.appleProductId !== null;
-}
-
-/** A payment in review may still be credited, so the app keeps waiting. */
-function appStatus(status: PaymentStatus): MinutesPurchase['status'] {
-  switch (status) {
-    case PaymentStatus.COMPLETED:
-      return 'completed';
-    case PaymentStatus.FAILED:
-    case PaymentStatus.REFUNDED:
-      return 'failed';
-    default:
-      return 'pending';
-  }
 }

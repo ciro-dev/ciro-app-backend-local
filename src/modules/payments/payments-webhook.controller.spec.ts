@@ -1,10 +1,34 @@
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import {
+  BadRequestException,
+  INestApplication,
+  ServiceUnavailableException,
+  ValidationPipe,
+} from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { CiroFuelPaymentController } from '../ciro-fuel/ciro-fuel-payment/ciro-fuel-payment.controller';
+import { AppleTransactionsService } from './apple/apple-transactions.service';
 import { PaymentsService } from './payments.service';
 import { PaymentsWebhookController } from './payments-webhook.controller';
+
+// The body parsers and the validation pipe of main.ts.
+function appOf(moduleRef: {
+  createNestApplication: (options: {
+    rawBody: boolean;
+  }) => INestApplication<App>;
+}): INestApplication<App> {
+  const app = moduleRef.createNestApplication({ rawBody: true });
+  app.useGlobalPipes(
+    new ValidationPipe({
+      whitelist: true,
+      forbidNonWhitelisted: true,
+      transform: true,
+      transformOptions: { enableImplicitConversion: true },
+    }),
+  );
+  return app;
+}
 
 const fields = {
   order_id: '90f492bb-e1b1-4689-b011-27dc0d196b15',
@@ -25,18 +49,15 @@ describe.each(['/payments/webhook/edfapay', '/ciro-fuel-payment/webhook'])(
       payments = { handleEdfaPayCallback: jest.fn() };
       const moduleRef = await Test.createTestingModule({
         controllers: [PaymentsWebhookController, CiroFuelPaymentController],
-        providers: [{ provide: PaymentsService, useValue: payments }],
+        providers: [
+          { provide: PaymentsService, useValue: payments },
+          {
+            provide: AppleTransactionsService,
+            useValue: { notify: jest.fn() },
+          },
+        ],
       }).compile();
-      // The body parsers and the validation pipe of main.ts.
-      app = moduleRef.createNestApplication({ rawBody: true });
-      app.useGlobalPipes(
-        new ValidationPipe({
-          whitelist: true,
-          forbidNonWhitelisted: true,
-          transform: true,
-          transformOptions: { enableImplicitConversion: true },
-        }),
-      );
+      app = appOf(moduleRef);
       await app.init();
     });
 
@@ -101,3 +122,62 @@ describe.each(['/payments/webhook/edfapay', '/ciro-fuel-payment/webhook'])(
     });
   },
 );
+
+describe('Apple notification at /payments/webhook/apple', () => {
+  let app: INestApplication<App>;
+  let apple: { notify: jest.Mock };
+
+  beforeAll(async () => {
+    apple = { notify: jest.fn() };
+    const moduleRef = await Test.createTestingModule({
+      controllers: [PaymentsWebhookController],
+      providers: [
+        { provide: PaymentsService, useValue: {} },
+        { provide: AppleTransactionsService, useValue: apple },
+      ],
+    }).compile();
+    app = appOf(moduleRef);
+    await app.init();
+  });
+
+  beforeEach(() => {
+    apple.notify.mockReset().mockResolvedValue(undefined);
+  });
+
+  afterAll(async () => {
+    await app.close();
+  });
+
+  const post = (body: object) =>
+    request(app.getHttpServer()).post('/payments/webhook/apple').send(body);
+
+  it('passes the signed payload on, and answers 200 so Apple stops sending it', async () => {
+    await post({ signedPayload: 'a.b.c' }).expect(200, {
+      status: 'received',
+    });
+
+    expect(apple.notify).toHaveBeenCalledWith('a.b.c');
+  });
+
+  it.each([
+    ['no payload', {}],
+    ['an empty payload', { signedPayload: '' }],
+    ['a field Apple never sends', { signedPayload: 'a.b.c', extra: 1 }],
+  ])('refuses %s', async (_, body) => {
+    await post(body).expect(400);
+
+    expect(apple.notify).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['a refused signature', new BadRequestException('refused'), 400],
+    ['a check to try again later', new ServiceUnavailableException(), 503],
+  ])(
+    'answers %s with an error, so Apple sends it again',
+    async (_, error, status) => {
+      apple.notify.mockRejectedValue(error);
+
+      await post({ signedPayload: 'a.b.c' }).expect(status);
+    },
+  );
+});

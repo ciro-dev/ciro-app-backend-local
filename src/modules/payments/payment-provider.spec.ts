@@ -230,6 +230,124 @@ describe('PaymentProviderSelector', () => {
   });
 });
 
+describe('PaymentProviderSelector with a store provider', () => {
+  let settings: Record<string, string>;
+  let registry: PaymentHandlerRegistry;
+  let appStore: PaymentProvider & { assertReady: jest.Mock };
+  let selector: PaymentProviderSelector;
+
+  const seller = (purpose: string, defaultProvider?: string) => ({
+    ...handler(purpose, defaultProvider),
+    productForStore: jest.fn().mockResolvedValue(null),
+  });
+
+  beforeEach(() => {
+    settings = {};
+    appStore = {
+      ...fakeProvider('apple', 'apple_clearing'),
+      platforms: ['ios'],
+      store: 'apple',
+      expiresQuietly: true,
+      ledgerAccountFor: (payment: PaymentDocument) =>
+        payment.storeEnvironment === 'Sandbox'
+          ? 'simulation_funding'
+          : 'apple_clearing',
+      assertReady: jest.fn(),
+    };
+    registry = new PaymentHandlerRegistry();
+    registry.register(handler('wallet_top_up', 'edfapay'));
+    registry.register(seller('translation_minutes'));
+    selector = new PaymentProviderSelector(
+      [fakeProvider('edfapay'), appStore],
+      registry,
+      { get: (key: string) => settings[key] } as unknown as ConfigService,
+    );
+  });
+
+  describe('startup check', () => {
+    it('passes for iPhone, and checks the provider is set up, once', () => {
+      registry.register(seller('gift_cards'));
+      settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS = 'apple';
+      settings.PAYMENT_PROVIDER_GIFT_CARDS_IOS = 'apple';
+
+      expect(() => selector.onApplicationBootstrap()).not.toThrow();
+      expect(appStore.assertReady).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not check a provider that nothing selects', () => {
+      selector.onApplicationBootstrap();
+
+      expect(appStore.assertReady).not.toHaveBeenCalled();
+    });
+
+    it('refuses to start when the selected provider is not set up', () => {
+      settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS = 'apple';
+      appStore.assertReady.mockImplementation(() => {
+        throw new Error('APPLE_BUNDLE_ID is not set');
+      });
+
+      expect(() => selector.onApplicationBootstrap()).toThrow(
+        'APPLE_BUNDLE_ID is not set',
+      );
+    });
+
+    it.each([
+      'PAYMENT_PROVIDER_TRANSLATION_MINUTES',
+      'PAYMENT_PROVIDER_TRANSLATION_MINUTES_ANDROID',
+    ])('refuses it in %s, a setting not only for iPhone', (setting) => {
+      settings[setting] = 'apple';
+
+      expect(() => selector.onApplicationBootstrap()).toThrow(
+        `${setting} names the apple payment provider, which serves only ios: name it in PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS instead`,
+      );
+      expect(appStore.assertReady).not.toHaveBeenCalled();
+    });
+
+    it('refuses it as a default provider, which serves every platform', () => {
+      registry.register(seller('gift_cards', 'apple'));
+
+      expect(() => selector.onApplicationBootstrap()).toThrow(
+        'The default provider of "gift_cards" names the apple payment provider, which serves only ios',
+      );
+    });
+
+    it('refuses it for a purpose whose handler cannot sell through a store', () => {
+      settings.PAYMENT_PROVIDER_WALLET_TOP_UP_IOS = 'apple';
+
+      expect(() => selector.onApplicationBootstrap()).toThrow(
+        'PAYMENT_PROVIDER_WALLET_TOP_UP_IOS names the apple payment provider, but the "wallet_top_up" handler cannot sell through it: it has no productForStore',
+      );
+    });
+  });
+
+  it('names the ledger account of each payment when the provider decides it', () => {
+    const payment = (storeEnvironment?: string) =>
+      ({ provider: 'apple', storeEnvironment }) as unknown as PaymentDocument;
+
+    expect(selector.ledgerAccountOf(payment('Production'))).toBe(
+      'apple_clearing',
+    );
+    expect(selector.ledgerAccountOf(payment('Sandbox'))).toBe(
+      'simulation_funding',
+    );
+    expect(selector.ledgerAccountOf(payment())).toBe('apple_clearing');
+  });
+
+  it('lists the providers whose unpaid payments expire with no alert', () => {
+    expect(selector.quietProviderNames()).toEqual(['apple']);
+  });
+
+  it('lists the purposes some platform sells through a provider', () => {
+    expect(selector.purposesSoldThrough('apple')).toEqual([]);
+    settings.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS = 'apple';
+
+    expect(selector.purposesSoldThrough('apple')).toEqual([
+      'translation_minutes',
+    ]);
+    expect(selector.purposesSoldThrough('edfapay')).toEqual(['wallet_top_up']);
+  });
+});
+
 describe('MockPaymentProvider', () => {
   const payment = { _id: 'payment-1' } as unknown as PaymentDocument;
   const withNodeEnv = (nodeEnv?: string) =>

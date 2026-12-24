@@ -25,7 +25,10 @@ import type {
   ServiceProductChangeView,
   ServiceProductView,
 } from '../src/modules/subscriptions/service-products.service';
-import { ServiceProductsService } from '../src/modules/subscriptions/service-products.service';
+import {
+  APPLE_PRODUCT_NEVER_CHANGES,
+  ServiceProductsService,
+} from '../src/modules/subscriptions/service-products.service';
 import {
   DEFAULT_SUBSCRIPTION_SERVICES,
   SUBSCRIPTION_SERVICES,
@@ -409,6 +412,60 @@ describe('Service products admin routes (e2e)', () => {
       .expect(409);
 
     expect(messageOf(response)).toContain('e2e.minutes.60');
+  });
+
+  it('sets the Apple product of a package once, and refuses one another package sells', async () => {
+    const pack = await addProduct({ name: 'Apple later' });
+    await addProduct({ name: 'Apple taken', appleProductId: 'e2e.taken' });
+
+    const response = await patch(pack.id, {
+      appleProductId: 'e2e.minutes.later',
+      version: 1,
+    }).expect(200);
+    expect(dataOf<ProductBody>(response)).toMatchObject({
+      appleProductId: 'e2e.minutes.later',
+      version: 2,
+    });
+    expect(
+      (
+        await selling.findByAppleProductId(
+          'e2e.minutes.later',
+          TRANSLATION_SERVICE,
+        )
+      )?.id,
+    ).toBe(pack.id);
+    const [change] = await changes
+      .find({ productId: new Types.ObjectId(pack.id) })
+      .sort({ version: -1 })
+      .lean();
+    expect(change).toMatchObject({
+      version: 2,
+      before: { appleProductId: null },
+      after: { appleProductId: 'e2e.minutes.later' },
+    });
+
+    // The same value again changes nothing; another one is refused.
+    await patch(pack.id, {
+      appleProductId: 'e2e.minutes.later',
+      version: 2,
+    }).expect(200);
+    const moved = await patch(pack.id, {
+      appleProductId: 'e2e.minutes.other',
+      version: 2,
+    }).expect(400);
+    expect(messageOf(moved)).toBe(APPLE_PRODUCT_NEVER_CHANGES);
+
+    const other = await addProduct({ name: 'Apple duplicate' });
+    const taken = await patch(other.id, {
+      appleProductId: 'e2e.taken',
+      version: 1,
+    }).expect(409);
+    expect(messageOf(taken)).toContain('e2e.taken');
+    await patch(other.id, { appleProductId: '', version: 1 }).expect(400);
+    expect((await list()).find((p) => p.id === other.id)).toMatchObject({
+      appleProductId: null,
+      version: 1,
+    });
   });
 
   it('lists a service in sortOrder, then oldest first, apart from the others', async () => {

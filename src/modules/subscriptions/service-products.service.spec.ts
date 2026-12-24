@@ -11,7 +11,10 @@ import type {
   ServiceProductsRepository,
 } from './repositories/service-products.repository';
 import type { ServiceProductHistory } from './schemas/service-product-history.schema';
-import { ServiceProductsService } from './service-products.service';
+import {
+  APPLE_PRODUCT_NEVER_CHANGES,
+  ServiceProductsService,
+} from './service-products.service';
 import { DEFAULT_SUBSCRIPTION_SERVICES } from './subscription-services';
 import { SubscriptionInvariantError } from './subscriptions.service';
 
@@ -51,6 +54,7 @@ describe('ServiceProductsService', () => {
   let products: {
     findByService: jest.Mock;
     findById: jest.Mock;
+    findByAppleProductId: jest.Mock;
     insert: jest.Mock;
     updateAtVersion: jest.Mock;
   };
@@ -72,6 +76,7 @@ describe('ServiceProductsService', () => {
     products = {
       findByService: jest.fn().mockResolvedValue([]),
       findById: jest.fn().mockResolvedValue(null),
+      findByAppleProductId: jest.fn().mockResolvedValue(null),
       insert: jest.fn(),
       updateAtVersion: jest.fn(),
     };
@@ -252,6 +257,108 @@ describe('ServiceProductsService', () => {
       await expect(attempt).rejects.toThrow('the version is now 2');
       expect(changes.insert).not.toHaveBeenCalled();
     });
+
+    describe('appleProductId', () => {
+      it('sets it while the product has none, and keeps the change', async () => {
+        const current = record();
+        products.findById.mockResolvedValue(current);
+        products.updateAtVersion.mockResolvedValue(
+          record({
+            _id: current._id,
+            appleProductId: 'minutes.60',
+            version: 2,
+          }),
+        );
+
+        await expect(
+          service.update(
+            current._id.toHexString(),
+            { appleProductId: 'minutes.60', version: 1 },
+            ADMIN,
+          ),
+        ).resolves.toMatchObject({ appleProductId: 'minutes.60', version: 2 });
+        expect(products.updateAtVersion).toHaveBeenCalledWith(
+          current._id,
+          1,
+          { appleProductId: 'minutes.60' },
+          session,
+        );
+        expect(changes.insert).toHaveBeenCalledWith(
+          expect.objectContaining({
+            before: SNAPSHOT,
+            after: { ...SNAPSHOT, appleProductId: 'minutes.60' },
+          }),
+          session,
+        );
+      });
+
+      it('never changes it once set, and writes nothing', async () => {
+        const current = record({ appleProductId: 'minutes.60' });
+        products.findById.mockResolvedValue(current);
+
+        const attempt = service.update(
+          current._id.toHexString(),
+          { appleProductId: 'minutes.600', priceHalalas: 2_900, version: 1 },
+          ADMIN,
+        );
+
+        await expect(attempt).rejects.toThrow(BadRequestException);
+        await expect(attempt).rejects.toThrow(APPLE_PRODUCT_NEVER_CHANGES);
+        expect(products.updateAtVersion).not.toHaveBeenCalled();
+      });
+
+      it('accepts the same value again, as a change of nothing', async () => {
+        const current = record({ appleProductId: 'minutes.60' });
+        products.findById.mockResolvedValue(current);
+
+        await expect(
+          service.update(
+            current._id.toHexString(),
+            { appleProductId: 'minutes.60', version: 1 },
+            ADMIN,
+          ),
+        ).resolves.toMatchObject({ version: 1 });
+        expect(products.updateAtVersion).not.toHaveBeenCalled();
+      });
+
+      it('answers 409 when another product sells it', async () => {
+        const current = record();
+        products.findById.mockResolvedValue(current);
+        products.updateAtVersion.mockRejectedValue(
+          Object.assign(new Error('E11000'), {
+            code: 11000,
+            keyPattern: { appleProductId: 1 },
+          }),
+        );
+
+        const attempt = service.update(
+          current._id.toHexString(),
+          { appleProductId: 'minutes.60', version: 1 },
+          ADMIN,
+        );
+
+        await expect(attempt).rejects.toThrow(ConflictException);
+        await expect(attempt).rejects.toThrow(
+          'Another product already sells the Apple product minutes.60',
+        );
+        expect(changes.insert).not.toHaveBeenCalled();
+      });
+
+      it('passes on any other failure', async () => {
+        const current = record();
+        products.findById.mockResolvedValue(current);
+        const failure = new Error('MongoDB is down');
+        products.updateAtVersion.mockRejectedValue(failure);
+
+        await expect(
+          service.update(
+            current._id.toHexString(),
+            { appleProductId: 'minutes.60', version: 1 },
+            ADMIN,
+          ),
+        ).rejects.toBe(failure);
+      });
+    });
   });
 
   describe('history', () => {
@@ -341,7 +448,35 @@ describe('ServiceProductsService', () => {
       expect(products.findById).not.toHaveBeenCalled();
     });
 
+    it('finds the product an Apple product sells, also one turned off', async () => {
+      products.findByAppleProductId.mockResolvedValue(
+        record({ appleProductId: 'minutes.60', active: false }),
+      );
+
+      await expect(
+        service.findByAppleProductId('minutes.60', 'translation'),
+      ).resolves.toMatchObject({ appleProductId: 'minutes.60', active: false });
+      expect(products.findByAppleProductId).toHaveBeenCalledWith('minutes.60');
+
+      products.findByAppleProductId.mockResolvedValue(
+        record({ appleProductId: 'minutes.60', service: 'other' }),
+      );
+      await expect(
+        service.findByAppleProductId('minutes.60', 'translation'),
+      ).resolves.toBeNull();
+    });
+
+    it('answers null for an empty Apple product, without a query', async () => {
+      await expect(
+        service.findByAppleProductId('', 'translation'),
+      ).resolves.toBeNull();
+      expect(products.findByAppleProductId).not.toHaveBeenCalled();
+    });
+
     it('treats an unknown service from code as a bug', async () => {
+      await expect(
+        service.findByAppleProductId('minutes.60', 'karaoke'),
+      ).rejects.toThrow(SubscriptionInvariantError);
       await expect(service.listActive('karaoke')).rejects.toThrow(
         SubscriptionInvariantError,
       );

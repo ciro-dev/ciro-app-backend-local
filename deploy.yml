@@ -20,6 +20,14 @@
 #                            - EdfaPay Checkout (api.edfapay.com). Without
 #                              EDFAPAY_CLIENT_KEY, wallet top-up answers 503;
 #                              with it, the other two are required to start
+#   PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS
+#                            - 'apple' sells translation minutes on iPhone through
+#                              Apple in-app purchase; empty sells none there
+#   APPLE_BUNDLE_ID, APPLE_APP_APPLE_ID, APPLE_SANDBOX_USER_IDS
+#                            - Apple in-app purchase: the app's bundle ID, its
+#                              numeric Apple ID, and the user IDs that may buy
+#                              with Apple's sandbox, such as App Review's. The
+#                              first two are required to start with 'apple'
 #   ANDROID_CERT_SHA256      - optional; Android signing certificate fingerprint(s),
 #                              needed for profile links to open the Android app
 
@@ -172,13 +180,17 @@ jobs:
           EDFAPAY_CLIENT_KEY: ${{ secrets.EDFAPAY_CLIENT_KEY }}
           EDFAPAY_PASSWORD: ${{ secrets.EDFAPAY_PASSWORD }}
           EDFAPAY_RETURN_URL: ${{ secrets.EDFAPAY_RETURN_URL }}
+          PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS: ${{ secrets.PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS }}
+          APPLE_BUNDLE_ID: ${{ secrets.APPLE_BUNDLE_ID }}
+          APPLE_APP_APPLE_ID: ${{ secrets.APPLE_APP_APPLE_ID }}
+          APPLE_SANDBOX_USER_IDS: ${{ secrets.APPLE_SANDBOX_USER_IDS }}
           ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           port: ${{ secrets.VPS_PORT }}
-          envs: GHCR_IMAGE,MONGO_ROOT_USERNAME,MONGO_ROOT_PASSWORD,MONGO_DB_NAME,JWT_SECRET,JWT_ACCESS_EXPIRES_IN,JWT_REFRESH_EXPIRES_IN,FRONTEND_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVEKIT_WS_URL,FIREBASE_SERVICE_ACCOUNT,EDFAPAY_CLIENT_KEY,EDFAPAY_PASSWORD,EDFAPAY_RETURN_URL,ANDROID_CERT_SHA256
+          envs: GHCR_IMAGE,MONGO_ROOT_USERNAME,MONGO_ROOT_PASSWORD,MONGO_DB_NAME,JWT_SECRET,JWT_ACCESS_EXPIRES_IN,JWT_REFRESH_EXPIRES_IN,FRONTEND_URL,LIVEKIT_API_KEY,LIVEKIT_API_SECRET,LIVEKIT_WS_URL,FIREBASE_SERVICE_ACCOUNT,EDFAPAY_CLIENT_KEY,EDFAPAY_PASSWORD,EDFAPAY_RETURN_URL,PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS,APPLE_BUNDLE_ID,APPLE_APP_APPLE_ID,APPLE_SANDBOX_USER_IDS,ANDROID_CERT_SHA256
           script: |
             set -euo pipefail
             cd "${{ secrets.VPS_APP_PATH }}"
@@ -204,6 +216,10 @@ jobs:
             EDFAPAY_CLIENT_KEY=${EDFAPAY_CLIENT_KEY}
             EDFAPAY_PASSWORD=${EDFAPAY_PASSWORD}
             EDFAPAY_RETURN_URL=${EDFAPAY_RETURN_URL}
+            PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS=${PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS}
+            APPLE_BUNDLE_ID=${APPLE_BUNDLE_ID}
+            APPLE_APP_APPLE_ID=${APPLE_APP_APPLE_ID}
+            APPLE_SANDBOX_USER_IDS=${APPLE_SANDBOX_USER_IDS}
             ANDROID_CERT_SHA256=${ANDROID_CERT_SHA256}
             EOF
 

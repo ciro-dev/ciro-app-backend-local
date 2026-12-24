@@ -35,8 +35,9 @@ export class TranslationPackagesController {
   }
 
   /**
-   * The same `Idempotency-Key` answers with the first payment, unless the
-   * price of the package changed in between: then it answers `price_changed`.
+   * The same `Idempotency-Key` answers with the first payment, even when the
+   * price of the package changed in between. A new key with an old price
+   * answers `price_changed`.
    */
   @Post('purchases')
   @HttpCode(HttpStatus.OK)

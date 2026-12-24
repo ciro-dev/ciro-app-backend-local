@@ -15,6 +15,7 @@ import {
   PaymentProvider,
   PaymentProviderSelector,
 } from '../src/modules/payments/payment-provider';
+import { PaymentRefundsService } from '../src/modules/payments/payment-refunds.service';
 import { PaymentsAdminService } from '../src/modules/payments/payments-admin.service';
 import {
   DEFAULT_PAYMENTS_CONFIG,
@@ -121,6 +122,7 @@ describe('Ledger accounts per service (e2e)', () => {
         PaymentProviderSelector,
         { provide: PAYMENTS_CONFIG, useValue: DEFAULT_PAYMENTS_CONFIG },
         PaymentsService,
+        PaymentRefundsService,
         PaymentsAdminService,
         WalletTopUpHandler,
         CiroFuelPaymentWalletService,
@@ -236,6 +238,7 @@ describe('Ledger accounts per service (e2e)', () => {
       card_settlement: 0,
       translation_revenue: 0,
       fuel_migration: 0,
+      apple_clearing: 0,
     });
     // Double entry: every halala is somewhere.
     const all = await accounts.find({}).lean();

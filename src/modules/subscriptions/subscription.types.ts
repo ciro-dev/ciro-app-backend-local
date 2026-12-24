@@ -11,18 +11,24 @@ export type SubscriptionStatus = (typeof SUBSCRIPTION_STATUSES)[number];
 
 /**
  * Why a balance changed: the first free units, a paid product, time used,
- * or a hand-made change by a super admin.
+ * a hand-made change by a super admin, or a refund. A refund entry takes a
+ * purchase back (negative units), or gives back what a reversed refund took
+ * (positive units).
  */
 export const BALANCE_ENTRY_REASONS = [
   'welcome',
   'purchase',
   'usage',
   'admin',
+  'refund',
 ] as const;
 export type BalanceEntryReason = (typeof BALANCE_ENTRY_REASONS)[number];
 
-/** The reasons `grant` accepts. `usage` comes only from `consume`. */
-export type GrantReason = Exclude<BalanceEntryReason, 'usage'>;
+/**
+ * The reasons `grant` accepts. `usage` comes only from `consume`, and
+ * `refund` only from `takeBack` and `giveBack`.
+ */
+export type GrantReason = Exclude<BalanceEntryReason, 'usage' | 'refund'>;
 export const GRANT_REASONS: readonly GrantReason[] = [
   'welcome',
   'purchase',

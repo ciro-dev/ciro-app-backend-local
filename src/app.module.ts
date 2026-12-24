@@ -109,6 +109,19 @@ const DEV_MODULES = devModules();
           })
           .optional()
           .allow(''),
+        // Apple in-app purchase (Payment task 7). Checked at startup only when
+        // a PAYMENT_PROVIDER_* setting names `apple`: the bundle ID is then
+        // required, and the app's Apple ID too in production.
+        APPLE_BUNDLE_ID: Joi.string().optional().allow(''),
+        APPLE_APP_APPLE_ID: Joi.string()
+          .pattern(/^[1-9][0-9]*$/)
+          .messages({
+            'string.pattern.base':
+              "APPLE_APP_APPLE_ID must be the app's numeric Apple ID",
+          })
+          .optional()
+          .allow(''),
+        APPLE_SANDBOX_USER_IDS: Joi.string().optional().allow(''),
 
         // Kids allowance (specs/026-kids-allowance-watch)
         ISSUER_PROVIDER: Joi.string().valid('stub').default('stub'),

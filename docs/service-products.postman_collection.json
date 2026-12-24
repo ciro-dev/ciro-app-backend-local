@@ -97,7 +97,7 @@
             "products"
           ]
         },
-        "description": "`type` is `pack` or `monthly`. `units` and `priceHalalas` must be whole numbers above 0. Optional: `appleProductId` (set only here, never changed), `sortOrder` (default 0) and `active` (default true). Saves the new product's ID and version for the next requests.",
+        "description": "`type` is `pack` or `monthly`. `units` and `priceHalalas` must be whole numbers above 0. Optional: `appleProductId` (set here or later with \"Change a product\", then never changed), `sortOrder` (default 0) and `active` (default true). Saves the new product's ID and version for the next requests.",
         "body": {
           "mode": "raw",
           "raw": "{\n  \"service\": \"{{service}}\",\n  \"name\": \"60 minutes\",\n  \"type\": \"pack\",\n  \"units\": 3600,\n  \"priceHalalas\": 1900,\n  \"sortOrder\": 1\n}",
@@ -145,7 +145,7 @@
             "{{productId}}"
           ]
         },
-        "description": "Changes `name`, `priceHalalas`, `active` or `sortOrder`. Leave a field out to keep it; `version` is required. `\"active\": false` stops selling the product. A new price reaches new purchases only: a payment keeps the price it started with. 409 means that someone else changed the product: run \"List products\" and try again.",
+        "description": "Changes `name`, `priceHalalas`, `active` or `sortOrder`, and sets `appleProductId` while the product has none: the ID of its consumable in App Store Connect, such as `{\"appleProductId\": \"minutes.60\", \"version\": {{version}}}`. A different `appleProductId` later answers 400: add a new product and turn this one off. One that another product sells answers 409. iPhone shows only products that have one. Leave a field out to keep it; `version` is required. `\"active\": false` stops selling the product. A new price reaches new purchases only: a payment keeps the price it started with. 409 means that someone else changed the product: run \"List products\" and try again.",
         "body": {
           "mode": "raw",
           "raw": "{\n  \"priceHalalas\": 1900,\n  \"version\": {{version}}\n}",

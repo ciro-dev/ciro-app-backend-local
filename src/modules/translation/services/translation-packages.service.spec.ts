@@ -1,3 +1,4 @@
+import { ConflictException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import { PaymentStatus } from '../../payments/enums/payment-status.enum';
 import type { PaymentsService } from '../../payments/payments.service';
@@ -30,6 +31,7 @@ describe('TranslationPackagesService', () => {
   let settings: Record<string, string>;
   let products: ServiceProductView[];
   let start: jest.Mock;
+  let resume: jest.Mock;
   let service: TranslationPackagesService;
 
   beforeEach(() => {
@@ -48,13 +50,14 @@ describe('TranslationPackagesService', () => {
       next: { kind: 'none' },
       payment: { payerEmail: 'secret' },
     });
+    resume = jest.fn().mockResolvedValue(null);
     service = new TranslationPackagesService(
       {
         listActive: () => Promise.resolve(products.filter((p) => p.active)),
         findForService: (id: string) =>
           Promise.resolve(products.find((p) => p.id === id) ?? null),
       } as unknown as ServiceProductsService,
-      { start } as unknown as PaymentsService,
+      { start, resume } as unknown as PaymentsService,
       {
         remainingSeconds: () => Promise.resolve(3700),
       } as unknown as TranslationCreditsService,
@@ -124,6 +127,7 @@ describe('TranslationPackagesService', () => {
         next: { kind: 'none' },
         remainingSeconds: 3700,
       });
+      expect(resume.mock.calls).toEqual([['u1', KEY]]);
       expect(start.mock.calls).toEqual([
         [
           {
@@ -137,6 +141,58 @@ describe('TranslationPackagesService', () => {
           },
         ],
       ]);
+    });
+
+    it('passes the Apple product on iPhone, and on no other platform', async () => {
+      await buy({ packageId: 'p2', platform: 'ios' });
+      await buy({ packageId: 'p2', platform: 'android' });
+      expect(start.mock.calls.map(([input]) => input.storeProductId)).toEqual([
+        'big',
+        undefined,
+      ]);
+    });
+
+    describe('with an Idempotency-Key that was sent before', () => {
+      const earlier = (payment: object) => ({
+        paymentId: 'pay0',
+        status: PaymentStatus.PENDING,
+        next: { kind: 'redirect', url: 'https://pay.example/0' },
+        payment: {
+          purpose: 'translation_minutes',
+          referenceId: 'p1',
+          ...payment,
+        },
+      });
+
+      it('answers with the first payment, even after the price changed', async () => {
+        resume.mockResolvedValue(earlier({}));
+        products[0] = product({ priceHalalas: 1900, active: false });
+        await expect(buy()).resolves.toEqual({
+          paymentId: 'pay0',
+          status: 'pending',
+          next: { kind: 'redirect', url: 'https://pay.example/0' },
+          remainingSeconds: 3700,
+        });
+        expect(start).not.toHaveBeenCalled();
+      });
+
+      it.each([
+        ['another package', { referenceId: 'p2' }],
+        ['another purpose', { purpose: 'fuel_topup' }],
+      ])('refuses the key of %s', async (_why, payment) => {
+        resume.mockResolvedValue(earlier(payment));
+        await expect(buy()).rejects.toMatchObject({
+          status: 409,
+          message: 'Idempotency key was already used for another payment',
+        });
+        expect(start).not.toHaveBeenCalled();
+      });
+
+      it('passes on the conflict of a payment that is still starting', async () => {
+        resume.mockRejectedValue(new ConflictException('in progress'));
+        await expect(buy()).rejects.toMatchObject({ status: 409 });
+        expect(start).not.toHaveBeenCalled();
+      });
     });
 
     it.each([

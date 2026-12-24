@@ -123,9 +123,11 @@ export class PaymentsSweepService {
 
   private async reportStuck(now: Date): Promise<number> {
     const limit = this.config.stuckAlertAfterMs;
+    // A store payment with no transaction was usually just cancelled.
     const candidates = await this.repository.findStuck(
       new Date(now.getTime() - limit),
       PAYMENTS_SWEEP_BATCH,
+      this.providers.quietProviderNames(),
     );
     const stuck: PaymentDocument[] = [];
     for (const payment of candidates) {
@@ -158,6 +160,7 @@ export class PaymentsSweepService {
     const abandoned = await this.repository.findExpirable(
       new Date(now.getTime() - limit),
       PAYMENTS_SWEEP_BATCH,
+      this.providers.quietProviderNames(),
     );
     let expired = 0;
     for (const payment of abandoned) {

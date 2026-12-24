@@ -133,6 +133,16 @@ export class UpdateProductDto {
   @IsInt()
   sortOrder?: number;
 
+  /**
+   * The App Store product that sells this package. Set once: a package
+   * that has one keeps it.
+   */
+  @IfSent()
+  @AsSent()
+  @IsString()
+  @IsNotEmpty()
+  appleProductId?: string;
+
   /** Refused, so old payments always match what was sold. */
   @Refused(UNITS_NEVER_CHANGE)
   units?: unknown;

@@ -38,7 +38,7 @@ describe('PaymentsSweepService', () => {
   };
   let payments: { retrySettlement: jest.Mock; applyStatusCheck: jest.Mock };
   let edfaPay: { name: string; checkStatus: jest.Mock };
-  let providers: { byName: jest.Mock };
+  let providers: { byName: jest.Mock; quietProviderNames: jest.Mock };
   let alerts: { alert: jest.Mock };
   let sweeper: PaymentsSweepService;
 
@@ -66,6 +66,7 @@ describe('PaymentsSweepService', () => {
       byName: jest.fn((name: string) =>
         name === 'edfapay' ? edfaPay : undefined,
       ),
+      quietProviderNames: jest.fn().mockReturnValue(['apple']),
     };
     alerts = { alert: jest.fn().mockResolvedValue(undefined) };
     sweeper = new PaymentsSweepService(
@@ -221,7 +222,9 @@ describe('PaymentsSweepService', () => {
 
       await expect(sweeper.sweep(now)).resolves.toMatchObject({ stuck: 2 });
 
-      expect(repository.findStuck).toHaveBeenCalledWith(ago(60), 100);
+      expect(repository.findStuck).toHaveBeenCalledWith(ago(60), 100, [
+        'apple',
+      ]);
       expect(repository.markStuckAlerted).toHaveBeenCalledWith('a', now);
       expect(alerts.alert).toHaveBeenCalledTimes(1);
       expect(alerts.alert).toHaveBeenCalledWith(
@@ -304,11 +307,34 @@ describe('PaymentsSweepService', () => {
 
       await expect(sweeper.sweep(now)).resolves.toMatchObject({ expired: 1 });
 
-      expect(repository.findExpirable).toHaveBeenCalledWith(ago(24 * 60), 100);
+      expect(repository.findExpirable).toHaveBeenCalledWith(ago(24 * 60), 100, [
+        'apple',
+      ]);
       expect(repository.expire).toHaveBeenCalledWith(
         'a',
         'Expired: no result from the payment provider within 1440 minutes',
       );
+    });
+
+    it('fails an Apple purchase the user cancelled a day later, with no alert first', async () => {
+      const cancelled = payment('apple-1', { provider: 'apple' });
+      repository.findExpirable.mockResolvedValue([cancelled]);
+
+      await expect(sweeper.sweep(now)).resolves.toMatchObject({
+        stuck: 0,
+        expired: 1,
+      });
+
+      // The queries leave out the quiet providers' unpaid payments from
+      // the stuck alert, and let them expire without one.
+      expect(repository.findStuck).toHaveBeenCalledWith(ago(60), 100, [
+        'apple',
+      ]);
+      expect(repository.expire).toHaveBeenCalledWith(
+        'apple-1',
+        expect.stringContaining('Expired'),
+      );
+      expect(alerts.alert).not.toHaveBeenCalled();
     });
   });
 

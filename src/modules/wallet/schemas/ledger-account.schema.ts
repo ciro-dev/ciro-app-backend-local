@@ -12,6 +12,10 @@ export type LedgerAccountKind = 'user_wallet' | 'child_balance' | 'system';
  * - fuel_settlement: what owners paid for fuel.
  * - translation_revenue: translation minutes sold, posted from the
  *   payment's provider account.
+ * - apple_clearing: what Apple's in-app purchases sold, at the package
+ *   price. Apple pays out later and keeps its commission, so it is checked
+ *   against Apple's monthly report by hand. Sandbox purchases use
+ *   simulation_funding instead.
  * - card_settlement: the kids' card spending only.
  * - simulation_funding: test money, from the dev routes and the mock
  *   payment provider. Never mixed with real money.
@@ -23,7 +27,8 @@ export type SystemAccountCode =
   | 'fuel_migration'
   | 'gateway_clearing'
   | 'fuel_settlement'
-  | 'translation_revenue';
+  | 'translation_revenue'
+  | 'apple_clearing';
 
 /** Every one is created at startup, if missing (WalletService). */
 export const SYSTEM_ACCOUNT_CODES: SystemAccountCode[] = [
@@ -33,6 +38,7 @@ export const SYSTEM_ACCOUNT_CODES: SystemAccountCode[] = [
   'gateway_clearing',
   'fuel_settlement',
   'translation_revenue',
+  'apple_clearing',
 ];
 
 /**

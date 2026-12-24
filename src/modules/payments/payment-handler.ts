@@ -42,6 +42,39 @@ export interface PaymentHandler {
     session: ClientSession,
     fundsAccountId: Types.ObjectId,
   ): Promise<void>;
+  /**
+   * Gives back what `onRefunded` took for the refund `refundKey`, when the
+   * provider reversed that refund, such as Apple after a dispute. Runs in
+   * the transaction that marks the refund reversed.
+   */
+  onRefundReversed?(
+    payment: PaymentDocument,
+    refundKey: string,
+    session: ClientSession,
+    fundsAccountId: Types.ObjectId,
+  ): Promise<void>;
+  /**
+   * For a purpose sold through an app store: what the store product sells,
+   * also when it is no longer sold, because the money is already paid. The
+   * payments module asks when a store transaction arrives without a
+   * payment, such as when the app closed during payment. Null when nothing
+   * sells it.
+   */
+  productForStore?(
+    store: string,
+    storeProductId: string,
+  ): Promise<StoreProductMatch | null>;
+  /**
+   * More fields for the app's answer about a payment of this purpose, such
+   * as the balance after it.
+   */
+  appFields?(userId: string): Promise<Record<string, unknown>>;
+}
+
+/** What a store product sells: the payment's reference and its price. */
+export interface StoreProductMatch {
+  referenceId: string;
+  amountHalalas: number;
 }
 
 /**
