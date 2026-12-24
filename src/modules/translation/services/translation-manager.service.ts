@@ -10,8 +10,6 @@ import {
   AiServiceRouter,
   type AiServiceChoice,
 } from '../../ai-services/ai-service-router.service';
-import { TRANSLATION_SERVICE } from '../../subscriptions/subscription-services';
-import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import type { TranslationMode } from '../dto/translation-fields';
 import { isSupportedLanguage } from '../engines/languages';
 import { modelOption } from '../engines/model-options';
@@ -30,6 +28,7 @@ import {
   SpeakerAudioService,
   type SpeakerAudio,
 } from './speaker-audio.service';
+import { TranslationCreditsService } from './translation-credits.service';
 import { TranslationStateService } from './translation-state.service';
 import {
   VoicePublisherService,
@@ -158,7 +157,7 @@ export class TranslationManagerService implements OnModuleDestroy {
     private readonly opsAlertService: OpsAlertService,
     private readonly translationStateService: TranslationStateService,
     private readonly captionDispatchService: CaptionDispatchService,
-    private readonly subscriptions: SubscriptionsService,
+    private readonly credits: TranslationCreditsService,
     private readonly billingTickerService: BillingTickerService,
     @Inject(TRANSLATION_CONFIG) private readonly config: TranslationConfig,
   ) {}
@@ -226,8 +225,7 @@ export class TranslationManagerService implements OnModuleDestroy {
       return { status: 'denied', reason: 'voice_not_supported' };
     }
 
-    const { balanceUnits: remainingSeconds } =
-      await this.subscriptions.getBalance(listenerId, TRANSLATION_SERVICE);
+    const remainingSeconds = await this.credits.remainingSeconds(listenerId);
 
     // FR-021/SC-011: deny activation before opening any stream when balance is insufficient.
     if (remainingSeconds < this.config.activationMinSeconds) {
@@ -295,13 +293,7 @@ export class TranslationManagerService implements OnModuleDestroy {
       };
     }
 
-    await this.startBilling(
-      roomId,
-      speakerId,
-      listenerId,
-      targetLanguage,
-      remainingSeconds,
-    );
+    await this.startBilling(pipeline, listenerId, targetLanguage, mode);
     if (isSuperseded()) {
       // An unsubscribe that came during `startBilling` found no session to stop.
       if (!this.isListening(roomId, speakerId, listenerId)) {
@@ -347,28 +339,21 @@ export class TranslationManagerService implements OnModuleDestroy {
   }
 
   private async startBilling(
-    roomId: string,
-    speakerId: string,
+    { roomId, speakerId, choice, session }: ActivePipeline,
     listenerId: string,
     targetLanguage: string,
-    initialBalanceSeconds: number,
+    mode: TranslationMode,
   ): Promise<void> {
-    if (this.billingTickerService.hasSession(roomId, speakerId, listenerId)) {
-      this.billingTickerService.updateTargetLanguage(
-        roomId,
-        speakerId,
-        listenerId,
-        targetLanguage,
-      );
-      return;
-    }
     await this.billingTickerService.start(
       {
         listenerId,
         roomId,
         speakerId,
         targetLanguage,
-        initialBalanceSeconds,
+        service: choice.service,
+        option: choice.option,
+        mode,
+        usedFallback: () => session.currentOption !== choice.option,
       },
       {
         onCreditsLow: (remaining) => {

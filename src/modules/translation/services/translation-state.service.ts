@@ -4,6 +4,26 @@ import type { Redis } from 'ioredis';
 /** TTL for the `xlation:owner:*` lock; refreshed periodically while a pipeline is active. */
 const OWNER_LOCK_TTL_SECONDS = 60;
 
+/** Outlives any session that a stopped server left, until it is settled. */
+const USED_SECONDS_TTL_SECONDS = 60 * 60;
+
+/**
+ * Takes seconds for one session, if the balance (ARGV[1]) covers them after
+ * what all sessions of the user took. One script, so two sessions can't take
+ * the same second.
+ */
+const TAKE_SECONDS_SCRIPT = `
+local left = tonumber(ARGV[1])
+for _, used in ipairs(redis.call('HVALS', KEYS[1])) do left = left - used end
+left = math.max(0, left)
+local taken = math.min(left, tonumber(ARGV[3]))
+if taken > 0 then
+  redis.call('HINCRBY', KEYS[1], ARGV[2], taken)
+  redis.call('EXPIRE', KEYS[1], ARGV[4])
+end
+return {taken, left - taken}
+`;
+
 /**
  * Redis-backed authoritative runtime state for the translation feature
  * (data-model.md §2). Mirrors the existing `screenshare:active:*` `SET NX`
@@ -21,12 +41,8 @@ export class TranslationStateService {
     return `xlation:owner:${roomId}:${speakerId}`;
   }
 
-  private balanceKey(listenerId: string, sessionId: string): string {
-    return `xlation:balance:${listenerId}:${sessionId}`;
-  }
-
-  private lowFlagKey(sessionId: string): string {
-    return `xlation:lowflag:${sessionId}`;
+  private usedSecondsKey(userId: string): string {
+    return `xlation:used:${userId}`;
   }
 
   // --- Subscription intent (xlation:subs:{room}:{speaker}) ---
@@ -117,53 +133,37 @@ export class TranslationStateService {
     }
   }
 
-  // --- Billing live counters (xlation:balance / xlation:lowflag) ---
+  // --- Live usage, shared by all sessions of a user (xlation:used:{user}) ---
 
-  /** Seeds the live per-session balance counter from the DB value at session start. */
-  async seedBalance(
-    listenerId: string,
+  /**
+   * Takes up to `seconds` of `balanceSeconds` for a session, and returns what
+   * it got and what the user has left.
+   */
+  async takeSeconds(
+    userId: string,
     sessionId: string,
     seconds: number,
-  ): Promise<void> {
-    await this.redis.set(
-      this.balanceKey(listenerId, sessionId),
-      Math.max(0, Math.floor(seconds)),
-    );
+    balanceSeconds: number,
+  ): Promise<{ taken: number; remaining: number }> {
+    const [taken, remaining] = (await this.redis.eval(
+      TAKE_SECONDS_SCRIPT,
+      1,
+      this.usedSecondsKey(userId),
+      balanceSeconds,
+      sessionId,
+      seconds,
+      USED_SECONDS_TTL_SECONDS,
+    )) as [number, number];
+    return { taken, remaining };
   }
 
-  /** Decrements the live balance counter, clamped at 0 (FR-026). */
-  async decrementBalance(
-    listenerId: string,
-    sessionId: string,
-    by = 1,
-  ): Promise<number> {
-    const remaining = await this.redis.decrby(
-      this.balanceKey(listenerId, sessionId),
-      by,
-    );
-    if (remaining < 0) {
-      await this.redis.set(this.balanceKey(listenerId, sessionId), 0);
-      return 0;
-    }
-    return remaining;
+  /** Seconds that running sessions took and the balance does not show yet. */
+  async getUsedSeconds(userId: string): Promise<number> {
+    const used = await this.redis.hvals(this.usedSecondsKey(userId));
+    return used.reduce((sum, seconds) => sum + Number(seconds), 0);
   }
 
-  async getBalance(listenerId: string, sessionId: string): Promise<number> {
-    const value = await this.redis.get(this.balanceKey(listenerId, sessionId));
-    return value ? parseInt(value, 10) : 0;
-  }
-
-  async deleteBalance(listenerId: string, sessionId: string): Promise<void> {
-    await this.redis.del(this.balanceKey(listenerId, sessionId));
-  }
-
-  /** Marks `credits_low` as emitted for this session; returns true the first time only (SC-015). */
-  async markLowBalanceEmitted(sessionId: string): Promise<boolean> {
-    const result = await this.redis.set(this.lowFlagKey(sessionId), '1', 'NX');
-    return result === 'OK';
-  }
-
-  async clearLowBalanceFlag(sessionId: string): Promise<void> {
-    await this.redis.del(this.lowFlagKey(sessionId));
+  async releaseSeconds(userId: string, sessionId: string): Promise<void> {
+    await this.redis.hdel(this.usedSecondsKey(userId), sessionId);
   }
 }

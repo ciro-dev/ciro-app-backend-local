@@ -8,11 +8,13 @@ import { SubscriptionsModule } from '../subscriptions/subscriptions.module';
 import { TranslationEnginesModule } from './engines/translation-engines.module';
 import { TranslationGateway } from './translation.gateway';
 import { TranslationController } from './translation.controller';
+import { TranslationAdminController } from './translation-admin.controller';
 import { VoiceTranslateGateway } from './voice-translate.gateway';
 import { TranslationStateService } from './services/translation-state.service';
 import { CaptionDispatchService } from './services/caption-dispatch.service';
 import { SpeakerAudioService } from './services/speaker-audio.service';
 import { TranslationManagerService } from './services/translation-manager.service';
+import { TranslationCreditsService } from './services/translation-credits.service';
 import { BillingTickerService } from './services/billing-ticker.service';
 import { VoicePublisherService } from './services/voice-publisher.service';
 import { VoiceTranslateService } from './services/voice-translate.service';
@@ -44,7 +46,7 @@ import { LiveKitRtcProvider } from './providers/livekit-rtc.provider';
     AiServicesModule,
     TranslationEnginesModule,
   ],
-  controllers: [TranslationController],
+  controllers: [TranslationController, TranslationAdminController],
   providers: [
     TranslationGateway,
     VoiceTranslateGateway,
@@ -54,6 +56,7 @@ import { LiveKitRtcProvider } from './providers/livekit-rtc.provider';
     VoicePublisherService,
     TranslationManagerService,
     VoiceTranslateService,
+    TranslationCreditsService,
     BillingTickerService,
     TranslationUsageRepository,
     LiveKitRtcProvider,

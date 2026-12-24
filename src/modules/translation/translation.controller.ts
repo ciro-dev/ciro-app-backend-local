@@ -6,6 +6,7 @@ import {
   legacySubscriptionFields,
 } from '../subscriptions/subscriptions.service';
 import { TranslationUsageRepository } from './repositories/translation-usage.repository';
+import { TranslationCreditsService } from './services/translation-credits.service';
 import { TRANSLATION_CONFIG } from './translation.config';
 import type { TranslationConfig } from './translation.config';
 
@@ -18,8 +19,8 @@ interface BalanceResponse {
 }
 
 interface ActiveSessionResponse {
-  roomId: string;
-  speakerId: string;
+  roomId?: string;
+  speakerId?: string;
   targetLanguage: string;
   startedAt: Date;
   secondsConsumed: number;
@@ -35,23 +36,28 @@ interface ActiveSessionResponse {
 export class TranslationController {
   constructor(
     private readonly subscriptions: SubscriptionsService,
+    private readonly credits: TranslationCreditsService,
     private readonly translationUsageRepository: TranslationUsageRepository,
     @Inject(TRANSLATION_CONFIG) private readonly config: TranslationConfig,
   ) {}
 
-  /** GET /translation/balance — remaining credits for client gating/UX (FR-021). */
+  /**
+   * GET /translation/balance — remaining credits for client gating/UX (FR-021).
+   * Less what running sessions used, which leaves the balance when they end.
+   */
   @Get('balance')
   async getBalance(
     @Request() req: { user: { userId: string } },
   ): Promise<BalanceResponse> {
-    const balance = await this.subscriptions.getBalance(
-      req.user.userId,
-      TRANSLATION_SERVICE,
-    );
+    const { userId } = req.user;
+    const [balance, remainingSeconds] = await Promise.all([
+      this.subscriptions.getBalance(userId, TRANSLATION_SERVICE),
+      this.credits.remainingSeconds(userId),
+    ]);
 
     return {
-      remainingSeconds: balance.balanceUnits,
-      remainingMinutes: Math.floor(balance.balanceUnits / 60),
+      remainingSeconds,
+      remainingMinutes: Math.floor(remainingSeconds / 60),
       ...legacySubscriptionFields(balance),
       lowBalanceThresholdSeconds: this.config.lowBalanceSeconds,
     };

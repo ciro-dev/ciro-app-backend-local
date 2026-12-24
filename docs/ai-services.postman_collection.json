@@ -44,13 +44,8 @@
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/admin/ai-services",
-          "host": [
-            "{{baseUrl}}"
-          ],
-          "path": [
-            "admin",
-            "ai-services"
-          ]
+          "host": ["{{baseUrl}}"],
+          "path": ["admin", "ai-services"]
         },
         "description": "Every service with its current choice, its version and the options that are allowed here. Saves the version of the service in `service` for the next change."
       },
@@ -80,14 +75,8 @@
         ],
         "url": {
           "raw": "{{baseUrl}}/admin/ai-services/{{service}}",
-          "host": [
-            "{{baseUrl}}"
-          ],
-          "path": [
-            "admin",
-            "ai-services",
-            "{{service}}"
-          ]
+          "host": ["{{baseUrl}}"],
+          "path": ["admin", "ai-services", "{{service}}"]
         },
         "description": "Changes `option`, `fallback`, `testOption` or `testUsers`. Leave a field out to keep it; `null` clears `fallback` or `testOption`. The new option is tested first: 422 gives the reason if it fails. 409 means that someone else changed the service: run \"List services\" and try again.",
         "body": {
@@ -126,15 +115,8 @@
         ],
         "url": {
           "raw": "{{baseUrl}}/admin/ai-services/{{service}}/check",
-          "host": [
-            "{{baseUrl}}"
-          ],
-          "path": [
-            "admin",
-            "ai-services",
-            "{{service}}",
-            "check"
-          ]
+          "host": ["{{baseUrl}}"],
+          "path": ["admin", "ai-services", "{{service}}", "check"]
         },
         "description": "Tests an option with the server's own credentials. Saves nothing.",
         "body": {
@@ -155,15 +137,8 @@
         "header": [],
         "url": {
           "raw": "{{baseUrl}}/admin/ai-services/{{service}}/history?limit=50",
-          "host": [
-            "{{baseUrl}}"
-          ],
-          "path": [
-            "admin",
-            "ai-services",
-            "{{service}}",
-            "history"
-          ],
+          "host": ["{{baseUrl}}"],
+          "path": ["admin", "ai-services", "{{service}}", "history"],
           "query": [
             {
               "key": "limit",
@@ -172,6 +147,28 @@
           ]
         },
         "description": "Newest first: who, when, the old choice and the new one."
+      }
+    },
+    {
+      "name": "Add translation seconds to a user",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Content-Type",
+            "value": "application/json"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"userId\": \"{{testUserId}}\",\n  \"seconds\": 600\n}"
+        },
+        "url": {
+          "raw": "{{baseUrl}}/admin/translation/credits",
+          "host": ["{{baseUrl}}"],
+          "path": ["admin", "translation", "credits"]
+        },
+        "description": "Every send adds the seconds again. The user sees them at once, also during a call. Answers with the seconds they have left."
       }
     }
   ]

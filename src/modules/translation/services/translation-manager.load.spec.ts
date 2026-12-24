@@ -10,6 +10,7 @@ import {
 } from '../engines/testing/fake-stt';
 import { TranslationEngines } from '../engines/translation-engines';
 import { SpeakerAudioService } from './speaker-audio.service';
+import { TranslationCreditsService } from './translation-credits.service';
 import { TranslationStateService } from './translation-state.service';
 import type {
   TranslationResult,
@@ -20,7 +21,6 @@ import {
   type DispatchCaptionInput,
 } from './caption-dispatch.service';
 import { VoicePublisherService } from './voice-publisher.service';
-import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { BillingTickerService } from './billing-ticker.service';
 import { TRANSLATION_CONFIG } from '../translation.config';
 import type { TranslationConfig } from '../translation.config';
@@ -90,12 +90,10 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
     clearPending: jest.Mock;
   };
   let captionDispatchService: { dispatch: jest.Mock };
-  let subscriptions: { getBalance: jest.Mock };
+  let credits: { remainingSeconds: jest.Mock };
   let billingTickerService: {
-    hasSession: jest.Mock;
     start: jest.Mock;
     stop: jest.Mock;
-    updateTargetLanguage: jest.Mock;
     recordCaption: jest.Mock;
   };
 
@@ -172,14 +170,10 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
         return Promise.resolve();
       }),
     };
-    subscriptions = {
-      getBalance: jest.fn().mockResolvedValue({ balanceUnits: 1_000 }),
-    };
+    credits = { remainingSeconds: jest.fn().mockResolvedValue(1_000) };
     billingTickerService = {
-      hasSession: jest.fn().mockReturnValue(false),
       start: jest.fn().mockResolvedValue(undefined),
       stop: jest.fn().mockResolvedValue(undefined),
-      updateTargetLanguage: jest.fn(),
       recordCaption: jest.fn(),
     };
 
@@ -215,7 +209,7 @@ describe('TranslationManagerService load/concurrency (T054, SC-001/002/005)', ()
         { provide: OpsAlertService, useValue: { alert: jest.fn() } },
         { provide: TranslationStateService, useValue: translationStateService },
         { provide: CaptionDispatchService, useValue: captionDispatchService },
-        { provide: SubscriptionsService, useValue: subscriptions },
+        { provide: TranslationCreditsService, useValue: credits },
         { provide: BillingTickerService, useValue: billingTickerService },
         { provide: TRANSLATION_CONFIG, useValue: config },
       ],

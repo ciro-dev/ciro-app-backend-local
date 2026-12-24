@@ -2,23 +2,30 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { TranslationController } from './translation.controller';
 import { SubscriptionsService } from '../subscriptions/subscriptions.service';
 import { TranslationUsageRepository } from './repositories/translation-usage.repository';
+import { TranslationCreditsService } from './services/translation-credits.service';
 import { TRANSLATION_CONFIG } from './translation.config';
 
 describe('TranslationController', () => {
   let controller: TranslationController;
   let getBalance: jest.Mock;
+  let remainingSeconds: jest.Mock;
   let findActiveSessions: jest.Mock;
 
   const req = { user: { userId: 'listener-1' } };
 
   beforeEach(async () => {
     getBalance = jest.fn();
+    remainingSeconds = jest.fn().mockResolvedValue(0);
     findActiveSessions = jest.fn();
 
     const module: TestingModule = await Test.createTestingModule({
       controllers: [TranslationController],
       providers: [
         { provide: SubscriptionsService, useValue: { getBalance } },
+        {
+          provide: TranslationCreditsService,
+          useValue: { remainingSeconds },
+        },
         {
           provide: TranslationUsageRepository,
           useValue: { findActiveSessions },
@@ -35,13 +42,16 @@ describe('TranslationController', () => {
       getBalance.mockResolvedValue({
         service: 'translation',
         unit: 'second',
-        balanceUnits: 125,
+        balanceUnits: 200,
         status: 'active',
       });
+      // A running call used the other 75.
+      remainingSeconds.mockResolvedValue(125);
 
       const result = await controller.getBalance(req);
 
       expect(getBalance).toHaveBeenCalledWith('listener-1', 'translation');
+      expect(remainingSeconds).toHaveBeenCalledWith('listener-1');
       expect(result).toEqual({
         remainingSeconds: 125,
         remainingMinutes: 2,

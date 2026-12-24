@@ -4,7 +4,6 @@ import type {
   AiServiceChoice,
   AiServiceRouter,
 } from '../../ai-services/ai-service-router.service';
-import type { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { FakeEngine } from '../engines/testing/fake-engine';
 import { tone } from '../engines/testing/fake-stt';
 import { UnsupportedLanguageError } from '../engines/translation-engine';
@@ -18,6 +17,7 @@ import type {
   SpeakerAudioService,
 } from './speaker-audio.service';
 import { TranslationManagerService } from './translation-manager.service';
+import type { TranslationCreditsService } from './translation-credits.service';
 import type { TranslationStateService } from './translation-state.service';
 import type { VoicePublisherService } from './voice-publisher.service';
 
@@ -45,10 +45,7 @@ describe('TranslationManagerService: options and voice', () => {
   let voiceOpens: () => Promise<void>;
   let choices: Record<string, Partial<AiServiceChoice>>;
   let resolveOption: jest.Mock;
-  let billing: Record<
-    'hasSession' | 'start' | 'stop' | 'updateTargetLanguage' | 'recordCaption',
-    jest.Mock
-  >;
+  let billing: Record<'start' | 'stop' | 'recordCaption', jest.Mock>;
   let dispatch: jest.Mock;
   let onTranslationUnavailable: jest.Mock;
 
@@ -69,20 +66,9 @@ describe('TranslationManagerService: options and voice', () => {
         ...choices[userId],
       }),
     );
-    const sessions = new Set<string>();
     billing = {
-      hasSession: jest.fn((...key: string[]) => sessions.has(key.join())),
-      start: jest.fn(
-        (p: { roomId: string; speakerId: string; listenerId: string }) => {
-          sessions.add([p.roomId, p.speakerId, p.listenerId].join());
-          return Promise.resolve();
-        },
-      ),
-      stop: jest.fn((room: string, speaker: string, listener: string) => {
-        sessions.delete([room, speaker, listener].join());
-        return Promise.resolve();
-      }),
-      updateTargetLanguage: jest.fn(),
+      start: jest.fn().mockResolvedValue(undefined),
+      stop: jest.fn().mockResolvedValue(undefined),
       recordCaption: jest.fn(),
     };
     dispatch = jest.fn().mockResolvedValue(undefined);
@@ -132,8 +118,8 @@ describe('TranslationManagerService: options and voice', () => {
       } as unknown as TranslationStateService,
       { dispatch } as unknown as CaptionDispatchService,
       {
-        getBalance: () => Promise.resolve({ balanceUnits: 120 }),
-      } as unknown as SubscriptionsService,
+        remainingSeconds: () => Promise.resolve(120),
+      } as unknown as TranslationCreditsService,
       billing as unknown as BillingTickerService,
       {
         idleGraceMs: 10,
@@ -212,9 +198,15 @@ describe('TranslationManagerService: options and voice', () => {
         remainingSeconds: 120,
       });
       expect(voices[0].close).toHaveBeenCalled();
-      // Still one session, so one second per second.
-      expect(billing.start).toHaveBeenCalledTimes(1);
-      expect(billing.stop).not.toHaveBeenCalled();
+      // The ticker ends the first one, so it stays one second per second.
+      expect(
+        billing.start.mock.calls.map(
+          ([p]: [{ service: string; mode: string }]) => [p.service, p.mode],
+        ),
+      ).toEqual([
+        ['call_voice', 'voice'],
+        ['call_captions', 'captions'],
+      ]);
       const [voiceSession, captionSession] = engine.sessions;
       expect(captionSession.options.wantAudio).toBe(false);
       voiceSession.on.onTranslatedText('en', 'twice', true);
@@ -304,8 +296,13 @@ describe('TranslationManagerService: options and voice', () => {
         fallback: 'google-standard',
       };
       await subscribe('en');
+      const [{ usedFallback }] = billing.start.mock.calls[0] as [
+        { usedFallback: () => boolean },
+      ];
+      expect(usedFallback()).toBe(false);
       engine.last.on.onError('service_outage');
       await flush();
+      expect(usedFallback()).toBe(true);
       expect(engine.last.options.model.name).toBe('google-standard');
       engine.last.on.onTranslatedText('en', 'Hello', true);
       expect(captionsTo()).toEqual([`${LISTENER} Hello`]);

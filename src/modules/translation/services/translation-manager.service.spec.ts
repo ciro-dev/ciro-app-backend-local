@@ -10,11 +10,11 @@ import {
 } from '../engines/testing/fake-stt';
 import { TranslationEngines } from '../engines/translation-engines';
 import { SpeakerAudioService } from './speaker-audio.service';
+import { TranslationCreditsService } from './translation-credits.service';
 import { TranslationStateService } from './translation-state.service';
 import type { TranslationService } from './translation.service';
 import { CaptionDispatchService } from './caption-dispatch.service';
 import { VoicePublisherService } from './voice-publisher.service';
-import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import {
   BillingTickerService,
   type BillingSessionParams,
@@ -61,15 +61,13 @@ describe('TranslationManagerService', () => {
     clearPending: jest.Mock;
   };
   let captionDispatchService: { dispatch: jest.Mock };
-  let subscriptions: { getBalance: jest.Mock };
+  let credits: { remainingSeconds: jest.Mock };
   let billingTickerService: {
-    hasSession: jest.Mock;
     start: jest.Mock<
       Promise<void>,
       [BillingSessionParams, BillingTickerCallbacks]
     >;
     stop: jest.Mock;
-    updateTargetLanguage: jest.Mock;
     recordCaption: jest.Mock;
   };
 
@@ -98,16 +96,12 @@ describe('TranslationManagerService', () => {
     captionDispatchService = {
       dispatch: jest.fn().mockResolvedValue(undefined),
     };
-    subscriptions = {
-      getBalance: jest.fn().mockResolvedValue({ balanceUnits: 120 }),
-    };
+    credits = { remainingSeconds: jest.fn().mockResolvedValue(120) };
     billingTickerService = {
-      hasSession: jest.fn().mockReturnValue(false),
       start: jest
         .fn<Promise<void>, [BillingSessionParams, BillingTickerCallbacks]>()
         .mockResolvedValue(undefined),
       stop: jest.fn().mockResolvedValue(undefined),
-      updateTargetLanguage: jest.fn(),
       recordCaption: jest.fn(),
     };
 
@@ -143,7 +137,7 @@ describe('TranslationManagerService', () => {
         { provide: OpsAlertService, useValue: { alert: jest.fn() } },
         { provide: TranslationStateService, useValue: translationStateService },
         { provide: CaptionDispatchService, useValue: captionDispatchService },
-        { provide: SubscriptionsService, useValue: subscriptions },
+        { provide: TranslationCreditsService, useValue: credits },
         { provide: BillingTickerService, useValue: billingTickerService },
         { provide: TRANSLATION_CONFIG, useValue: config },
       ],
@@ -392,7 +386,7 @@ describe('TranslationManagerService', () => {
 
   describe('billing integration (US4, T037/T042)', () => {
     it('denies activation with insufficient_credits when balance is below the activation minimum (FR-021, SC-011)', async () => {
-      subscriptions.getBalance.mockResolvedValue({ balanceUnits: 0 });
+      credits.remainingSeconds.mockResolvedValue(0);
 
       const result = await service.subscribe(
         'room1',
@@ -401,10 +395,7 @@ describe('TranslationManagerService', () => {
         'es',
       );
 
-      expect(subscriptions.getBalance).toHaveBeenCalledWith(
-        'listener1',
-        'translation',
-      );
+      expect(credits.remainingSeconds).toHaveBeenCalledWith('listener1');
       expect(result).toEqual({
         status: 'denied',
         reason: 'insufficient_credits',
@@ -423,7 +414,10 @@ describe('TranslationManagerService', () => {
           roomId: 'room1',
           speakerId: 'speakerA',
           targetLanguage: 'es',
-          initialBalanceSeconds: 120,
+          service: 'call_captions',
+          option: 'google-standard',
+          mode: 'captions',
+          usedFallback: expect.any(Function) as unknown as () => boolean,
         },
         expect.objectContaining({
           onCreditsLow: expect.any(Function) as unknown as () => void,
@@ -432,18 +426,14 @@ describe('TranslationManagerService', () => {
       );
     });
 
-    it('updates the billed target language instead of starting a new session on a language change', async () => {
-      billingTickerService.hasSession.mockReturnValue(true);
-
+    it('tells the ticker about a language change, which keeps the session', async () => {
+      await service.subscribe('room1', 'speakerA', 'listener1', 'es');
       await service.subscribe('room1', 'speakerA', 'listener1', 'fr');
 
-      expect(billingTickerService.start).not.toHaveBeenCalled();
-      expect(billingTickerService.updateTargetLanguage).toHaveBeenCalledWith(
-        'room1',
-        'speakerA',
-        'listener1',
-        'fr',
-      );
+      expect(
+        billingTickerService.start.mock.calls.map(([p]) => p.targetLanguage),
+      ).toEqual(['es', 'fr']);
+      expect(billingTickerService.stop).not.toHaveBeenCalled();
     });
 
     it('stops the billing session with USER_UNSUBSCRIBED on explicit unsubscribe', async () => {

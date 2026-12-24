@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { ClientSession, Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
 import { User, UserDocument, UserRole } from './schemas/user.schema';
 import {
@@ -39,6 +39,20 @@ export class UsersRepository extends BaseRepository<UserDocument> {
     private readonly statusModel: Model<StatusDocument>,
   ) {
     super(userModel);
+  }
+
+  /** Creates the user and runs `andThen` in one transaction: both, or neither. */
+  async createWith(
+    data: Partial<User>,
+    andThen: (user: UserDocument, session: ClientSession) => Promise<unknown>,
+  ): Promise<UserDocument> {
+    let user!: UserDocument;
+    await this.userModel.db.transaction(async (session) => {
+      user = new this.userModel(data);
+      await user.save({ session });
+      await andThen(user, session);
+    });
+    return user;
   }
 
   async findById(id: string): Promise<UserDocument | null> {

@@ -4,6 +4,7 @@ import type { ModelSession } from '../engines/model-session';
 import { tone } from '../engines/testing/fake-stt';
 import type { EngineCallbacks } from '../engines/translation-engine';
 import { TalkRequest, type TalkEmitter } from './talk-request';
+import type { CreditUse } from './translation-credits.service';
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 const VOICE = tone(100, 3000, 24);
@@ -20,7 +21,12 @@ describe('TalkRequest', () => {
     endInput: jest.Mock;
     close: jest.Mock;
   };
-  let charge: jest.Mock<Promise<number>, [number]>;
+  /** The credits of the request, with `balance` as what the user has left. */
+  let credits: {
+    use: jest.Mock<Promise<CreditUse>, [number]>;
+    close: jest.Mock;
+  };
+  let openCredits: jest.Mock;
   let emitted: [string, object][];
   let onOver: jest.Mock;
   let request: TalkRequest;
@@ -42,10 +48,20 @@ describe('TalkRequest', () => {
       endInput: jest.fn().mockResolvedValue(undefined),
       close: jest.fn().mockResolvedValue(undefined),
     };
-    charge = jest.fn((seconds: number) => {
-      balance -= seconds;
-      return Promise.resolve(balance);
-    });
+    let used = 0;
+    credits = {
+      use: jest.fn((total: number) => {
+        const taken = Math.min(balance, total - used);
+        used += taken;
+        balance -= taken;
+        return Promise.resolve({
+          usedSeconds: used,
+          remainingSeconds: balance,
+        });
+      }),
+      close: jest.fn().mockResolvedValue(undefined),
+    };
+    openCredits = jest.fn().mockResolvedValue(credits);
     createSession = jest.fn((_choice, callbacks: EngineCallbacks) => {
       on = callbacks;
       return session as unknown as ModelSession;
@@ -58,7 +74,7 @@ describe('TalkRequest', () => {
       {
         minimumSeconds: 1,
         balance: () => Promise.resolve(balance),
-        charge,
+        openCredits,
         choose: () => Promise.resolve(choice),
         createSession,
       },
@@ -96,7 +112,8 @@ describe('TalkRequest', () => {
       ['done', { remainingSeconds: 98 }],
     ]);
     // 1.4 seconds are two started ones.
-    expect(charge.mock.calls).toEqual([[2]]);
+    expect(balance).toBe(98);
+    expect(credits.close.mock.calls).toEqual([['completed', false]]);
     expect(session.close).toHaveBeenCalled();
     expect(onOver).toHaveBeenCalledTimes(1);
   });
@@ -123,6 +140,7 @@ describe('TalkRequest', () => {
     await request.start();
     expect(emitted).toEqual([['error', { reason: 'insufficient_credits' }]]);
     expect(createSession).not.toHaveBeenCalled();
+    expect(openCredits).not.toHaveBeenCalled();
     expect(onOver).toHaveBeenCalledTimes(1);
   });
 
@@ -134,37 +152,53 @@ describe('TalkRequest', () => {
     await flush();
     expect(sentMs()).toBe(2_000);
     expect(session.endInput).toHaveBeenCalledTimes(1);
-    expect(charge.mock.calls).toEqual([[2]]);
+    expect(balance).toBe(0);
+    expect(credits.close.mock.calls).toEqual([['credits_exhausted', false]]);
     expect(emitted.map(([event]) => event)).toEqual(['ready', 'text', 'error']);
     expect(emitted[2][1]).toEqual({ reason: 'insufficient_credits' });
   });
 
-  it('charges a long press on the way', async () => {
+  it('counts each second when it starts', async () => {
     await request.start();
     for (let seq = 0; seq < 32; seq++) {
+      request.audio(seq, tone(100, 5000));
+      await flush();
+    }
+    expect(credits.use.mock.calls).toEqual([[1], [2], [3], [4]]);
+    expect(balance).toBe(96);
+    await request.stop();
+    expect(emitted.at(-1)).toEqual(['done', { remainingSeconds: 96 }]);
+  });
+
+  it('notices when a call uses the same balance', async () => {
+    await request.start();
+    for (let seq = 0; seq < 15; seq++) request.audio(seq, tone(1000, 5000));
+    await flush();
+    balance = 5;
+    for (let seq = 15; seq < 30; seq++) {
       request.audio(seq, tone(1000, 5000));
       await flush();
     }
-    expect(charge.mock.calls).toEqual([[15], [15]]);
-    await request.stop();
-    expect(charge.mock.calls).toEqual([[15], [15], [2]]);
-    expect(emitted.at(-1)).toEqual(['done', { remainingSeconds: 68 }]);
-  });
-
-  it('notices when something else uses the same balance', async () => {
-    await request.start();
-    for (let seq = 0; seq < 15; seq++) request.audio(seq, tone(1000, 5000));
-    balance = 20;
-    await flush();
-    // Charged 15 of the 20 that were left.
-    for (let seq = 15; seq < 30; seq++) request.audio(seq, tone(1000, 5000));
-    await flush();
     expect(sentMs()).toBe(20_000);
     expect(balance).toBe(0);
     expect(emitted.at(-1)).toEqual([
       'error',
       { reason: 'insufficient_credits' },
     ]);
+  });
+
+  it('goes on when the user gets minutes meanwhile', async () => {
+    balance = 3;
+    await request.start();
+    request.audio(0, tone(1000, 5000));
+    balance += 60;
+    await flush();
+    request.audio(1, tone(1000, 5000));
+    await flush();
+    for (let seq = 2; seq < 5; seq++) request.audio(seq, tone(1000, 5000));
+    await request.stop();
+    expect(sentMs()).toBe(5_000);
+    expect(emitted.at(-1)).toEqual(['done', { remainingSeconds: 58 }]);
   });
 
   it('shows test users which model answers', async () => {
@@ -182,7 +216,8 @@ describe('TalkRequest', () => {
     await request.start();
     await request.stop();
     expect(emitted).toEqual([['error', { reason: 'service_outage' }]]);
-    expect(charge).not.toHaveBeenCalled();
+    // Free: `true`.
+    expect(credits.close.mock.calls).toEqual([['service_error', true]]);
     expect(session.close).toHaveBeenCalled();
   });
 
@@ -193,9 +228,31 @@ describe('TalkRequest', () => {
     on.onTranslatedText('en', 'late', true);
     on.onError('service_outage');
     await request.stop();
+    await flush();
     expect(emitted.slice(1)).toEqual([['error', { reason: 'service_outage' }]]);
-    expect(charge).not.toHaveBeenCalled();
+    expect(credits.close.mock.calls).toEqual([['service_error', true]]);
     expect(onOver).toHaveBeenCalledTimes(1);
+  });
+
+  it('charges a request that broke after a part of the translation', async () => {
+    await request.start();
+    request.audio(0, tone(1000, 5000));
+    on.onTranslatedText('en', 'Hello', false);
+    on.onError('service_outage');
+    await flush();
+    expect(credits.close.mock.calls).toEqual([['service_error', false]]);
+    expect(balance).toBe(99);
+  });
+
+  it('knows whether the fallback ran', async () => {
+    await request.start();
+    const [, usedFallback] = openCredits.mock.calls[0] as [
+      AiServiceChoice,
+      () => boolean,
+    ];
+    expect(usedFallback()).toBe(false);
+    session.currentOption = 'gemini-live';
+    expect(usedFallback()).toBe(true);
   });
 
   it('sends nothing after cancel, and charges what was said', async () => {
@@ -206,7 +263,8 @@ describe('TalkRequest', () => {
     request.audio(1, tone(500, 5000));
     await request.stop();
     expect(emitted.map(([event]) => event)).toEqual(['ready']);
-    expect(charge.mock.calls).toEqual([[1]]);
+    expect(balance).toBe(99);
+    expect(credits.close.mock.calls).toEqual([['cancelled', false]]);
     expect(session.close).toHaveBeenCalled();
     expect(onOver).toHaveBeenCalledTimes(1);
   });
@@ -217,6 +275,20 @@ describe('TalkRequest', () => {
     await starting;
     expect(createSession).not.toHaveBeenCalled();
     expect(emitted).toEqual([]);
+  });
+
+  it('closes the credits when cancelled while they open', async () => {
+    const starting = request.start();
+    while (openCredits.mock.calls.length === 0) await Promise.resolve();
+    await request.cancel();
+    await starting;
+    expect(createSession).not.toHaveBeenCalled();
+    expect(credits.close).toHaveBeenCalledWith('cancelled', false);
+    const [, usedFallback] = openCredits.mock.calls[0] as [
+      AiServiceChoice,
+      () => boolean,
+    ];
+    expect(usedFallback()).toBe(false);
   });
 
   it('ends a request that the app forgot', async () => {
@@ -234,8 +306,8 @@ describe('TalkRequest', () => {
     }
   });
 
-  it('still answers when the charge fails', async () => {
-    charge.mockRejectedValue(new Error('MongoDB is down'));
+  it('still answers when the seconds cannot be counted', async () => {
+    credits.use.mockRejectedValue(new Error('Redis is down'));
     await request.start();
     request.audio(0, tone(1000, 5000));
     await request.stop();

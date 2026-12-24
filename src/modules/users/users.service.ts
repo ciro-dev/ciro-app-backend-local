@@ -38,6 +38,9 @@ import {
 /** The name `AuthService.verifyOtp` gives a new account. */
 const DEFAULT_USER_NAME = 'New User';
 
+/** What every new account gets, once: 60 minutes of translation. */
+const WELCOME_TRANSLATION_SECONDS = 3600;
+
 /** A user may change their `ciroId` once per this interval: 15 days. */
 const CIRO_ID_CHANGE_INTERVAL_MS = 15 * 24 * 60 * 60 * 1000;
 
@@ -98,6 +101,7 @@ export class UsersService {
     @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
 
+  /** Creates an account, with its free translation minutes (Task 9). */
   async create(createData: Partial<User>): Promise<UserDocument> {
     try {
       const existingUser = await this.usersRepository.findByPhoneNumber(
@@ -114,12 +118,23 @@ export class UsersService {
         hashedPassword = await bcrypt.hash(createData.password, 10);
       }
 
-      const newUser = await this.usersRepository.create({
-        ...createData,
-        ...(hashedPassword && { password: hashedPassword }),
-      });
-
-      return newUser;
+      return await this.usersRepository.createWith(
+        {
+          ...createData,
+          ...(hashedPassword && { password: hashedPassword }),
+        },
+        ({ _id }, session) =>
+          this.subscriptions.grant(
+            {
+              userId: _id,
+              service: TRANSLATION_SERVICE,
+              units: WELCOME_TRANSLATION_SECONDS,
+              reason: 'welcome',
+              idempotencyKey: `welcome:${_id.toString()}`,
+            },
+            session,
+          ),
+      );
     } catch (error) {
       if (error instanceof ConflictException) throw error;
       throw new InternalServerErrorException('Error creating user');

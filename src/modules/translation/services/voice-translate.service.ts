@@ -1,14 +1,12 @@
-import { randomUUID } from 'crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { OpsAlertService } from '../../../common/ops-alert/ops-alert.service';
 import { AiServiceRouter } from '../../ai-services/ai-service-router.service';
-import { TRANSLATION_SERVICE } from '../../subscriptions/subscription-services';
-import { SubscriptionsService } from '../../subscriptions/subscriptions.service';
 import { ModelSession } from '../engines/model-session';
 import { TranslationEngines } from '../engines/translation-engines';
 import { TRANSLATION_CONFIG } from '../translation.config';
 import type { TranslationConfig } from '../translation.config';
 import { TalkRequest, type TalkEmitter } from './talk-request';
+import { TranslationCreditsService } from './translation-credits.service';
 
 /** The languages the app offers. The other person may speak any of them. */
 const LANGUAGES = [
@@ -42,7 +40,7 @@ export class VoiceTranslateService {
     private readonly engines: TranslationEngines,
     private readonly aiServiceRouter: AiServiceRouter,
     private readonly opsAlertService: OpsAlertService,
-    private readonly subscriptions: SubscriptionsService,
+    private readonly credits: TranslationCreditsService,
     @Inject(TRANSLATION_CONFIG) private readonly config: TranslationConfig,
   ) {}
 
@@ -59,27 +57,23 @@ export class VoiceTranslateService {
     emit: TalkEmitter,
     onOver: () => void,
   ): TalkRequest {
-    // Made here: a request ID the app repeats must not charge only once.
-    const chargeId = randomUUID();
-    let charges = 0;
     return new TalkRequest(
       requestId,
       targetLanguage,
       {
         minimumSeconds: this.config.activationMinSeconds,
-        balance: async () =>
-          (await this.subscriptions.getBalance(userId, TRANSLATION_SERVICE))
-            .balanceUnits,
-        charge: async (seconds) => {
-          charges += 1;
-          const { balanceUnits } = await this.subscriptions.consume({
-            userId,
-            service: TRANSLATION_SERVICE,
-            units: seconds,
-            idempotencyKey: `talk:${chargeId}:${charges}`,
-          });
-          return balanceUnits;
-        },
+        balance: () => this.credits.remainingSeconds(userId),
+        openCredits: (choice, usedFallback) =>
+          this.credits.open(
+            {
+              listenerId: userId,
+              targetLanguage,
+              service: choice.service,
+              option: choice.option,
+              mode: 'voice',
+            },
+            usedFallback,
+          ),
         choose: () => this.aiServiceRouter.resolve('talk_translate', userId),
         createSession: (choice, on) =>
           new ModelSession(

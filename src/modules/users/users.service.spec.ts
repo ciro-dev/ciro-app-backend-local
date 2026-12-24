@@ -1,13 +1,18 @@
 import {
   BadRequestException,
   ConflictException,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { Types } from 'mongoose';
+import { Types, type ClientSession } from 'mongoose';
 import { UsersService, profileCompletionPercentage } from './users.service';
 import { UsersRepository } from './users.repository';
-import { PrivacyAudience, UserLanguage } from './schemas/user.schema';
+import {
+  PrivacyAudience,
+  UserLanguage,
+  type UserDocument,
+} from './schemas/user.schema';
 import { removeAvatarFile } from './avatar-storage';
 import { UserSettingsReader } from './settings/user-settings.reader';
 import { profileCodeFor, profileLinkFor } from '../app-links/app-links.util';
@@ -29,10 +34,12 @@ const NO_BALANCE = {
 describe('UsersService', () => {
   let service: UsersService;
   let usersRepository: jest.Mocked<Partial<UsersRepository>>;
-  let subscriptions: { getBalance: jest.Mock };
+  let subscriptions: { getBalance: jest.Mock; grant: jest.Mock };
 
   beforeEach(async () => {
     usersRepository = {
+      findByPhoneNumber: jest.fn().mockResolvedValue(null),
+      createWith: jest.fn(),
       updateOne: jest.fn(),
       findByPhoneNumbers: jest.fn(),
       findMutualContactIds: jest.fn(),
@@ -49,6 +56,7 @@ describe('UsersService', () => {
       getNearbyUsers: jest.fn(),
     };
     subscriptions = {
+      grant: jest.fn().mockResolvedValue({ balanceUnits: 3600 }),
       getBalance: jest.fn().mockResolvedValue({
         service: 'translation',
         unit: 'second',
@@ -67,6 +75,56 @@ describe('UsersService', () => {
     }).compile();
 
     service = module.get<UsersService>(UsersService);
+  });
+
+  describe('create', () => {
+    const account = { phoneNumber: '+966500000001', name: 'Sara' };
+    const user = { _id: new Types.ObjectId(), ...account };
+    const session = {} as ClientSession;
+
+    beforeEach(() => {
+      jest
+        .mocked(usersRepository.createWith!)
+        .mockImplementation(async (_data, andThen) => {
+          await andThen(user as unknown as UserDocument, session);
+          return user as unknown as UserDocument;
+        });
+    });
+
+    it('gives a new account 60 minutes of translation, in its transaction', async () => {
+      await expect(service.create(account)).resolves.toBe(user);
+      expect(usersRepository.createWith).toHaveBeenCalledWith(
+        account,
+        expect.any(Function),
+      );
+      expect(subscriptions.grant.mock.calls).toEqual([
+        [
+          {
+            userId: user._id,
+            service: 'translation',
+            units: 3600,
+            reason: 'welcome',
+            idempotencyKey: `welcome:${user._id.toString()}`,
+          },
+          session,
+        ],
+      ]);
+    });
+
+    it('creates no account when the minutes cannot be given', async () => {
+      subscriptions.grant.mockRejectedValue(new Error('MongoDB is down'));
+      await expect(service.create(account)).rejects.toThrow(
+        InternalServerErrorException,
+      );
+    });
+
+    it('gives nothing to a number that has an account', async () => {
+      jest
+        .mocked(usersRepository.findByPhoneNumber!)
+        .mockResolvedValue(user as unknown as UserDocument);
+      await expect(service.create(account)).rejects.toThrow(ConflictException);
+      expect(usersRepository.createWith).not.toHaveBeenCalled();
+    });
   });
 
   describe('syncContacts', () => {

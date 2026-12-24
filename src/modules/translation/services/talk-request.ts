@@ -2,12 +2,12 @@ import { Logger } from '@nestjs/common';
 import type { AiServiceChoice } from '../../ai-services/ai-service-router.service';
 import type { ModelSession } from '../engines/model-session';
 import type { EngineCallbacks } from '../engines/translation-engine';
+import { TranslationUsageEndReason } from '../schemas/translation-usage.schema';
 import { SpeechTrimmer } from './speech-trimmer';
+import type { CreditSession } from './translation-credits.service';
 
 /** 16-bit mono PCM at 16 kHz. */
 const BYTES_PER_SECOND = 32_000;
-/** How often the used seconds are taken from the balance during a long press. */
-const CHARGE_EVERY_SECONDS = 15;
 /** The app sends audio for as long as the button is held. */
 const NO_AUDIO_TIMEOUT_MS = 30_000;
 
@@ -37,9 +37,12 @@ export interface TalkDependencies {
   /** Minimum balance (seconds) to start. */
   minimumSeconds: number;
   balance(): Promise<number>;
-  /** Takes seconds from the balance. Returns what is left. */
-  charge(seconds: number): Promise<number>;
   choose(): Promise<AiServiceChoice>;
+  /** Starts taking from the balance, which the user's calls may use too. */
+  openCredits(
+    choice: AiServiceChoice,
+    usedFallback: () => boolean,
+  ): Promise<Pick<CreditSession, 'use' | 'close'>>;
   createSession(choice: AiServiceChoice, on: EngineCallbacks): ModelSession;
 }
 
@@ -54,10 +57,13 @@ export class TalkRequest {
   private session?: ModelSession;
   /** Audio that arrived before there was a session. */
   private readonly early: Buffer[] = [];
+  private credits?: Pick<CreditSession, 'use' | 'close'>;
+  /** What this request may use in all. Changes when the balance does. */
   private balanceSeconds = 0;
   private receivedBytes = 0;
-  private chargedSeconds = 0;
-  private charging: Promise<void> = Promise.resolve();
+  private reportedSeconds = 0;
+  /** The user got at least a part of the translation. */
+  private hasAnswered = false;
   private lastSeq = -1;
   private nextSeq = 0;
   private started?: Promise<void>;
@@ -106,7 +112,7 @@ export class TalkRequest {
   async cancel(): Promise<void> {
     if (!this.end()) return;
     await this.session?.close();
-    await this.charge();
+    await this.settle(TranslationUsageEndReason.CANCELLED);
   }
 
   private async open(): Promise<void> {
@@ -120,14 +126,26 @@ export class TalkRequest {
 
     const choice = await this.dependencies.choose();
     if (this.isOver) return;
+    this.credits = await this.dependencies.openCredits(
+      choice,
+      () => (this.session?.currentOption ?? choice.option) !== choice.option,
+    );
+    if (this.isOver) {
+      await this.settle(TranslationUsageEndReason.CANCELLED);
+      return;
+    }
     const session = this.dependencies.createSession(choice, {
       onSourceText: (text, isFinal) =>
         this.send('text', { kind: 'source', text, isFinal }),
-      onTranslatedText: (_target, text, isFinal) =>
-        this.send('text', { kind: 'translation', text, isFinal }),
+      onTranslatedText: (_target, text, isFinal) => {
+        this.hasAnswered = true;
+        this.send('text', { kind: 'translation', text, isFinal });
+      },
       onAudio: (_target, pcm24k) => {
         const pcm = this.trimmer.push(pcm24k);
-        if (pcm) this.send('audio', { seq: this.nextSeq++, pcm });
+        if (!pcm) return;
+        this.hasAnswered = true;
+        this.send('audio', { seq: this.nextSeq++, pcm });
       },
       onError: () => void this.fail('service_outage'),
     });
@@ -148,9 +166,7 @@ export class TalkRequest {
     this.receivedBytes += pcm.length;
     if (pcm.length > 0) session.sendAudio(pcm);
 
-    if (this.usedSeconds - this.chargedSeconds >= CHARGE_EVERY_SECONDS) {
-      void this.charge();
-    }
+    if (this.usedSeconds > this.reportedSeconds) void this.report();
     if (pcm16k.length >= left && !this.inputEnded) {
       this.inputEnded = true;
       clearTimeout(this.noAudioTimer);
@@ -164,7 +180,7 @@ export class TalkRequest {
       await this.started;
       if (this.isOver) return;
       await this.session?.endInput();
-      await this.charge();
+      await this.report();
     } catch (error) {
       this.logger.warn(
         `Talk and translate did not finish: ${(error as Error).message}`,
@@ -180,14 +196,22 @@ export class TalkRequest {
     else this.send('done', { remainingSeconds });
     this.end();
     await this.session?.close();
+    await this.settle(
+      hasRunOut
+        ? TranslationUsageEndReason.CREDITS_EXHAUSTED
+        : TranslationUsageEndReason.COMPLETED,
+    );
   }
 
-  /** The user didn't get what they asked for, so the rest is not charged. */
+  /** Free when it broke before the user got any translation. */
   private async fail(reason: TalkErrorReason): Promise<void> {
     if (this.isOver) return;
+    // Now, because words that come later are not sent.
+    const isFree = !this.hasAnswered;
     this.send('error', { reason });
     this.end();
     await this.session?.close();
+    await this.settle(TranslationUsageEndReason.SERVICE_ERROR, isFree);
   }
 
   private send<E extends keyof TalkEvents>(
@@ -215,27 +239,27 @@ export class TalkRequest {
     return Math.max(0, this.balanceSeconds - this.usedSeconds);
   }
 
-  /** Takes the seconds since the last time from the balance, one at a time. */
-  private charge(): Promise<void> {
-    this.charging = this.charging.then(async () => {
-      const seconds = this.usedSeconds - this.chargedSeconds;
-      if (seconds <= 0) return;
-      this.chargedSeconds += seconds;
-      try {
-        const left = await this.dependencies.charge(seconds);
-        // Another session of the user may have used the same balance.
-        this.balanceSeconds = Math.min(
-          this.balanceSeconds,
-          this.chargedSeconds + left,
-        );
-      } catch (error) {
-        this.chargedSeconds -= seconds;
-        this.logger.error(
-          `Could not charge ${seconds}s of talk and translate: ${(error as Error).message}`,
-        );
-      }
-    });
-    return this.charging;
+  /** Counts the seconds received so far against the user's balance. */
+  private async report(): Promise<void> {
+    if (!this.credits) return;
+    this.reportedSeconds = this.usedSeconds;
+    try {
+      const use = await this.credits.use(this.usedSeconds);
+      // Changes when a call uses the same balance, or the user buys minutes.
+      this.balanceSeconds = use.usedSeconds + use.remainingSeconds;
+    } catch (error) {
+      this.logger.error(
+        `Could not count ${this.usedSeconds}s of talk and translate: ${(error as Error).message}`,
+      );
+    }
+  }
+
+  private async settle(
+    reason: TranslationUsageEndReason,
+    isFree = false,
+  ): Promise<void> {
+    if (!isFree) await this.report();
+    await this.credits?.close(reason, isFree);
   }
 
   private waitForAudio(): void {
