@@ -3,6 +3,7 @@ import {
   ConflictException,
   ForbiddenException,
   GoneException,
+  Inject,
   Injectable,
   Logger,
   NotFoundException,
@@ -64,6 +65,8 @@ import type { FuelPrices } from '../fuel-prices/schemas/fuel-prices.schema';
 import { FuelTypes } from '../fuel-prices/enum/fuel-types-enum';
 import { StationsService } from '../stations/stations.service';
 import { CiroFuelTransactionsService } from '../ciro-fuel-transactions/ciro-fuel-transactions.service';
+import { CIRO_FUEL_TRANSFER_PROVIDER } from '../ciro-fuel-transactions/payment-transfer.provider';
+import type { CiroFuelTransferProvider } from '../ciro-fuel-transactions/payment-transfer.provider';
 import { CreateDashboardAfterDto } from './dto/create-dashboard-after.dto';
 import { CreateDashboardBeforeDto } from './dto/create-dashboard-before.dto';
 import { PaymentVerificationMapper } from './mapper/payment-verification.mapper';
@@ -112,6 +115,8 @@ export class PaymentVerificationsService implements OnModuleInit {
     private readonly walletService: WalletService,
     private readonly notifications: FuelNotificationsService,
     private readonly pushService: PushService,
+    @Inject(CIRO_FUEL_TRANSFER_PROVIDER)
+    private readonly transferProvider: CiroFuelTransferProvider,
   ) {}
 
   /** Multer writes into this directory; create it once at boot. */
@@ -128,6 +133,16 @@ export class PaymentVerificationsService implements OnModuleInit {
         BadRequestException,
         FuelErrorCode.NOT_FOUND,
         'Invalid authenticated driver id',
+      );
+    }
+
+    // No provider can pay the station (production with only the mock): refuse
+    // before the driver starts fueling. This says nothing about the car.
+    if (!this.transferProvider.available) {
+      throw fuelException(
+        ServiceUnavailableException,
+        FuelErrorCode.PAYMENTS_UNAVAILABLE,
+        'Fuel payments are not available yet',
       );
     }
 

@@ -12,6 +12,8 @@ import {
  * moves nothing; a real provider maps the owner and station ids to cards.
  */
 export class MockCardTransferProvider implements CiroFuelTransferProvider {
+  constructor(readonly available: boolean) {}
+
   transfer(request: CiroFuelTransferRequest): Promise<CiroFuelTransferResult> {
     return Promise.resolve({
       providerReference: `mock-${request.idempotencyKey}`,
@@ -20,18 +22,20 @@ export class MockCardTransferProvider implements CiroFuelTransferProvider {
 }
 
 /**
- * Binds the transfer provider. Only the mock exists today; in production it
- * logs an error at boot so the gap is visible, without changing behavior.
+ * Binds the transfer provider. Only the mock exists today. In production it
+ * is unavailable, so fuel payments are refused before the wallet is charged,
+ * and an error is logged at boot so the gap is visible.
  */
 export const ciroFuelTransferProvider: Provider = {
   provide: CIRO_FUEL_TRANSFER_PROVIDER,
   inject: [ConfigService],
   useFactory: (config: ConfigService): CiroFuelTransferProvider => {
-    if (config.get<string>('NODE_ENV') === 'production') {
+    const production = config.get<string>('NODE_ENV') === 'production';
+    if (production) {
       new Logger('CiroFuelTransferProvider').error(
-        'No real card transfer provider is configured: Ciro Fuel payments use the mock provider and move no money',
+        'No real card transfer provider is configured: Ciro Fuel payments are refused',
       );
     }
-    return new MockCardTransferProvider();
+    return new MockCardTransferProvider(!production);
   },
 };

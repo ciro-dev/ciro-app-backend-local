@@ -42,7 +42,7 @@ describe('CiroFuelPaymentsService', () => {
     releasePayment: jest.fn(),
     releaseActiveHold: jest.fn(),
   };
-  const transferProvider = { transfer: jest.fn() };
+  const transferProvider = { available: true, transfer: jest.fn() };
   const notifications = {
     paymentCompleted: jest.fn(),
     paymentFailed: jest.fn(),
@@ -61,6 +61,7 @@ describe('CiroFuelPaymentsService', () => {
     paymentWallet.settlePayment.mockResolvedValue(undefined);
     paymentWallet.releasePayment.mockResolvedValue(undefined);
     paymentWallet.releaseActiveHold.mockResolvedValue(true);
+    transferProvider.available = true;
     transferProvider.transfer.mockResolvedValue({
       providerReference: `mock-${transactionId}`,
     });
@@ -377,6 +378,87 @@ describe('CiroFuelPaymentsService', () => {
       expect(repository.markPaymentCompleted).toHaveBeenCalledWith(
         transactionId,
         overCap,
+      );
+    });
+  });
+
+  describe('when no provider can pay the station (production with the mock)', () => {
+    beforeEach(() => {
+      transferProvider.available = false;
+    });
+
+    it('fails with TRANSFER_UNAVAILABLE and never charges the wallet', async () => {
+      await service.processPendingTransaction(transactionId);
+
+      expect(paymentWallet.reservePayment).not.toHaveBeenCalled();
+      expect(paymentWallet.settlePayment).not.toHaveBeenCalled();
+      expect(transferProvider.transfer).not.toHaveBeenCalled();
+      expect(repository.markPaymentFailed).toHaveBeenCalledWith(
+        transactionId,
+        attempt,
+        PaymentFailureReason.TRANSFER_UNAVAILABLE,
+      );
+      expect(notifications.paymentFailed).toHaveBeenCalledWith(transaction);
+      expect(repository.markPaymentCompleted).not.toHaveBeenCalled();
+    });
+
+    it('releases a hold left by an attempt made before the check', async () => {
+      await service.processPendingTransaction(transactionId);
+
+      expect(paymentWallet.releaseActiveHold).toHaveBeenCalledWith(
+        ownerId,
+        transactionId,
+        1234,
+        attempt,
+      );
+    });
+
+    it('refuses even after a recorded transfer success, which moved no money', async () => {
+      repository.claimForPayment.mockResolvedValue({
+        ...transaction,
+        transferSucceededAt: new Date(),
+      });
+
+      await service.processPendingTransaction(transactionId);
+
+      expect(paymentWallet.releaseActiveHold).toHaveBeenCalled();
+      expect(paymentWallet.settlePayment).not.toHaveBeenCalled();
+      expect(repository.markPaymentFailed).toHaveBeenCalledWith(
+        transactionId,
+        attempt,
+        PaymentFailureReason.TRANSFER_UNAVAILABLE,
+      );
+    });
+
+    it('returns to pending, not failed, when the release fails', async () => {
+      const error = new Error('release');
+      paymentWallet.releaseActiveHold.mockRejectedValue(error);
+
+      await expect(
+        service.processPendingTransaction(transactionId),
+      ).rejects.toBe(error);
+
+      expect(repository.returnPaymentToPending).toHaveBeenCalledWith(
+        transactionId,
+        attempt,
+      );
+      expect(repository.markPaymentFailed).not.toHaveBeenCalled();
+      expect(paymentWallet.reservePayment).not.toHaveBeenCalled();
+    });
+
+    it('still fails an invalid amount as INVALID_AMOUNT, without a release', async () => {
+      repository.claimForPayment.mockResolvedValue({
+        ...transaction,
+        amountHalalas: 0,
+      });
+
+      await service.processPendingTransaction(transactionId);
+
+      expect(paymentWallet.releaseActiveHold).not.toHaveBeenCalled();
+      expect(repository.markPaymentFailed).toHaveBeenCalledWith(
+        transactionId,
+        attempt,
+        PaymentFailureReason.INVALID_AMOUNT,
       );
     });
   });

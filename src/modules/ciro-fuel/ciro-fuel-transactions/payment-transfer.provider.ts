@@ -23,5 +23,10 @@ export interface CiroFuelTransferResult {
 }
 
 export interface CiroFuelTransferProvider {
+  /**
+   * False when this provider cannot pay a station real money. Callers then
+   * refuse the fuel payment before the owner's wallet is charged.
+   */
+  readonly available: boolean;
   transfer(request: CiroFuelTransferRequest): Promise<CiroFuelTransferResult>;
 }

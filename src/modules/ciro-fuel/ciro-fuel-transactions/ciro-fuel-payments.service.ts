@@ -59,6 +59,26 @@ export class CiroFuelPaymentsService {
       return;
     }
 
+    // No provider can pay the station (production with only the mock), so
+    // refuse before the wallet is charged. A hold left by an attempt made
+    // before this check existed is released.
+    if (!this.transferProvider.available) {
+      await this.withReturnOnError(transactionId, attempt, () =>
+        this.paymentWallet.releaseActiveHold(
+          ownerId,
+          transactionId,
+          amountHalalas,
+          attempt,
+        ),
+      );
+      await this.fail(
+        transactionId,
+        attempt,
+        PaymentFailureReason.TRANSFER_UNAVAILABLE,
+      );
+      return;
+    }
+
     // Past the cap, give up, unless the station was already paid: then the
     // payment must still settle.
     if (

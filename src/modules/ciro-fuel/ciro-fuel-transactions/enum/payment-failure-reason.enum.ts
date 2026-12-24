@@ -8,4 +8,9 @@ export enum PaymentFailureReason {
   INVALID_AMOUNT = 'INVALID_AMOUNT',
   /** Claimed more than the configured maximum number of times. */
   MAX_ATTEMPTS = 'MAX_ATTEMPTS',
+  /**
+   * No real card transfer provider can pay the station. Refused before the
+   * wallet was charged.
+   */
+  TRANSFER_UNAVAILABLE = 'TRANSFER_UNAVAILABLE',
 }

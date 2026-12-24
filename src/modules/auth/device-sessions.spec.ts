@@ -101,6 +101,15 @@ describe('AuthService device sessions (026)', () => {
           useValue: {
             get: jest.fn().mockResolvedValue('123456'),
             del: jest.fn().mockResolvedValue(1),
+            // The login code attempt counter: every login here is a first try.
+            multi: jest.fn(() => ({
+              set: jest.fn().mockReturnThis(),
+              incr: jest.fn().mockReturnThis(),
+              exec: jest.fn().mockResolvedValue([
+                [null, 'OK'],
+                [null, 1],
+              ]),
+            })),
           },
         },
         { provide: SMS_SENDER, useValue: { send: jest.fn() } },

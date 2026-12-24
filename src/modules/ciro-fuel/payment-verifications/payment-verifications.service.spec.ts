@@ -22,6 +22,7 @@ import { CarsService } from '../cars/cars.service';
 import { FuelPricesService } from '../fuel-prices/fuel-prices.service';
 import { StationsService } from '../stations/stations.service';
 import { CiroFuelTransactionsService } from '../ciro-fuel-transactions/ciro-fuel-transactions.service';
+import { CIRO_FUEL_TRANSFER_PROVIDER } from '../ciro-fuel-transactions/payment-transfer.provider';
 import { FuelNotificationsService } from '../ciro-fuel-transactions/fuel-notifications.service';
 import { WalletService } from '../../wallet/wallet.service';
 import { PushService } from '../../notifications/push.service';
@@ -76,6 +77,7 @@ describe('PaymentVerificationsService', () => {
   let walletService: { findUserWallet: jest.Mock };
   let notifications: { sessionRejected: jest.Mock };
   let pushService: { sendToUser: jest.Mock };
+  let transferProvider: { available: boolean; transfer: jest.Mock };
   let lastUpdate: Partial<PaymentVerification> | undefined;
   const unlinkMock = unlink as jest.Mock;
 
@@ -208,6 +210,7 @@ describe('PaymentVerificationsService', () => {
       findByPaymentVerification: jest.fn().mockResolvedValue(null),
     };
     pushService = { sendToUser: jest.fn().mockResolvedValue(undefined) };
+    transferProvider = { available: true, transfer: jest.fn() };
 
     walletService = {
       findUserWallet: jest
@@ -230,6 +233,7 @@ describe('PaymentVerificationsService', () => {
         { provide: WalletService, useValue: walletService },
         { provide: FuelNotificationsService, useValue: notifications },
         { provide: PushService, useValue: pushService },
+        { provide: CIRO_FUEL_TRANSFER_PROVIDER, useValue: transferProvider },
       ],
     }).compile();
 
@@ -303,6 +307,25 @@ describe('PaymentVerificationsService', () => {
       await expect(service.start(driverId, startDto)).rejects.toBeInstanceOf(
         ConflictException,
       );
+    });
+
+    it('refuses with 503 before any lookup when no provider can pay the station', async () => {
+      transferProvider.available = false;
+
+      const error: unknown = await service.start(driverId, startDto).then(
+        () => undefined,
+        (rejection: unknown) => rejection,
+      );
+
+      expect(error).toBeInstanceOf(ServiceUnavailableException);
+      expect((error as ServiceUnavailableException).getResponse()).toEqual({
+        error: 'FUEL_PAYMENTS_UNAVAILABLE',
+        message: 'Fuel payments are not available yet',
+      });
+      expect(carsService.findActiveByNfcId).not.toHaveBeenCalled();
+      expect(stationsService.findNearbyStation).not.toHaveBeenCalled();
+      expect(repository.expireStaleForCar).not.toHaveBeenCalled();
+      expect(repository.create).not.toHaveBeenCalled();
     });
   });
 

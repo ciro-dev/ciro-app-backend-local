@@ -20,6 +20,7 @@ import { CiroFuelPaymentsService } from './ciro-fuel-payments.service';
 import { CiroFuelPaymentWalletService } from './ciro-fuel-payment-wallet.service';
 import { CiroFuelPaymentsProcessor } from './ciro-fuel-payments.processor';
 import { ciroFuelTransferProvider } from './mock-card-transfer.provider';
+import { CIRO_FUEL_TRANSFER_PROVIDER } from './payment-transfer.provider';
 import {
   PaymentVerification,
   PaymentVerificationSchema,
@@ -61,6 +62,11 @@ import { CarsModule } from '../cars/cars.module';
       useFactory: readPaymentConfig,
     },
   ],
-  exports: [CiroFuelTransactionsService, FuelNotificationsService],
+  exports: [
+    CiroFuelTransactionsService,
+    FuelNotificationsService,
+    // Session start refuses fuel when the provider cannot pay a station.
+    CIRO_FUEL_TRANSFER_PROVIDER,
+  ],
 })
 export class CiroFuelTransactionsModule {}

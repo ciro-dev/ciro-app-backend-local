@@ -13,7 +13,6 @@ import { ChatModule } from './modules/chat/chat.module';
 import { StatusModule } from './modules/status/status.module';
 import { VideoModule } from './modules/video/video.module';
 import { MapModule } from './modules/map/map.module';
-import { PaymentModule } from './modules/payment/payment.module';
 import { TranslationModule } from './modules/translation/translation.module';
 import { ReelsModule } from './modules/reels/reels.module';
 import { AppLinksModule } from './modules/app-links/app-links.module';
@@ -214,7 +213,6 @@ const DEV_MODULES = devModules();
     StatusModule,
     VideoModule,
     MapModule,
-    PaymentModule,
     TranslationModule,
     ReelsModule,
     AppLinksModule,

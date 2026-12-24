@@ -8,6 +8,8 @@ import {
   Optional,
   Logger,
   ServiceUnavailableException,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
@@ -61,6 +63,16 @@ export const AUTH_ERR_INVALID_OR_EXPIRED = 'Invalid or expired refresh token';
 
 /** How long a login code stays valid. The SMS text below states it in minutes. */
 const OTP_TTL_SECONDS = 180;
+
+/**
+ * Login code tries allowed per phone number in one window, right or wrong.
+ * A new code does not reset the count, so codes cannot be guessed by asking
+ * for more of them. A successful login does.
+ */
+const OTP_MAX_ATTEMPTS = 5;
+const OTP_ATTEMPT_WINDOW_SECONDS = 15 * 60;
+
+const otpAttemptsKey = (phoneNumber: string) => `otp-attempts:${phoneNumber}`;
 
 /**
  * Used only when SMS_PROVIDER=none: no SMS leaves the server, so testers
@@ -303,6 +315,16 @@ export class AuthService {
   async verifyOtp(verifyOtpDto: VerifyOtpDto) {
     const { phoneNumber, code } = verifyOtpDto;
 
+    // Counted before the code is compared, so past the limit even the right
+    // code is refused and a guess learns nothing.
+    const attempts = await this.countOtpAttempt(phoneNumber);
+    if (attempts > OTP_MAX_ATTEMPTS) {
+      throw new HttpException(
+        'Too many attempts. Try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+
     const storedOtp = await this.redisClient.get(phoneNumber);
     if (!storedOtp || storedOtp !== code) {
       throw new UnauthorizedException('Invalid or expired OTP');
@@ -322,10 +344,32 @@ export class AuthService {
       await user.save();
     }
 
-    // Clear the OTP
-    await this.redisClient.del(phoneNumber);
+    // Clear the OTP and its attempt count
+    await this.redisClient.del(phoneNumber, otpAttemptsKey(phoneNumber));
 
     return this.generateAuthResponse(user);
+  }
+
+  /**
+   * Counts one login code try for the phone number and returns the count in
+   * the current window. The expiry is set in the same MULTI as the count, so
+   * a counter can never outlive its window and lock a number for good.
+   */
+  private async countOtpAttempt(phoneNumber: string): Promise<number> {
+    const key = otpAttemptsKey(phoneNumber);
+    const results = await this.redisClient
+      .multi()
+      .set(key, 0, 'EX', OTP_ATTEMPT_WINDOW_SECONDS, 'NX')
+      .incr(key)
+      .exec();
+    // exec() gives [error, reply] per command; INCR is the second. Without a
+    // count, refuse: the limit must not open when Redis misbehaves.
+    const reply = results?.[1];
+    const count = reply?.[1];
+    if (!reply || reply[0] || typeof count !== 'number') {
+      throw reply?.[0] ?? new Error('Could not count the login code attempt');
+    }
+    return count;
   }
 
   async register(registerDto: RegisterDto) {
