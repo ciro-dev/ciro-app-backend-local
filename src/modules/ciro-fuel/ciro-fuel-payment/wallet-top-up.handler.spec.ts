@@ -22,6 +22,8 @@ const frozenAnswer = {
 
 describe('WalletTopUpHandler', () => {
   const session = { id: 'session' } as unknown as ClientSession;
+  // The account the payment's money arrived in, given by the payments module.
+  const fundsAccountId = new Types.ObjectId();
   const payment = {
     _id: 'fbb62bdd-290f-41d4-8aae-01f7f5a00c3c',
     user: '507f1f77bcf86cd799439011',
@@ -89,10 +91,11 @@ describe('WalletTopUpHandler', () => {
   });
 
   describe('onPaid', () => {
-    it('adds the amount to the user’s wallet in the given session', async () => {
-      await handler.onPaid(payment, session);
+    it('adds the amount to the user’s wallet from the account the money arrived in', async () => {
+      await handler.onPaid(payment, session, fundsAccountId);
 
-      expect(wallet.getSystemAccount).toHaveBeenCalledWith('card_settlement');
+      // Never a fixed account: the provider decides where the money came from.
+      expect(wallet.getSystemAccount).not.toHaveBeenCalled();
       expect(wallet.getOrCreateUserWallet).toHaveBeenCalledWith(
         payment.user,
         session,
@@ -101,7 +104,7 @@ describe('WalletTopUpHandler', () => {
       expect(wallet.transfer).toHaveBeenCalledWith(
         {
           type: EntryType.TOP_UP,
-          fromAccountId: 'settlement-account',
+          fromAccountId: fundsAccountId,
           toAccountId: 'owner-wallet',
           amountHalalas: 1250,
           idempotencyKey: `edfapay-top-up:${payment._id}`,
@@ -117,7 +120,7 @@ describe('WalletTopUpHandler', () => {
       );
 
       const error = await handler
-        .onPaid(payment, session)
+        .onPaid(payment, session, fundsAccountId)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(PaymentHandlerRefusal);
@@ -133,7 +136,7 @@ describe('WalletTopUpHandler', () => {
       );
 
       const error = await handler
-        .onPaid(payment, session)
+        .onPaid(payment, session, fundsAccountId)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(PaymentHandlerRefusal);
@@ -147,7 +150,7 @@ describe('WalletTopUpHandler', () => {
       wallet.transfer.mockRejectedValue(new Error('write conflict'));
 
       const error = await handler
-        .onPaid(payment, session)
+        .onPaid(payment, session, fundsAccountId)
         .catch((e: unknown) => e);
 
       expect(error).not.toBeInstanceOf(PaymentHandlerRefusal);
@@ -156,15 +159,22 @@ describe('WalletTopUpHandler', () => {
   });
 
   describe('onRefunded', () => {
-    it('takes the refund back out of the wallet in the given session', async () => {
-      await handler.onRefunded(payment, 500, 'refund-ref-1', session);
+    it('takes the refund back out of the wallet, to the account the money arrived in', async () => {
+      await handler.onRefunded(
+        payment,
+        500,
+        'refund-ref-1',
+        session,
+        fundsAccountId,
+      );
 
+      expect(wallet.getSystemAccount).not.toHaveBeenCalled();
       expect(wallet.findUserWallet).toHaveBeenCalledWith(payment.user, session);
       expect(wallet.transfer).toHaveBeenCalledWith(
         {
           type: EntryType.TOP_UP_REFUND,
           fromAccountId: 'owner-wallet',
-          toAccountId: 'settlement-account',
+          toAccountId: fundsAccountId,
           amountHalalas: 500,
           idempotencyKey: `top-up-refund:${payment._id}:refund-ref-1`,
           initiator: { kind: 'system' },
@@ -179,7 +189,7 @@ describe('WalletTopUpHandler', () => {
       );
 
       const error = await handler
-        .onRefunded(payment, 500, 'refund-ref-1', session)
+        .onRefunded(payment, 500, 'refund-ref-1', session, fundsAccountId)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ConflictException);
@@ -193,7 +203,7 @@ describe('WalletTopUpHandler', () => {
       wallet.findUserWallet.mockResolvedValue(null);
 
       const error = await handler
-        .onRefunded(payment, 500, 'refund-ref-1', session)
+        .onRefunded(payment, 500, 'refund-ref-1', session, fundsAccountId)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ConflictException);
@@ -209,7 +219,7 @@ describe('WalletTopUpHandler', () => {
       );
 
       const error = await handler
-        .onRefunded(payment, 500, 'refund-ref-1', session)
+        .onRefunded(payment, 500, 'refund-ref-1', session, fundsAccountId)
         .catch((e: unknown) => e);
 
       expect(error).toBeInstanceOf(ConflictException);

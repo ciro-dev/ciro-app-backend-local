@@ -140,6 +140,10 @@ describe('EdfaPayProvider', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
+  it('brings its money into gateway_clearing, the EdfaPay account', () => {
+    expect(provider.ledgerAccount).toBe('gateway_clearing');
+  });
+
   describe('prepare', () => {
     it.each(['EDFAPAY_CLIENT_KEY', 'EDFAPAY_PASSWORD', 'EDFAPAY_RETURN_URL'])(
       'answers 503 without %s, before looking the user up',

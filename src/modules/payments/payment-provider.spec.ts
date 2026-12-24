@@ -1,6 +1,10 @@
 import { ServiceUnavailableException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { PaymentHandler, PaymentHandlerRegistry } from './payment-handler';
+import {
+  PaymentHandler,
+  PaymentHandlerRefusal,
+  PaymentHandlerRegistry,
+} from './payment-handler';
 import {
   PaymentProvider,
   PaymentProviderSelector,
@@ -9,9 +13,13 @@ import {
 import { MockPaymentProvider } from './providers/mock.provider';
 import type { PaymentDocument } from './schemas/payment.schema';
 
-function fakeProvider(name: string): PaymentProvider {
+function fakeProvider(
+  name: string,
+  ledgerAccount: PaymentProvider['ledgerAccount'] = 'gateway_clearing',
+): PaymentProvider {
   return {
     name,
+    ledgerAccount,
     prepare: jest.fn().mockResolvedValue({ data: undefined }),
     start: jest.fn(),
   };
@@ -39,9 +47,9 @@ describe('providerSettingName', () => {
 });
 
 describe('PaymentProviderSelector', () => {
-  const edfapay = fakeProvider('edfapay');
-  const mock = fakeProvider('mock');
-  const apple = fakeProvider('apple');
+  const edfapay = fakeProvider('edfapay', 'gateway_clearing');
+  const mock = fakeProvider('mock', 'simulation_funding');
+  const apple = fakeProvider('apple', 'card_settlement');
   let settings: Record<string, string>;
   let registry: PaymentHandlerRegistry;
   let selector: PaymentProviderSelector;
@@ -101,6 +109,38 @@ describe('PaymentProviderSelector', () => {
       expect(selector.byName('edfapay')).toBe(edfapay);
       expect(selector.byName('apple')).toBe(apple);
       expect(selector.byName('retired')).toBeUndefined();
+    });
+
+    it('names the ledger account of the provider saved on a payment', () => {
+      // A setting changed since the payment started does not matter.
+      settings.PAYMENT_PROVIDER_WALLET_TOP_UP = 'mock';
+      const savedWith = (provider: string) =>
+        ({ provider }) as unknown as PaymentDocument;
+
+      expect(selector.ledgerAccountOf(savedWith('edfapay'))).toBe(
+        'gateway_clearing',
+      );
+      expect(selector.ledgerAccountOf(savedWith('mock'))).toBe(
+        'simulation_funding',
+      );
+    });
+
+    it('refuses a payment whose provider this server does not have', () => {
+      const payment = { provider: 'retired' } as unknown as PaymentDocument;
+
+      const error = (() => {
+        try {
+          return selector.ledgerAccountOf(payment);
+        } catch (e) {
+          return e;
+        }
+      })();
+
+      expect(error).toBeInstanceOf(PaymentHandlerRefusal);
+      expect(error).toMatchObject({
+        code: 'UNKNOWN_PROVIDER',
+        message: 'This server has no payment provider "retired"',
+      });
     });
 
     it.each([
@@ -196,6 +236,10 @@ describe('MockPaymentProvider', () => {
     new MockPaymentProvider({
       get: jest.fn((key: string) => (key === 'NODE_ENV' ? nodeEnv : undefined)),
     } as unknown as ConfigService);
+
+  it('pays from the test-money account, never from real money', () => {
+    expect(withNodeEnv('staging').ledgerAccount).toBe('simulation_funding');
+  });
 
   it('reports the payment paid at once', async () => {
     await expect(withNodeEnv('staging').start(payment)).resolves.toEqual({

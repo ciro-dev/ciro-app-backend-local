@@ -1,5 +1,5 @@
 import { ConflictException, Injectable, OnModuleInit } from '@nestjs/common';
-import type { ClientSession } from 'mongoose';
+import type { ClientSession, Types } from 'mongoose';
 import {
   PaymentHandler,
   PaymentHandlerRefusal,
@@ -52,12 +52,15 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
     if (userWallet?.frozen) throw frozenWallet();
   }
 
+  /**
+   * Adds the top-up from the account the money arrived in: gateway_clearing
+   * for EdfaPay, simulation_funding for the mock.
+   */
   async onPaid(
     payment: PaymentDocument,
     session: ClientSession,
+    fundsAccountId: Types.ObjectId,
   ): Promise<void> {
-    const fundingAccountId =
-      await this.wallet.getSystemAccount('card_settlement');
     const userWallet = await this.wallet.getOrCreateUserWallet(
       payment.user,
       session,
@@ -66,7 +69,7 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
       await this.wallet.transfer(
         {
           type: EntryType.TOP_UP,
-          fromAccountId: fundingAccountId,
+          fromAccountId: fundsAccountId,
           toAccountId: userWallet._id,
           amountHalalas: payment.amountHalalas,
           // The ledger key stays the one top-ups used before the payments
@@ -89,17 +92,17 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
   }
 
   /**
-   * Takes a refund made in EdfaPay's dashboard back out of the wallet. 409
-   * when the wallet holds less, or is frozen.
+   * Takes a refund made in EdfaPay's dashboard back out of the wallet, to
+   * the account the money arrived in. 409 when the wallet holds less, or is
+   * frozen.
    */
   async onRefunded(
     payment: PaymentDocument,
     amountHalalas: number,
     refundKey: string,
     session: ClientSession,
+    fundsAccountId: Types.ObjectId,
   ): Promise<void> {
-    const settlementAccountId =
-      await this.wallet.getSystemAccount('card_settlement');
     const userWallet = await this.wallet.findUserWallet(payment.user, session);
     if (!userWallet) throw insufficientBalance();
     try {
@@ -107,7 +110,7 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
         {
           type: EntryType.TOP_UP_REFUND,
           fromAccountId: userWallet._id,
-          toAccountId: settlementAccountId,
+          toAccountId: fundsAccountId,
           amountHalalas,
           idempotencyKey: `top-up-refund:${payment._id}:${refundKey}`,
           initiator: { kind: 'system' },

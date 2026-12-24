@@ -2,15 +2,37 @@ import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
 
 export type LedgerAccountKind = 'user_wallet' | 'child_balance' | 'system';
+
+/**
+ * The ledger's own accounts. Each has one job, so the ledger alone shows
+ * what each service took in (Payment task 4):
+ * - gateway_clearing: money EdfaPay reports as paid. Top-ups and sales are
+ *   posted from it, and refunds go back to it, so its balance is minus the
+ *   net money that arrived.
+ * - fuel_settlement: what owners paid for fuel.
+ * - translation_revenue: translation minutes sold, posted from the
+ *   payment's provider account.
+ * - card_settlement: the kids' card spending only.
+ * - simulation_funding: test money, from the dev routes and the mock
+ *   payment provider. Never mixed with real money.
+ * - fuel_migration: from the move of the old fuel wallet to this ledger.
+ */
 export type SystemAccountCode =
   | 'card_settlement'
   | 'simulation_funding'
-  | 'fuel_migration';
+  | 'fuel_migration'
+  | 'gateway_clearing'
+  | 'fuel_settlement'
+  | 'translation_revenue';
 
+/** Every one is created at startup, if missing (WalletService). */
 export const SYSTEM_ACCOUNT_CODES: SystemAccountCode[] = [
   'card_settlement',
   'simulation_funding',
   'fuel_migration',
+  'gateway_clearing',
+  'fuel_settlement',
+  'translation_revenue',
 ];
 
 /**
