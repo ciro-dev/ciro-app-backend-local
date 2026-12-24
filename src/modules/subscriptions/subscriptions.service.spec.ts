@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import { Connection, Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import { ServiceBalanceEntriesRepository } from './repositories/service-balance-entries.repository';
@@ -151,8 +152,8 @@ describe('SubscriptionsService', () => {
       expect(ownSession.endSession).toHaveBeenCalled();
     });
 
-    it('keeps the payment of a purchase', async () => {
-      const paymentId = new Types.ObjectId();
+    it('keeps the payment of a purchase, by its UUID', async () => {
+      const paymentId = randomUUID();
       subscriptions.add.mockResolvedValue({
         _id: new Types.ObjectId(),
         unit: 'second',
@@ -163,8 +164,8 @@ describe('SubscriptionsService', () => {
         grant({
           units: 600,
           reason: 'purchase',
-          paymentId: paymentId.toHexString(),
-          idempotencyKey: `purchase:${paymentId.toHexString()}`,
+          paymentId,
+          idempotencyKey: `purchase:${paymentId}`,
         }),
       );
 
@@ -183,7 +184,10 @@ describe('SubscriptionsService', () => {
       ['the usage reason', { reason: 'usage' as GrantInput['reason'] }],
       ['a purchase without its payment', { reason: 'purchase' as const }],
       ['an unknown service', { service: 'unknown' }],
-      ['a payment id that is not an ObjectId', { paymentId: 'pay-1' }],
+      [
+        'a purchase with an empty payment id',
+        { reason: 'purchase' as const, paymentId: ' ' },
+      ],
     ])('refuses %s before writing anything', async (_label, overrides) => {
       await expect(service.grant(grant(overrides))).rejects.toBeInstanceOf(
         SubscriptionInvariantError,

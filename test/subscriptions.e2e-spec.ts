@@ -1,3 +1,4 @@
+import { randomUUID } from 'crypto';
 import {
   getConnectionToken,
   getModelToken,
@@ -250,7 +251,7 @@ describe('Subscriptions (e2e)', () => {
     const purchase = grantFor(buyer, {
       units: 600,
       reason: 'purchase',
-      paymentId: new Types.ObjectId(),
+      paymentId: randomUUID(),
       idempotencyKey: `purchase:${buyer}`,
     });
     const results = await Promise.all(
@@ -263,7 +264,8 @@ describe('Subscriptions (e2e)', () => {
 
   it("joins the caller's transaction: an abort saves nothing, a commit saves both", async () => {
     const userId = newUser();
-    const paymentId = new Types.ObjectId();
+    // `Payment._id` is a UUID, not an ObjectId.
+    const paymentId = randomUUID();
     const session = await connection.startSession();
     try {
       session.startTransaction();
@@ -271,7 +273,7 @@ describe('Subscriptions (e2e)', () => {
         grantFor(userId, {
           units: 600,
           reason: 'purchase',
-          paymentId: new Types.ObjectId(),
+          paymentId: randomUUID(),
           idempotencyKey: `purchase:${userId}:aborted`,
         }),
         session,
@@ -304,7 +306,7 @@ describe('Subscriptions (e2e)', () => {
     const saved = await entriesOf(userId);
     expect(saved).toHaveLength(1);
     expect(saved[0]).toMatchObject({ reason: 'purchase', units: 600 });
-    expect(String(saved[0].paymentId)).toBe(String(paymentId));
+    expect(saved[0].paymentId).toBe(paymentId);
   });
 
   it('keeps a second service apart, and refuses an unknown one', async () => {

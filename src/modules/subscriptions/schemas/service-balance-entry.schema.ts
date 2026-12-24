@@ -4,6 +4,7 @@ import {
   BALANCE_ENTRY_REASONS,
   type BalanceEntryReason,
 } from '../subscription.types';
+import { appendOnly } from './append-only';
 
 export const BALANCE_ENTRIES_IMMUTABLE_MESSAGE =
   'service_balance_entries are append-only; record a new entry instead';
@@ -54,9 +55,9 @@ export class ServiceBalanceEntry {
   })
   balanceAfterUnits: number;
 
-  /** The payment that paid for a `purchase`. */
-  @Prop({ type: Types.ObjectId, ref: 'Payment' })
-  paymentId?: Types.ObjectId;
+  /** The payment that paid for a `purchase`: its `Payment._id`, a UUID. */
+  @Prop({ type: String, ref: 'Payment' })
+  paymentId?: string;
 
   createdAt?: Date;
 }
@@ -68,31 +69,4 @@ export const ServiceBalanceEntrySchema =
 ServiceBalanceEntrySchema.index({ idempotencyKey: 1 }, { unique: true });
 ServiceBalanceEntrySchema.index({ userId: 1, service: 1, createdAt: -1 });
 
-function rejectMutation(): never {
-  throw new Error(BALANCE_ENTRIES_IMMUTABLE_MESSAGE);
-}
-
-for (const op of [
-  'updateOne',
-  'updateMany',
-  'findOneAndUpdate',
-  'findOneAndReplace',
-  'findOneAndDelete',
-  'replaceOne',
-  'deleteOne',
-  'deleteMany',
-] as const) {
-  ServiceBalanceEntrySchema.pre(
-    op,
-    { document: false, query: true },
-    rejectMutation,
-  );
-}
-ServiceBalanceEntrySchema.pre(
-  'deleteOne',
-  { document: true, query: false },
-  rejectMutation,
-);
-ServiceBalanceEntrySchema.pre('save', function () {
-  if (!this.isNew) rejectMutation();
-});
+appendOnly(ServiceBalanceEntrySchema, BALANCE_ENTRIES_IMMUTABLE_MESSAGE);
