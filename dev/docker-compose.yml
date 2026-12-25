@@ -22,6 +22,7 @@ services:
         format: raw
     environment:
       PORT: 3000
+      ADMIN_WITHOUT_SMS: 'true'
       MONGODB_URI: ${MONGODB_URI:?}
       # The one the backend really connects with (src/app.module.ts).
       MONGODB_URI_REPLICA: ${MONGODB_URI:?}
