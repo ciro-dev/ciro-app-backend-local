@@ -54,9 +54,10 @@ After a change in `.env`, run `docker compose up -d`. `docker compose restart` k
    docker compose ps
    curl http://127.0.0.1:3008/health
    ```
-4. Get the certificate with Certbot, then install `deploy/nginx.conf.example` as its first lines say.
-5. Install the [backup](#backups) and restore it once.
-6. Run the checks in [Check from outside](#check-from-outside).
+4. Copy the content of `store/web` of the app project to `/var/www/ciro-site`: the website with the privacy policy.
+5. Get the certificates of `api.ciro.app` and `ciro.app` with Certbot, then install `deploy/nginx.conf.example` as its first lines say.
+6. Install the [backup](#backups) and restore it once.
+7. Run the checks in [Check from outside](#check-from-outside).
 
 ## Update
 
@@ -134,6 +135,8 @@ Run these on your own computer, not on the server, and replace the domain and `<
 | `nc -vz -w 5 <server ip> 27018` | No connection |
 | `curl -I http://<server ip>/ciro-chat-backend/.env` | 403 or 404. If it is 200, everybody can read your secrets: close it and change all of them. |
 | `curl -I https://api.ciro.app/.env` | 404 |
+| `curl -i https://ciro.app/privacy.html` | 200 |
+| `curl -i https://ciro.app/.well-known/assetlinks.json` | 200, and the text names the Android app |
 | `curl -i -X POST https://api.ciro.app/auth/register` | 404 |
 | `curl -i -H 'x-admin-key: x' https://api.ciro.app/api/reels/moderation/hidden`, from an address that is not yours | 404 |
 

@@ -61,9 +61,48 @@ server {
   }
 }
 
+# The website, and the links to profiles and reels that the app shares.
+server {
+  listen 443 ssl;
+  listen [::]:443 ssl;
+  server_name ciro.app;
+
+  ssl_certificate     /etc/letsencrypt/live/ciro.app/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/ciro.app/privkey.pem;
+
+  # Only the content of `store/web` of the app project. Nothing else.
+  root /var/www/ciro-site;
+  index index.html;
+
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  # The admin routes are not here.
+  proxy_set_header x-admin-key "";
+
+  # Phones read these two before they open a link in the app. A redirect here
+  # breaks the links.
+  location = /.well-known/apple-app-site-association {
+    proxy_pass http://127.0.0.1:3008;
+  }
+  location = /.well-known/assetlinks.json {
+    proxy_pass http://127.0.0.1:3008;
+  }
+  location /u/ {
+    proxy_pass http://127.0.0.1:3008;
+  }
+  location /reels/ {
+    proxy_pass http://127.0.0.1:3008;
+  }
+  location / {
+    try_files $uri $uri/ =404;
+  }
+}
+
 server {
   listen 80;
   listen [::]:80;
-  server_name api.ciro.app;
+  server_name api.ciro.app ciro.app;
   return 301 https://$host$request_uri;
 }
