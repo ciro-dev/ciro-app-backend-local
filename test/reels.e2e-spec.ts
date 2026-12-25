@@ -29,7 +29,7 @@ import {
   Follow,
   FollowDocument,
 } from '../src/modules/reels/schemas/follow.schema';
-import { startReplSet } from './helpers/replset';
+import { startReplSet, TEST_JWT_SECRET } from './helpers/replset';
 
 /** One MP4 box: its size, its type, its content. */
 function mp4Box(type: string, content: Buffer): Buffer {
@@ -145,7 +145,11 @@ describe('Reels module (e2e)', () => {
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({ isGlobal: true }),
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          load: [() => ({ JWT_SECRET: TEST_JWT_SECRET })],
+        }),
         MongooseModule.forRoot(uri),
         // v3: ReelsModule registers a BullMQ queue (reels-moderation) — a
         // root connection registration is required somewhere in the module
