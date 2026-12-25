@@ -89,17 +89,6 @@ export class PushService implements OnModuleInit {
     this.logger.log('Firebase Admin initialised');
   }
 
-  async sendPush(
-    deviceToken: string,
-    payload: { title: string; body: string; data?: Record<string, string> },
-  ): Promise<void> {
-    await this.deliver('plain', {
-      token: deviceToken,
-      notification: { title: payload.title, body: payload.body },
-      data: payload.data ?? {},
-    });
-  }
-
   /**
    * Hands one message to Firebase. Forgets the token when the app is no longer
    * on that phone. Never throws and never logs the token: whoever has it could
@@ -295,7 +284,10 @@ export class PushService implements OnModuleInit {
             },
           },
         },
-        android: { priority: 'high' },
+        android: {
+          priority: 'high',
+          notification: { channelId: 'ciro_chat_messages' },
+        },
       });
     }
   }
@@ -305,16 +297,21 @@ export class PushService implements OnModuleInit {
     userId: string,
     message: { reactorName: string; statusId: string },
   ): Promise<void> {
-    if (!(await this.isPushEnabled(userId, 'status'))) return;
-    const tokens = await this.deviceTokensRepository.getTokens(userId);
-    for (const doc of tokens) {
-      // Watch tokens are raw APNs tokens, not FCM ones.
-      if (doc.platform === 'apns-watch') continue;
-      await this.sendPush(doc.token, {
-        title: message.reactorName || 'Someone',
-        body: 'loved your status',
-        data: { type: 'statusReaction', statusId: message.statusId },
-      });
-    }
+    await this.sendToUser(
+      userId,
+      {
+        type: 'statusReaction',
+        data: { statusId: message.statusId },
+        render: (locale) =>
+          locale === 'ar'
+            ? { title: message.reactorName || 'مستخدم', body: 'أعجب بحالتك' }
+            : {
+                title: message.reactorName || 'Someone',
+                body: 'loved your status',
+              },
+        androidChannelId: 'ciro_chat_messages',
+      },
+      { audience: 'phone', category: 'status' },
+    );
   }
 }

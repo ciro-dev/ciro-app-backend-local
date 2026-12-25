@@ -179,7 +179,10 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
             aps: { contentAvailable: true, sound: 'default', threadId: 'r1' },
           },
         },
-        android: { priority: 'high' },
+        android: {
+          priority: 'high',
+          notification: { channelId: 'ciro_chat_messages' },
+        },
       });
     });
 
@@ -331,7 +334,11 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
       });
       expect(send).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledWith(
-        expect.objectContaining({ token: 'phone-1' }),
+        expect.objectContaining({
+          token: 'phone-1',
+          notification: { title: 'A', body: 'loved your status' },
+          data: { type: 'statusReaction', statusId: 's1' },
+        }),
       );
     });
   });
