@@ -16,6 +16,7 @@ import {
 } from '../payment-refunds.service';
 import type { PaymentsRepository } from '../payments.repository';
 import type { PaymentsService } from '../payments.service';
+import type { UsersRepository } from '../../users/users.repository';
 import type { StoreAccountTokensRepository } from '../store-account-tokens.repository';
 import type { AppleConfig } from './apple.config';
 import { AppleTransactionsService } from './apple-transactions.service';
@@ -86,6 +87,7 @@ describe('AppleTransactionsService', () => {
     appFields: jest.Mock;
   };
   let alert: jest.Mock;
+  let users: { findById: jest.Mock };
   let warn: jest.SpyInstance;
   let service: AppleTransactionsService;
 
@@ -137,6 +139,7 @@ describe('AppleTransactionsService', () => {
     const registry = new PaymentHandlerRegistry();
     registry.register(handler as PaymentHandler);
     alert = jest.fn().mockResolvedValue(undefined);
+    users = { findById: jest.fn() };
     service = new AppleTransactionsService(
       verifier as AppleVerifier,
       config,
@@ -146,6 +149,7 @@ describe('AppleTransactionsService', () => {
       refunds as unknown as PaymentRefundsService,
       registry,
       { alert } as unknown as OpsAlertService,
+      users as unknown as UsersRepository,
     );
   });
 
@@ -419,6 +423,18 @@ describe('AppleTransactionsService', () => {
           'apple',
           expect.objectContaining({ environment: 'Sandbox' }),
         );
+      });
+
+      it('takes sandbox money in production from the number of the store reviewers', async () => {
+        config.production = true;
+        config.reviewPhoneNumber = '+966500000001';
+        users.findById.mockResolvedValue({ phoneNumber: '+966500000002' });
+        await expect(submit()).rejects.toMatchObject({ status: 403 });
+        nothingChanged();
+
+        users.findById.mockResolvedValue({ phoneNumber: '+966500000001' });
+        await expect(submit()).resolves.toMatchObject({ status: 'completed' });
+        expect(users.findById).toHaveBeenCalledWith(USER);
       });
     });
 

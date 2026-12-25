@@ -56,6 +56,43 @@ describe('envSchema', () => {
     );
   });
 
+  describe('the login for store reviewers', () => {
+    const withReview = (REVIEW_PHONE_NUMBER?: string, code?: string) => ({
+      ...BASE,
+      NODE_ENV: 'development',
+      REVIEW_PHONE_NUMBER,
+      REVIEW_LOGIN_CODE: code,
+    });
+    const NUMBER = '+966500000000';
+
+    it('is optional', () => {
+      expect(problems(withReview())).toEqual([]);
+      expect(problems(withReview('', ''))).toEqual([]);
+      expect(problems(withReview(NUMBER, '840317'))).toEqual([]);
+    });
+
+    it.each(['0500000000', '+966 50 000 0000', '966500000000'])(
+      'refuses %s, which no login would match',
+      (number) => {
+        expect(problems(withReview(number, '840317'))).toEqual([
+          'REVIEW_PHONE_NUMBER',
+        ]);
+      },
+    );
+
+    it.each([undefined, '', '123456', '654321', '000000', '84031', 'abcdef'])(
+      'refuses the code %s',
+      (code) => {
+        const env = withReview(NUMBER, code);
+        expect(problems(env)).toEqual(['REVIEW_LOGIN_CODE']);
+        if (!code) return;
+        // The message goes to the log, where the code must not appear.
+        const { error } = envSchema.validate(env, { allowUnknown: true });
+        expect(error?.message).not.toContain(code);
+      },
+    );
+  });
+
   describe('in production', () => {
     const production = {
       ...BASE,

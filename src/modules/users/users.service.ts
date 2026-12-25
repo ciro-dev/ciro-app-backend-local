@@ -164,6 +164,11 @@ export class UsersService {
     return this.usersRepository.findById(id);
   }
 
+  /** The other lookups leave the role out. */
+  findRole(id: string) {
+    return this.usersRepository.findRole(id);
+  }
+
   /**
    * The own profile as `/users/me` returns it: the stored and computed
    * fields, and `subscription` filled from the translation balance in

@@ -66,7 +66,12 @@ import { TranslationCreditsService } from '../src/modules/translation/services/t
 import { TranslationMinutesHandler } from '../src/modules/translation/services/translation-minutes.handler';
 import { TranslationPackagesService } from '../src/modules/translation/services/translation-packages.service';
 import { TranslationPackagesController } from '../src/modules/translation/translation-packages.controller';
+import {
+  Status,
+  StatusSchema,
+} from '../src/modules/status/schemas/status.schema';
 import { User, UserSchema } from '../src/modules/users/schemas/user.schema';
+import { UsersRepository } from '../src/modules/users/users.repository';
 import type { UsersService } from '../src/modules/users/users.service';
 import { LedgerHealthService } from '../src/modules/wallet/ledger-health.service';
 import { LedgerService } from '../src/modules/wallet/ledger.service';
@@ -170,6 +175,7 @@ describe('Buying translation minutes through Apple (e2e)', () => {
         MongooseModule.forRoot(replSet.getUri()),
         MongooseModule.forFeature([
           { name: User.name, schema: UserSchema },
+          { name: Status.name, schema: StatusSchema },
           { name: LedgerAccount.name, schema: LedgerAccountSchema },
           { name: LedgerEntry.name, schema: LedgerEntrySchema },
           {
@@ -220,6 +226,7 @@ describe('Buying translation minutes through Apple (e2e)', () => {
         PaymentsService,
         PaymentRefundsService,
         AppleTransactionsService,
+        UsersRepository,
         PaymentsSweepService,
         // Without Redis: what is left is the balance, as no call runs here.
         {
@@ -287,6 +294,7 @@ describe('Buying translation minutes through Apple (e2e)', () => {
     alert.mockClear();
     appleConfig.production = false;
     appleConfig.sandboxUserIds = new Set();
+    appleConfig.reviewPhoneNumber = undefined;
   });
 
   const http = () => request(app.getHttpServer());
@@ -602,8 +610,10 @@ describe('Buying translation minutes through Apple (e2e)', () => {
   it('takes sandbox money on production only from a test account, as test money', async () => {
     appleConfig.production = true;
     const tester = await createUser(app);
+    const reviewer = await createUser(app);
     const user = await createUser(app);
     appleConfig.sandboxUserIds = new Set([tester.id]);
+    appleConfig.reviewPhoneNumber = reviewer.phoneNumber;
     const testFunds = await systemBalance('simulation_funding');
     const appleFunds = await systemBalance('apple_clearing');
 
@@ -615,6 +625,12 @@ describe('Buying translation minutes through Apple (e2e)', () => {
     ).expect(200);
     expect(await balanceOf(tester)).toBe(1_800);
     expect(await systemBalance('simulation_funding')).toBe(testFunds - 900);
+
+    const reviewerStart = await startOnIphone(reviewer);
+    await submit(reviewer, transaction(reviewerStart.next.accountToken)).expect(
+      200,
+    );
+    expect(await balanceOf(reviewer)).toBe(1_800);
 
     const userStart = await startOnIphone(user);
     await submit(user, transaction(userStart.next.accountToken)).expect(403);

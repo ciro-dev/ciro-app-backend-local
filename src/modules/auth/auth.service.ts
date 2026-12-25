@@ -8,6 +8,7 @@ import {
   NotFoundException,
   Optional,
   Logger,
+  OnModuleInit,
   ServiceUnavailableException,
   HttpException,
   HttpStatus,
@@ -18,6 +19,7 @@ import { createHash, randomInt, randomUUID } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import type { JwtSignOptions } from '@nestjs/jwt';
 import { DEFAULT_USER_NAME, UsersService } from '../users/users.service';
+import { UserRole } from '../users/schemas/user.schema';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
@@ -39,6 +41,7 @@ import { SMS_SENDER } from '../../common/sms/sms-sender.port';
 import type { SmsSender } from '../../common/sms/sms-sender.port';
 import { SmsLimits } from '../../common/sms/sms-limits.service';
 import { countInWindow } from '../../common/utils/count-in-window.util';
+import { isReviewNumber, readReviewLogin } from '../../config/review-login';
 import { ChatRoom, ChatRoomDocument } from '../chat/schemas/chat-room.schema';
 
 /** `req.user` as JwtStrategy builds it; session fields only on session tokens. */
@@ -101,7 +104,7 @@ const otpMessage = (code: string) =>
   `Your Ciro verification code is:\n${code}\nIt expires in 3 minutes. Do not share it with anyone.`;
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
 
   constructor(
@@ -129,6 +132,14 @@ export class AuthService {
     private chatRooms?: Model<ChatRoomDocument>,
   ) {}
 
+  onModuleInit(): void {
+    if (readReviewLogin(this.configService)) {
+      this.logger.warn(
+        'The login for store reviewers is open. Empty REVIEW_PHONE_NUMBER and REVIEW_LOGIN_CODE after the review.',
+      );
+    }
+  }
+
   async sendOtp(sendOtpDto: SendOtpDto): Promise<{ message: string }> {
     const { phoneNumber } = sendOtpDto;
     await this.storeAndSendOtp(loginOtpKey(phoneNumber), phoneNumber);
@@ -137,12 +148,19 @@ export class AuthService {
 
   /**
    * Stores a fresh code under [redisKey] (replacing any earlier one) and
-   * texts it to [phoneNumber].
+   * texts it to [phoneNumber]. The store reviewers know their code: it is
+   * stored in the same way, but no SMS is sent or counted.
    */
   private async storeAndSendOtp(
     redisKey: string,
     phoneNumber: string,
   ): Promise<void> {
+    const review = readReviewLogin(this.configService);
+    if (review?.phoneNumber === phoneNumber) {
+      await this.redisClient.set(redisKey, review.code, 'EX', OTP_TTL_SECONDS);
+      return;
+    }
+
     const usesDevCode =
       (this.configService.get<string>('SMS_PROVIDER') ?? 'none') === 'none' &&
       this.configService.get<string>('NODE_ENV') !== 'production';
@@ -345,6 +363,16 @@ export class AuthService {
     let user = await this.usersService.findByPhoneNumber(phoneNumber);
     // Only here, after the right code: nobody else learns about a ban.
     if (user?.bannedAt) throw accountBanned();
+    if (
+      user &&
+      isReviewNumber(this.configService, phoneNumber) &&
+      (await this.usersService.findRole(user._id.toString())) ===
+        UserRole.SUPER_ADMIN
+    ) {
+      throw new ForbiddenException(
+        'REVIEW_PHONE_NUMBER is the number of a super admin: use another one',
+      );
+    }
     if (!user) {
       user = await this.usersService.create({
         phoneNumber,

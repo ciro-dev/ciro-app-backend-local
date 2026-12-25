@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { OpsAlertService } from '../../../common/ops-alert/ops-alert.service';
+import { UsersRepository } from '../../users/users.repository';
 import { isOpenPaymentStatus } from '../enums/payment-status.enum';
 import {
   PaymentHandlerRegistry,
@@ -120,6 +121,7 @@ export class AppleTransactionsService {
     private readonly refunds: PaymentRefundsService,
     private readonly handlers: PaymentHandlerRegistry,
     private readonly alerts: OpsAlertService,
+    private readonly users: UsersRepository,
   ) {}
 
   /**
@@ -202,7 +204,7 @@ export class AppleTransactionsService {
     reporter: Reporter,
   ): Promise<PaymentDocument> {
     const owner = await this.ownerOf(transaction, reporter);
-    this.assertEnvironment(transaction, owner);
+    await this.assertEnvironment(transaction, owner);
     await this.assertOneConsumable(transaction);
 
     const known = await this.repository.findByProviderTransaction(
@@ -257,10 +259,10 @@ export class AppleTransactionsService {
    * test accounts, such as App Review's. Other servers take sandbox money
    * only.
    */
-  private assertEnvironment(
+  private async assertEnvironment(
     transaction: AppleTransaction,
     owner: string,
-  ): void {
+  ): Promise<void> {
     if (!this.config.production) {
       if (transaction.environment === 'Sandbox') return;
       throw new ForbiddenException(
@@ -269,13 +271,21 @@ export class AppleTransactionsService {
     }
     if (
       transaction.environment === 'Production' ||
-      this.config.sandboxUserIds.has(owner)
+      this.config.sandboxUserIds.has(owner) ||
+      (await this.isReviewer(owner))
     ) {
       return;
     }
     throw new ForbiddenException(
       'Sandbox purchases are accepted only from test accounts',
     );
+  }
+
+  private async isReviewer(userId: string): Promise<boolean> {
+    const { reviewPhoneNumber } = this.config;
+    if (!reviewPhoneNumber) return false;
+    const user = await this.users.findById(userId);
+    return user?.phoneNumber === reviewPhoneNumber;
   }
 
   /** Each package is one consumable product, bought once at a time. */

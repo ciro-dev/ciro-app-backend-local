@@ -5,6 +5,7 @@ import {
   Injectable,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { isReviewNumber } from '../../config/review-login';
 import { UserRole } from '../../modules/users/schemas/user.schema';
 import { UsersRepository } from '../../modules/users/users.repository';
 import type { AuthedRequest } from '../types/authed-request';
@@ -28,6 +29,11 @@ export class SuperAdminGuard implements CanActivate {
       );
     }
     const { user } = context.switchToHttp().getRequest<AuthedRequest>();
+    if (isReviewNumber(this.config, user.phoneNumber)) {
+      throw new ForbiddenException(
+        'Super admin routes are closed for the login of the store reviewers',
+      );
+    }
     const role = await this.users.findRole(user.userId);
     if (role !== UserRole.SUPER_ADMIN) {
       throw new ForbiddenException('Super admin role required');

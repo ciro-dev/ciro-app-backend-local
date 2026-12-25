@@ -6,6 +6,7 @@ import { OpsAlertModule } from '../src/common/ops-alert/ops-alert.module';
 import { OpsAlertService } from '../src/common/ops-alert/ops-alert.service';
 import { SMS_SENDER } from '../src/common/sms/sms-sender.port';
 import { AuthModule } from '../src/modules/auth/auth.module';
+import { AuthService } from '../src/modules/auth/auth.service';
 import {
   AuthSession,
   AuthSessionDocument,
@@ -15,7 +16,11 @@ import {
   DeviceTokenDocument,
 } from '../src/modules/notifications/device-token.schema';
 import { RedisModule } from '../src/modules/redis/redis.module';
-import { User, UserDocument } from '../src/modules/users/schemas/user.schema';
+import {
+  User,
+  UserDocument,
+  UserRole,
+} from '../src/modules/users/schemas/user.schema';
 import { removePasswords } from '../src/scripts/remove-passwords';
 import { bootTestApp, TestApp } from './helpers/replset';
 import { createUser } from './helpers/users';
@@ -253,5 +258,108 @@ describe('Login code limits (e2e)', () => {
     }
     expect(statuses.lastIndexOf(401)).toBe(59);
     expect(statuses[60]).toBe(429);
+  });
+});
+
+/** P15: the people who review the app for the stores cannot receive our SMS. */
+describe('Login of the store reviewers (e2e)', () => {
+  const REVIEWER = '+966500000701';
+  const CODE = '840317';
+  let t: TestApp;
+  const sms = { send: jest.fn().mockResolvedValue(undefined) };
+
+  beforeAll(async () => {
+    t = await bootTestApp({
+      imports: [
+        OpsAlertModule,
+        RedisModule,
+        ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1000 }]),
+        AuthModule,
+      ],
+      env: {
+        SMS_PROVIDER: 'taqnyat',
+        REVIEW_PHONE_NUMBER: REVIEWER,
+        REVIEW_LOGIN_CODE: CODE,
+      },
+      override: (builder) => builder.overrideProvider(SMS_SENDER).useValue(sms),
+    });
+  }, 120_000);
+
+  afterAll(async () => {
+    await t?.close();
+    process.env.SMS_PROVIDER = 'none';
+    delete process.env.REVIEW_PHONE_NUMBER;
+    delete process.env.REVIEW_LOGIN_CODE;
+  });
+
+  beforeEach(async () => {
+    sms.send.mockClear();
+    await t.redis.del(`otp-attempts:${REVIEWER}`);
+  });
+
+  const sendCode = (phoneNumber: string) =>
+    request(t.app.getHttpServer()).post('/auth/send-otp').send({ phoneNumber });
+  const logIn = (phoneNumber: string, code: string) =>
+    request(t.app.getHttpServer())
+      .post('/auth/verify-otp')
+      .send({ phoneNumber, code });
+
+  it('needs no SMS, and is not limited like SMS', async () => {
+    for (let i = 0; i < 5; i++) {
+      await sendCode(REVIEWER).expect(200);
+      const res = await logIn(REVIEWER, CODE).expect(200);
+      expect(res.body).toMatchObject({
+        data: { user: { phoneNumber: REVIEWER } },
+      });
+    }
+    expect(sms.send).not.toHaveBeenCalled();
+    expect(await t.redis.get('sms:total')).toBeNull();
+  });
+
+  it('confirms the deletion of the account with the same code', async () => {
+    await sendCode(REVIEWER).expect(200);
+    const res = await logIn(REVIEWER, CODE).expect(200);
+    const { data } = res.body as { data: { user: { _id: string } } };
+    const caller = { userId: data.user._id };
+
+    const auth = t.app.get(AuthService);
+    await auth.sendAccountDeletionOtp(caller);
+    expect(sms.send).not.toHaveBeenCalled();
+    await expect(
+      auth.useAccountDeletionOtp(caller, '000000'),
+    ).rejects.toMatchObject({ status: 400 });
+    await expect(
+      auth.useAccountDeletionOtp(caller, CODE),
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps the limit of 5 tries', async () => {
+    await sendCode(REVIEWER).expect(200);
+    for (const code of [DEV_CODE, '000000', '840316', '840318', '999999']) {
+      await logIn(REVIEWER, code).expect(401);
+    }
+    await logIn(REVIEWER, CODE).expect(429);
+  });
+
+  it('opens no other account with this code', async () => {
+    const other = '+966500000702';
+    await sendCode(other).expect(200);
+    expect(sms.send).toHaveBeenCalledTimes(1);
+    await logIn(other, CODE).expect(401);
+  });
+
+  it('never opens the account of a super admin', async () => {
+    const users = t.app.get<Model<UserDocument>>(getModelToken(User.name));
+    const setRole = (role: UserRole) =>
+      users.updateOne({ phoneNumber: REVIEWER }, { $set: { role } });
+    await sendCode(REVIEWER).expect(200);
+    await logIn(REVIEWER, CODE).expect(200);
+
+    await setRole(UserRole.SUPER_ADMIN);
+    await sendCode(REVIEWER).expect(200);
+    await logIn(REVIEWER, CODE).expect(403);
+
+    await setRole(UserRole.USER);
+    await logIn(REVIEWER, CODE).expect(200);
   });
 });

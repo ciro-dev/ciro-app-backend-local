@@ -1,4 +1,5 @@
 import * as Joi from 'joi';
+import { PHONE_NUMBER } from '../common/decorators/is-phone-number.decorator';
 
 /** A secret that nobody can guess, on servers that other people can reach. */
 const secret = Joi.string().when('NODE_ENV', {
@@ -167,6 +168,27 @@ export const envSchema = Joi.object({
     .default('966'),
   // The most SMS in 24 hours. Ops gets an alert at 80% and at the maximum.
   SMS_DAILY_MAX: Joi.number().integer().min(1).default(1000),
+  // Login for the people who review the app for the stores (review-login.ts).
+  // The messages do not repeat the value, so the code stays out of the log.
+  REVIEW_PHONE_NUMBER: Joi.string().allow('').pattern(PHONE_NUMBER).messages({
+    'string.pattern.base':
+      'REVIEW_PHONE_NUMBER must be a phone number such as +966500000000',
+  }),
+  REVIEW_LOGIN_CODE: Joi.string()
+    .allow('')
+    .when('REVIEW_PHONE_NUMBER', {
+      is: Joi.string().min(1).required(),
+      then: Joi.string()
+        .pattern(/^\d{6}$/)
+        // What anybody would try first.
+        .pattern(/^(?:(\d)\1{5}|123456|654321)$/, { invert: true })
+        .invalid('')
+        .required()
+        .messages({
+          'string.pattern.base': 'REVIEW_LOGIN_CODE must have 6 digits',
+          'string.pattern.invert.base': 'REVIEW_LOGIN_CODE is easy to guess',
+        }),
+    }),
 
   // Links that open the app (profile QR code). Defaults are in
   // src/modules/app-links/app-links.util.ts.

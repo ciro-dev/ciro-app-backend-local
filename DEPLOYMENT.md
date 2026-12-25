@@ -29,6 +29,7 @@ docker compose logs app --tail 20
 | `ADMIN_API_KEY` | At least 32 characters. Empty closes the admin routes. |
 | `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_WS_URL` | Required. |
 | `SMS_PROVIDER`, `SMS_API_KEY`, `SMS_SENDER_ID` | Required, with `SMS_PROVIDER=taqnyat`. Without a real provider every login code would be `123456`. |
+| `REVIEW_PHONE_NUMBER`, `REVIEW_LOGIN_CODE` | Only while Apple or Google reviews the app: see [Store review](#store-review). |
 | `FIREBASE_SERVICE_ACCOUNT` | Required. The JSON key, on one line. |
 | `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Required. Without them every new reel waits forever for its check. Five models look at one picture for every two seconds of video, so choose a plan with enough operations. Descriptions are checked in English only: Sightengine offers Arabic on request (`checkText` in `sightengine.provider.ts`). |
 | `FRONTEND_URL` | Required. The address of the dashboard, without a slash at the end. |
@@ -82,6 +83,19 @@ To go back: `git checkout <the version from step 2>`, then `docker compose up -d
   ```
 - Older versions wrote private messages to the log. The update deletes the old container together with its log. If you copied logs to another place, delete them there.
 - Photos and videos of statuses from the 24 hours before the update do not open any more, because their folder moved.
+
+## Store review
+
+The people who review the app for Apple and Google cannot receive our SMS. One phone number can log in with a fixed code instead.
+
+1. Choose a phone number that the company owns and that nobody uses in the app. Anybody who knows the code can open its account, so never use a private number.
+2. Make a code: `docker compose exec app node -p "crypto.randomInt(1e5, 1e6)"`
+3. Set `REVIEW_PHONE_NUMBER` and `REVIEW_LOGIN_CODE` in `.env`, then run `docker compose up -d`.
+4. Log in once with them on a phone, and fill in the profile. Do not delete this account or change its number.
+5. Write the number and the code in App Store Connect (App Review Information) and in the Play Console (App access). Write them nowhere else.
+6. After the review, empty both settings and run `docker compose up -d` again. The log says at every start while this login is open. Do the same steps with a new code for the next review.
+
+This account is a normal one: the limit of 5 tries in 15 minutes applies, and it cannot be a super admin. On iPhone it may buy minutes with Apple's test money, because App Review pays with it.
 
 ## Check from outside
 
