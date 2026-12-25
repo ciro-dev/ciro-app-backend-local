@@ -263,15 +263,16 @@ export class ChatController {
     @Body() dto: AddParticipantsDto,
   ) {
     const { userId, phoneNumber } = req.user;
-    const updated = await this.chatService.addParticipants(
+    const { room, addedIds } = await this.chatService.addParticipants(
       phoneNumber,
       userId,
       roomId,
       dto,
     );
+    await this.chatGateway.broadcastNewChatRoom(addedIds, roomId, { room });
     return {
       message: `${dto.phoneNumbersToAdd.length} participant(s) added.`,
-      data: updated,
+      data: room,
     };
   }
 

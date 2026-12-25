@@ -55,6 +55,9 @@ export class ChatService {
    * and a target user identified by phone number. Safe to call multiple times —
    * returns the same room if one already exists. After a block the old room
    * can still be opened and read, but no new one is made (403).
+   *
+   * When `isNew`, the target must hear of the room (`broadcastNewChatRoom`):
+   * their app ignores messages of a chat it does not know.
    */
   async resolvePrivateRoom(
     requesterId: string,
@@ -93,10 +96,12 @@ export class ChatService {
         new Types.ObjectId(requesterId),
         new Types.ObjectId(targetId),
       ];
-      room = await this.chatRoomsRepository.create({
-        type: ChatRoomType.PRIVATE,
-        participants,
-      });
+      room = await this.chatRoomsRepository.withMembers(
+        await this.chatRoomsRepository.create({
+          type: ChatRoomType.PRIVATE,
+          participants,
+        }),
+      );
       isNew = true;
     }
 
@@ -332,18 +337,19 @@ export class ChatService {
       `${creatorPhoneNumber} created the group "${dto.name}"`,
     );
 
-    return room;
+    return this.chatRoomsRepository.withMembers(room);
   }
 
   /**
-   * Adds new participants to a group. Requester must be an admin.
+   * Adds new participants to a group. Requester must be an admin. Returns the
+   * group and the ids of those who were not in it before.
    */
   async addParticipants(
     requesterPhoneNumber: string,
     requesterUserId: string,
     roomId: string,
     dto: AddParticipantsDto,
-  ): Promise<ChatRoomDocument> {
+  ): Promise<{ room: ChatRoomDocument; addedIds: string[] }> {
     const room = await this.findGroupOrFail(roomId);
     this.assertIsAdmin(room, requesterPhoneNumber);
 
@@ -362,7 +368,13 @@ export class ChatService {
       `${requesterPhoneNumber} added ${addedList}`,
     );
 
-    return updated!;
+    const before = new Set(room.participants.map((id) => id.toString()));
+    return {
+      room: await this.chatRoomsRepository.withMembers(updated!),
+      addedIds: newUserIds
+        .map((id) => id.toString())
+        .filter((id) => !before.has(id)),
+    };
   }
 
   /**

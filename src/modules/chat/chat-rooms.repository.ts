@@ -11,6 +11,8 @@ import {
 /** The LiveKit room of a 1-to-1 call (ChatGateway.handleAcceptCall). */
 const CALL_ROOM = /^call_([a-f0-9]{24})_([a-f0-9]{24})$/i;
 const OBJECT_ID = /^[a-f0-9]{24}$/i;
+/** What every member of a room sees of the others. */
+const MEMBER_FIELDS = 'name phoneNumber';
 
 @Injectable()
 export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
@@ -34,6 +36,11 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
       .exec();
   }
 
+  /** [room] with its members as `getUserRooms` sends them, not only ids. */
+  async withMembers(room: ChatRoomDocument): Promise<ChatRoomDocument> {
+    return room.populate('participants', MEMBER_FIELDS);
+  }
+
   async getUserRooms(
     userId: string,
     limit: number,
@@ -52,7 +59,7 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
       .sort({ updatedAt: -1 })
       .limit(limit)
       .populate('lastMessage')
-      .populate('participants', 'name phoneNumber')
+      .populate('participants', MEMBER_FIELDS)
       .exec();
   }
 

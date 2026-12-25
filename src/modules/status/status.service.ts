@@ -371,10 +371,15 @@ export class StatusService {
     const status = await this.checkVisibilityOrThrow(statusId, userId);
     const authorId = status.authorId.toString();
 
-    const { roomId } = await this.chatService.resolvePrivateRoom(
+    const { roomId, room, isNew } = await this.chatService.resolvePrivateRoom(
       userId,
       authorId,
     );
+    if (isNew) {
+      await this.chatGateway.broadcastNewChatRoom([authorId, userId], roomId, {
+        room,
+      });
+    }
 
     const { message } = await this.chatService.saveMessage(
       userId,
