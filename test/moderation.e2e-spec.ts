@@ -1,11 +1,14 @@
+import { getQueueToken } from '@nestjs/bullmq';
 import { getModelToken } from '@nestjs/mongoose';
 import { ThrottlerModule } from '@nestjs/throttler';
+import type { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
 import { existsSync } from 'fs';
 import { mkdir, writeFile } from 'fs/promises';
 import { Model, Types } from 'mongoose';
 import { join } from 'path';
 import request from 'supertest';
+import { setTimeout as wait } from 'timers/promises';
 import { OpsAlertModule } from '../src/common/ops-alert/ops-alert.module';
 import { OpsAlertService } from '../src/common/ops-alert/ops-alert.service';
 import { chatFilePath } from '../src/modules/chat/chat-media';
@@ -28,6 +31,14 @@ import {
   ReportTarget,
 } from '../src/modules/moderation/schemas/report.schema';
 import { RedisModule } from '../src/modules/redis/redis.module';
+import {
+  MODERATION_PROVIDER,
+  type ModerationProvider,
+} from '../src/modules/reels/moderation/moderation-provider';
+import {
+  REELS_MODERATION_QUEUE,
+  ReelsModerationProcessor,
+} from '../src/modules/reels/reels-moderation.processor';
 import {
   ReelComment,
   ReelCommentDocument,
@@ -499,6 +510,50 @@ describe('Moderation (e2e)', () => {
         cursor = data.nextCursor;
       } while (cursor);
       expect(seen).toEqual(targets.map((target) => target.id));
+    });
+  });
+
+  describe('the content check of a new reel', () => {
+    it('runs again after the checking service was down, and staff hear about it', async () => {
+      const reel = await reels.create({
+        creatorId: new Types.ObjectId(badr.id),
+        videoUrl: '/uploads/reels/x.mp4',
+        thumbnailUrl: '',
+        description: 'a reel',
+      });
+      const id = reel._id.toString();
+      const hourAgo = new Date(Date.now() - 3_600_000);
+      await reels.collection.updateOne(
+        { _id: reel._id },
+        { $set: { updatedAt: hourAgo } },
+      );
+      const analyze = jest
+        .spyOn(t.app.get<ModerationProvider>(MODERATION_PROVIDER), 'analyze')
+        .mockRejectedValue(new Error('down'));
+      const queue = t.app.get<Queue>(getQueueToken(REELS_MODERATION_QUEUE));
+      const sweep = () => t.app.get(ReelsModerationProcessor)['sweep']();
+      const until = async (done: () => Promise<boolean>) => {
+        for (let i = 0; i < 100 && !(await done()); i++) await wait(50);
+      };
+
+      await queue.add('moderate', { reelId: id }, { jobId: id, attempts: 1 });
+      await until(async () => !(await queue.getJob(id)));
+      expect(analyze).toHaveBeenCalled();
+      expect((await reels.findById(id))!.status).toBe(
+        ReelStatus.PENDING_MODERATION,
+      );
+
+      analyze.mockResolvedValue({ verdict: 'clean' });
+      await sweep();
+      await until(
+        async () => (await reels.findById(id))!.status === ReelStatus.PUBLISHED,
+      );
+
+      expect((await reels.findById(id))!.status).toBe(ReelStatus.PUBLISHED);
+      expect(alerts).toHaveBeenCalledWith(
+        'REELS_NOT_CHECKED',
+        expect.stringContaining('1 new reel(s)'),
+      );
     });
   });
 

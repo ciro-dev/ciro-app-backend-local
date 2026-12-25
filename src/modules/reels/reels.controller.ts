@@ -43,8 +43,9 @@ import type { AuthedRequest } from '../../common/types/authed-request';
 const REELS_UPLOAD_DIR = './uploads/reels';
 // FR-060: 100 MB Multer cap (higher than the chat/status 20 MB cap — video).
 const MAX_VIDEO_BYTES = 100 * 1024 * 1024;
-// FR-060a: 60s cap + 1s tolerance for container-duration rounding.
-const MAX_DURATION_SECONDS = 61;
+// FR-060a: the content check takes only videos under 60 seconds
+// (sightengine.provider.ts). The app stops at 59.
+const MAX_DURATION_SECONDS = 60;
 
 type UploadFiles = {
   video?: Express.Multer.File[];
@@ -285,9 +286,9 @@ export class ReelsController {
     if (durationSeconds === undefined) {
       throw new BadRequestException('Could not read the video duration');
     }
-    if (durationSeconds > MAX_DURATION_SECONDS) {
+    if (durationSeconds >= MAX_DURATION_SECONDS) {
       throw new BadRequestException(
-        `Video exceeds the ${MAX_DURATION_SECONDS - 1}-second limit`,
+        `The video must be shorter than ${MAX_DURATION_SECONDS} seconds`,
       );
     }
     return container;

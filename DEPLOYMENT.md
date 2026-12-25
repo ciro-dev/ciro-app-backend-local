@@ -30,7 +30,7 @@ docker compose logs app --tail 20
 | `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_WS_URL` | Required. |
 | `SMS_PROVIDER`, `SMS_API_KEY`, `SMS_SENDER_ID` | Required, with `SMS_PROVIDER=taqnyat`. Without a real provider every login code would be `123456`. |
 | `FIREBASE_SERVICE_ACCOUNT` | Required. The JSON key, on one line. |
-| `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Required. Without them every new reel waits forever for its check. |
+| `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Required. Without them every new reel waits forever for its check. Five models look at one picture for every two seconds of video, so choose a plan with enough operations. Descriptions are checked in English only: Sightengine offers Arabic on request (`checkText` in `sightengine.provider.ts`). |
 | `FRONTEND_URL` | Required. The address of the dashboard, without a slash at the end. |
 | `OPS_ALERT_WEBHOOK_URL` | Not required, but without it nobody hears about a report from a user, a failed backup, a wrong ledger or the daily limit of SMS. Reports need an answer within 24 hours: see [docs/moderation.md](docs/moderation.md). |
 

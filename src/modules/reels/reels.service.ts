@@ -75,11 +75,7 @@ export class ReelsService {
       await this.moderationQueue.add(
         'moderate',
         { reelId: reel.id },
-        {
-          jobId: reel.id,
-          attempts: 5,
-          backoff: { type: 'exponential', delay: 30_000 },
-        },
+        { jobId: reel.id },
       );
     } catch (err) {
       this.logger.warn(

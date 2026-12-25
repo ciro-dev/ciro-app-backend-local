@@ -1539,14 +1539,15 @@ describe('Reels module (e2e)', () => {
       expect(rejectionEvents[0].actorId).toBeFalsy();
     });
 
-    it('rejects an over-60-second upload with 400 and creates no reel', async () => {
+    // The content check takes only videos under 60 seconds.
+    it('rejects an upload of 60 seconds with 400 and creates no reel', async () => {
       const uploaderToken = await tokenFor('000000000000000000000014');
       const before = await reelModel.countDocuments().exec();
 
       await request(app.getHttpServer())
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
-        .attach('video', makeTestVideoBuffer(90), {
+        .attach('video', makeTestVideoBuffer(60), {
           filename: 'too-long.mp4',
           contentType: 'video/mp4',
         })
