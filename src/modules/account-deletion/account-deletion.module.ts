@@ -17,6 +17,7 @@ import { UsersModule } from '../users/users.module';
 import { WalletModule } from '../wallet/wallet.module';
 import { AccountCleanupService } from './account-cleanup.service';
 import { ACCOUNT_DELETION_QUEUE } from './account-deletion.constants';
+import { AccountDeletionAdminController } from './account-deletion-admin.controller';
 import { AccountDeletionController } from './account-deletion.controller';
 import { AccountDeletionProcessor } from './account-deletion.processor';
 import { AccountDeletionService } from './account-deletion.service';
@@ -51,7 +52,7 @@ import {
     StatusModule,
     ChatModule,
   ],
-  controllers: [AccountDeletionController],
+  controllers: [AccountDeletionController, AccountDeletionAdminController],
   providers: [
     AccountDeletionService,
     AccountCleanupService,

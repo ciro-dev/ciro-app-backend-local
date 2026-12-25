@@ -877,6 +877,29 @@ describe('Account deletion (e2e)', () => {
     }
   }, 60_000);
 
+  it('deletes for a person who asks by email, with a code to their phone', async () => {
+    const user = await createUser(t.app);
+    const { phoneNumber } = (await users.findById(user.id).lean())!;
+    const path = '/admin/account-deletions';
+    await http().post(`${path}/send-otp`).send({ phoneNumber }).expect(401);
+    await adminPost(`${path}/send-otp`, {
+      phoneNumber: '+966599999999',
+    }).expect(404);
+
+    await adminPost(`${path}/send-otp`, { phoneNumber }).expect(200);
+    await adminPost(`${path}/confirm`, { phoneNumber, code: '000000' }).expect(
+      400,
+    );
+    expect(await deletions.exists({ user: oid(user.id) })).toBeNull();
+
+    await adminPost(`${path}/confirm`, { phoneNumber, code: DEV_CODE }).expect(
+      200,
+    );
+    await waitForCleanup(user.id);
+    expect(await users.findOne({ phoneNumber })).toBeNull();
+    await http().get('/users/me/deletion').set(user.auth).expect(401);
+  }, 60_000);
+
   it('needs a logged-in user', async () => {
     await http().get('/users/me/deletion').expect(401);
     await http().post('/users/me/deletion/refund').expect(401);

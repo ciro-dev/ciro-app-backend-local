@@ -76,8 +76,28 @@ phone number. Nobody sees their reels, comments, statuses or profile, and
 nobody can write to them or call them. Their old messages stay in the chats.
 When the ban ends, everything comes back.
 
-A banned person who asks you to delete their account cannot do it in the app.
-End the ban, ask them to delete the account there, and check that they did.
+## Delete an account for somebody
+
+For people who write to support because they lost the app or are banned. Ask
+for their phone number with the country code, and agree on a time: the code
+works for only three minutes. The code goes to the number of the account. This is the proof that
+it is their account, so never delete one without it.
+
+```bash
+curl -s -X POST -H "x-admin-key: $KEY" -H 'content-type: application/json' \
+  -d '{"phoneNumber": "+966501234567"}' "$API/admin/account-deletions/send-otp"
+
+# They tell you the code.
+curl -s -X POST -H "x-admin-key: $KEY" -H 'content-type: application/json' \
+  -d '{"phoneNumber": "+966501234567", "code": "<code>"}' \
+  "$API/admin/account-deletions/confirm"
+```
+
+`{"deleted":true}` means that it is done. **It cannot be undone.** A ban ends
+with the account: the same number can then make a new one.
+
+Somebody who no longer has the number cannot prove that the account is theirs.
+**Ask the lawyer what to do then.**
 
 ## Sexual content with children
 
