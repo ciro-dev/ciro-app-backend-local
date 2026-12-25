@@ -27,6 +27,7 @@ import { CiroFuelTransactionsModule } from './modules/ciro-fuel/ciro-fuel-transa
 import { TransactionsModule } from './modules/transactions/transactions.module';
 import { OpsAlertModule } from './common/ops-alert/ops-alert.module';
 import { envSchema } from './config/env.schema';
+import { mongoUri } from './config/mongo-uri';
 import { devModules } from './dev-modules';
 import { WalletModule } from './modules/wallet/wallet.module';
 import { FamilyCoreModule } from './modules/family-core/family-core.module';
@@ -86,7 +87,7 @@ const DEV_MODULES = devModules();
     MongooseModule.forRootAsync({
       imports: [ConfigModule],
       useFactory: (configService: ConfigService) => ({
-        uri: configService.get<string>('MONGODB_URI_REPLICA'),
+        uri: mongoUri(configService),
         retryWrites: true,
         w: 'majority',
       }),

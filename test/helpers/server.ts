@@ -80,7 +80,6 @@ export async function bootServer(
   Object.assign(process.env, env, {
     REDIS_URL: url,
     MONGODB_URI: replSet.getUri('server'),
-    MONGODB_URI_REPLICA: replSet.getUri('server'),
   });
 
   // Loaded here because the module list depends on the settings.

@@ -7,6 +7,18 @@ const secret = Joi.string().when('NODE_ENV', {
 });
 
 /**
+ * A setting that production cannot do without. The server would start, and a
+ * part of the app would fail with nobody noticing. `.invalid('')`: see
+ * SMS_API_KEY.
+ */
+const neededInProduction = Joi.string()
+  .allow('')
+  .when('NODE_ENV', {
+    is: 'production',
+    then: Joi.string().min(1).invalid('').required(),
+  });
+
+/**
  * The server's settings, checked when it starts: a missing or wrong one stops
  * the start with a message that names it.
  */
@@ -17,7 +29,12 @@ export const envSchema = Joi.object({
     .valid('development', 'test', 'staging', 'production')
     .required(),
   PORT: Joi.number().default(3000),
-  MONGODB_URI: Joi.string().required(),
+  // The database: one of the two is enough (config/mongo-uri.ts).
+  MONGODB_URI_REPLICA: Joi.string().optional().allow(''),
+  MONGODB_URI: Joi.string().when('MONGODB_URI_REPLICA', {
+    is: Joi.string().min(1).required(),
+    otherwise: Joi.required(),
+  }),
   REDIS_URL: Joi.string().default('redis://localhost:6379'),
   JWT_SECRET: secret.required(),
   JWT_ACCESS_EXPIRES_IN: Joi.string().default('15m'),
@@ -25,6 +42,15 @@ export const envSchema = Joi.object({
   LIVEKIT_API_KEY: Joi.string().required(),
   LIVEKIT_API_SECRET: Joi.string().required(),
   LIVEKIT_WS_URL: Joi.string().required(),
+  // The website that browsers may call this server from (CORS). A browser
+  // compares it letter by letter with its own address, so a path or a slash
+  // at the end would refuse everybody.
+  FRONTEND_URL: neededInProduction.pattern(/^https?:\/\/[^/]+$/).messages({
+    'string.pattern.base':
+      'FRONTEND_URL must be an address without a path, such as https://admin.example.com',
+  }),
+  // The JSON key of the Firebase project. Without it no phone gets a push.
+  FIREBASE_SERVICE_ACCOUNT: neededInProduction,
 
   // On-Demand Real-time Video Call Translation (specs/001-realtime-call-translation)
   GOOGLE_APPLICATION_CREDENTIALS: Joi.string().optional().allow(''),
@@ -39,9 +65,10 @@ export const envSchema = Joi.object({
   TRANSLATION_WORKER_ROLE: Joi.string().default('translation-worker'),
 
   // Reels content moderation (specs/021-reels-video-feed, v3 upload).
-  // The provider is chosen in `ai_service_configs`.
-  SIGHTENGINE_API_USER: Joi.string().optional().allow(''),
-  SIGHTENGINE_API_SECRET: Joi.string().optional().allow(''),
+  // The provider is chosen in `ai_service_configs`. Without the keys every new
+  // reel waits forever for its check.
+  SIGHTENGINE_API_USER: neededInProduction,
+  SIGHTENGINE_API_SECRET: neededInProduction,
 
   // Reels reporting & reposting (specs/021-reels-video-feed, v4)
   REEL_REPORT_AUTOHIDE_THRESHOLD: Joi.number().default(25),

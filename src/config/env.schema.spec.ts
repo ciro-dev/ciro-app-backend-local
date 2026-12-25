@@ -15,6 +15,14 @@ const SMS = {
   SMS_SENDER_ID: 'Ciro',
 };
 
+/** What production needs on top of that, so that no part fails silently. */
+const NEEDED = {
+  FRONTEND_URL: 'https://admin.example',
+  FIREBASE_SERVICE_ACCOUNT: '{}',
+  SIGHTENGINE_API_USER: 'user',
+  SIGHTENGINE_API_SECRET: 'secret',
+};
+
 /** The names of the settings that stop the start; empty when it starts. */
 function problems(env: Record<string, string | undefined>): string[] {
   const { error } = envSchema.validate(env, {
@@ -37,10 +45,26 @@ describe('envSchema', () => {
     expect(problems({ ...BASE, NODE_ENV })).toEqual(['NODE_ENV']);
   });
 
-  describe('in production', () => {
-    const production = { ...BASE, ...SMS, NODE_ENV: 'production' };
+  it('needs MONGODB_URI or its older name', () => {
+    const env = { ...BASE, NODE_ENV: 'development', MONGODB_URI: undefined };
+    expect(problems(env)).toEqual(['MONGODB_URI']);
+    expect(problems({ ...env, MONGODB_URI_REPLICA: '' })).toEqual([
+      'MONGODB_URI',
+    ]);
+    expect(problems({ ...env, MONGODB_URI_REPLICA: BASE.MONGODB_URI })).toEqual(
+      [],
+    );
+  });
 
-    it('starts with a real SMS provider', () => {
+  describe('in production', () => {
+    const production = {
+      ...BASE,
+      ...SMS,
+      ...NEEDED,
+      NODE_ENV: 'production',
+    };
+
+    it('starts with every setting', () => {
       expect(problems(production)).toEqual([]);
     });
 
@@ -56,14 +80,27 @@ describe('envSchema', () => {
       );
     });
 
-    it.each(['SMS_API_KEY', 'SMS_SENDER_ID'])('needs %s', (name) => {
-      expect(problems({ ...production, [name]: '' })).toEqual([name]);
-    });
+    it.each(['SMS_API_KEY', 'SMS_SENDER_ID', ...Object.keys(NEEDED)])(
+      'needs %s',
+      (name) => {
+        expect(problems({ ...production, [name]: '' })).toEqual([name]);
+        expect(problems({ ...production, [name]: undefined })).toEqual([name]);
+      },
+    );
+
+    it.each(['https://admin.example/', 'https://admin.example/app', 'admin'])(
+      'refuses FRONTEND_URL=%s, which no browser would match',
+      (FRONTEND_URL) => {
+        expect(problems({ ...production, FRONTEND_URL })).toEqual([
+          'FRONTEND_URL',
+        ]);
+      },
+    );
 
     it.each(['JWT_SECRET', 'ADMIN_API_KEY'])(
       'refuses a %s that somebody could guess',
       (name) => {
-        const env = { ...BASE, ...SMS, [name]: 'x'.repeat(31) };
+        const env = { ...production, [name]: 'x'.repeat(31) };
         for (const NODE_ENV of ['staging', 'production']) {
           expect(problems({ ...env, NODE_ENV })).toEqual([name]);
         }

@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { getModelToken, MongooseModule } from '@nestjs/mongoose';
 import type { Model, Types } from 'mongoose';
+import { mongoUri } from '../config/mongo-uri';
 import {
   AuthSession,
   AuthSessionDocument,
@@ -70,7 +71,7 @@ export async function removePasswords(
     ConfigModule.forRoot({ isGlobal: true }),
     MongooseModule.forRootAsync({
       useFactory: (config: ConfigService) => ({
-        uri: config.get<string>('MONGODB_URI_REPLICA'),
+        uri: mongoUri(config),
       }),
       inject: [ConfigService],
     }),
