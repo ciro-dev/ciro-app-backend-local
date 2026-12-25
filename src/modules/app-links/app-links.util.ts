@@ -7,7 +7,7 @@ import { createHash } from 'crypto';
 const DEFAULT_BASE_URL = 'https://cirochat.com';
 /** `<Apple team ID>.<bundle ID>` of the iPhone app. */
 const DEFAULT_IOS_APP_ID = 'TY73VN2JFG.com.cirochat.zooz.chinaparts';
-const DEFAULT_ANDROID_PACKAGE_NAME = 'com.example.ciro_chat_app';
+const DEFAULT_ANDROID_PACKAGE_NAME = 'com.cirochat.app';
 
 /** A code made by `profileCodeFor`. */
 export const PROFILE_CODE_PATTERN = /^[0-9a-f]{10}$/;
@@ -41,7 +41,7 @@ export function appleAppSiteAssociation() {
       details: [
         {
           appIDs: [process.env.IOS_APP_ID || DEFAULT_IOS_APP_ID],
-          components: [{ '/': '/u/*' }],
+          components: [{ '/': '/u/*' }, { '/': '/reels/*' }],
         },
       ],
     },

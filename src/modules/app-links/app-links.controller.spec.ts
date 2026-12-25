@@ -101,7 +101,7 @@ describe('App links', () => {
     });
   });
 
-  it('serves the Apple file as plain JSON for /u/ links only', async () => {
+  it('serves the Apple file as plain JSON for profile and reel links only', async () => {
     const res = await get('/.well-known/apple-app-site-association').expect(
       200,
     );
@@ -112,7 +112,7 @@ describe('App links', () => {
         details: [
           {
             appIDs: ['TY73VN2JFG.com.cirochat.zooz.chinaparts'],
-            components: [{ '/': '/u/*' }],
+            components: [{ '/': '/u/*' }, { '/': '/reels/*' }],
           },
         ],
       },
@@ -126,7 +126,6 @@ describe('App links', () => {
     });
 
     it('lists every fingerprint as plain JSON', async () => {
-      process.env.ANDROID_PACKAGE_NAME = 'com.cirochat.app';
       process.env.ANDROID_CERT_SHA256 = 'AA:BB, CC:DD,';
 
       const res = await get('/.well-known/assetlinks.json').expect(200);
