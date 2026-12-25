@@ -208,6 +208,11 @@ export class ChatController {
     return this.chatService.getBlockList(req.user.userId);
   }
 
+  @Get('blocked-people')
+  getBlockedPeople(@Request() req: AuthedRequest) {
+    return this.chatService.getBlockedPeople(req.user.userId);
+  }
+
   // ─────────────────────────────────────────────────────────────────────────────
   // Group Management
   // ─────────────────────────────────────────────────────────────────────────────

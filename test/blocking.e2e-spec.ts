@@ -139,6 +139,21 @@ describe.each(['Anna', 'Badr'])('Blocking (e2e), %s blocks', (blocker) => {
     await badrSocket.next('newMessage');
   });
 
+  it('lists the blocked person by name, only for the one who blocked', async () => {
+    const people = async (user: TestUser) =>
+      (await http().get('/chat/blocked-people').set(user.auth).expect(200)).body
+        .data as unknown;
+    await block();
+
+    expect(await people(by())).toEqual([
+      { id: target().id, name: target().name, ciroId: expect.any(String) },
+    ]);
+    expect(await people(target())).toEqual([]);
+
+    await unblock();
+    expect(await people(by())).toEqual([]);
+  });
+
   it('still confirms a message that was stored before the block', async () => {
     const first = await connect(anna);
     send(first, `${chatId}-early`);

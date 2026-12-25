@@ -581,6 +581,17 @@ export class ChatService {
     return user.blockedUsers || [];
   }
 
+  /** Who [userId] has blocked, with names: the list where they unblock them. */
+  async getBlockedPeople(userId: string) {
+    const ids = (await this.getBlockList(userId)).map((id) => id.toString());
+    const people = await this.usersRepository.findManyByIds(ids);
+    return people.map((person) => ({
+      id: person._id.toString(),
+      name: person.name ?? '',
+      ciroId: person.ciroId ?? '',
+    }));
+  }
+
   /**
    * Whether one of the two has blocked the other. Then neither may write to,
    * call or add the other. Do not tell the user who blocked whom.
