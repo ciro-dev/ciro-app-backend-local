@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ChatGateway } from './chat.gateway';
 import { JwtService } from '@nestjs/jwt';
@@ -979,6 +980,28 @@ describe('ChatGateway', () => {
       });
       expect(mockSocket.broadcast.to).toHaveBeenCalledWith('room-456');
       expect(broadcastEmit).toHaveBeenCalledWith('newMessage', message);
+    });
+
+    it('never writes the text of a message to the logs', async () => {
+      const levels = ['log', 'debug', 'verbose', 'warn', 'error'] as const;
+      const logs = levels.map((level) =>
+        jest.spyOn(Logger.prototype, level).mockImplementation(),
+      );
+      (chatService.saveMessage as jest.Mock).mockResolvedValue({
+        message: { createdAt: new Date(), content: 'our secret' },
+        isNew: false,
+      });
+
+      await gateway.handleSendMessage(mockSocket, {
+        chatRoomId: 'room-456',
+        content: 'our secret',
+        clientMessageId: 'c1',
+      });
+
+      const lines = JSON.stringify(logs.flatMap((log) => log.mock.calls));
+      logs.forEach((log) => log.mockRestore());
+      expect(lines).toContain('c1');
+      expect(lines).not.toContain('our secret');
     });
   });
 

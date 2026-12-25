@@ -616,8 +616,9 @@ export class ChatGateway
     const user = client.user;
 
     try {
+      // Only ids: logs must never hold what people write to each other.
       this.logger.log(
-        `🚀 Payload received from Flutter: ${JSON.stringify(payload)}`,
+        `Message ${payload.clientMessageId} from ${user.userId} for room ${payload.chatRoomId}`,
       );
 
       const { message, isNew } = await this.chatService.saveMessage(
@@ -787,9 +788,6 @@ export class ChatGateway
     if (!client.user) return;
 
     try {
-      this.logger.log(
-        `🚀 Payload received from Flutter(markDelivered): ${JSON.stringify(payload)}`,
-      );
       const idsToMark = payload.clientMessageIds
         ? payload.clientMessageIds
         : payload.clientMessageId
@@ -806,6 +804,9 @@ export class ChatGateway
       // Same as the REST path (emitDelivered): the room, except every socket
       // of the receiver, so their other devices get no echo.
       this.emitDelivered(payload.chatRoomId, idsToMark, client.user.userId);
+      this.logger.log(
+        `${idsToMark.length} message(s) delivered to ${client.user.userId} in room ${payload.chatRoomId}`,
+      );
     } catch (e) {
       console.error('🛡️ Mark Delivered Error:', (e as Error).message);
     }
@@ -851,7 +852,9 @@ export class ChatGateway
           }),
         });
 
-      this.logger.debug(payload);
+      this.logger.log(
+        `${idsToMark.length} message(s) read by ${client.user.userId} in room ${payload.chatRoomId}`,
+      );
     } catch (e) {
       console.error('🛡️ Mark Read Error:', (e as Error).message);
     }
@@ -941,13 +944,13 @@ export class ChatGateway
           isVideo: payload.isVideo,
         });
         this.logger.log(
-          `[Call] Call requested from ${client.user.userId} to ${payload.targetUserId}`,
+          `[Call] Call requested from ${client.user.userId} to ${targetId}`,
         );
       } else {
         // Target is offline
         client.emit('callError', { reason: 'target_offline' });
         this.logger.log(
-          `[Call] Call requested from ${client.user.userId} to ${payload.targetUserId} but target is offline`,
+          `[Call] Call requested from ${client.user.userId} to ${targetId} but target is offline`,
         );
       }
     } catch (e) {
