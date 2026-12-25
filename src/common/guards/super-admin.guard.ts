@@ -22,7 +22,14 @@ export class SuperAdminGuard implements CanActivate {
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
     // Every login code is 123456 there, so anyone could be this user.
-    if ((this.config.get<string>('SMS_PROVIDER') ?? 'none') === 'none') {
+        // ADMIN_WITHOUT_SMS opens them on the dev server only.
+    const devAdmin =
+      process.env.NODE_ENV === 'staging' &&
+      process.env.ADMIN_WITHOUT_SMS === 'true';
+    if (
+      !devAdmin &&
+      (this.config.get<string>('SMS_PROVIDER') ?? 'none') === 'none'
+    ) {
       throw new ForbiddenException(
         'Super admin routes are closed while SMS_PROVIDER is none',
       );
