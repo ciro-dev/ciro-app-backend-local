@@ -45,10 +45,19 @@ export interface BootOptions extends Pick<
 export const TEST_JWT_SECRET = 'e2e-secret-of-at-least-32-characters';
 export const TEST_ADMIN_KEY = 'e2e-admin-key';
 
-export async function startReplSet(): Promise<MongoMemoryReplSet> {
-  return MongoMemoryReplSet.create({
-    replSet: { count: 1, storageEngine: 'wiredTiger' },
-  });
+/**
+ * The database looks for a free port and opens it a moment later. A test file
+ * that runs at the same time can take the port in between: then try again.
+ */
+export async function startReplSet(attempts = 5): Promise<MongoMemoryReplSet> {
+  try {
+    return await MongoMemoryReplSet.create({
+      replSet: { count: 1, storageEngine: 'wiredTiger' },
+    });
+  } catch (error) {
+    if (attempts === 1 || !/already in use/.test(String(error))) throw error;
+    return startReplSet(attempts - 1);
+  }
 }
 
 export async function bootTestApp(options: BootOptions): Promise<TestApp> {

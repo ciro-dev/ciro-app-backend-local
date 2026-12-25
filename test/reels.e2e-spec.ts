@@ -7,7 +7,7 @@ import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import mongoose, { Model } from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { ReelsModule } from '../src/modules/reels/reels.module';
@@ -29,6 +29,7 @@ import {
   Follow,
   FollowDocument,
 } from '../src/modules/reels/schemas/follow.schema';
+import { startReplSet } from './helpers/replset';
 
 /** One MP4 box: its size, its type, its content. */
 function mp4Box(type: string, content: Buffer): Buffer {
@@ -108,7 +109,7 @@ interface ShareBody {
  * real schemas, and real seeded data.
  */
 describe('Reels module (e2e)', () => {
-  let mongod: MongoMemoryServer;
+  let mongod: MongoMemoryReplSet;
   let app: INestApplication<App>;
   let jwtService: JwtService;
   let userModel: Model<UserDocument>;
@@ -139,7 +140,7 @@ describe('Reels module (e2e)', () => {
   }
 
   beforeAll(async () => {
-    mongod = await MongoMemoryServer.create();
+    mongod = await startReplSet();
     const uri = mongod.getUri();
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -180,7 +181,7 @@ describe('Reels module (e2e)', () => {
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, transform: true }),
     );
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     // ReelsSeedService.onModuleInit() has now run — the demo catalog exists.
 
     jwtService = moduleFixture.get(JwtService);

@@ -248,7 +248,7 @@ describe('Buying translation minutes through Apple (e2e)', () => {
     );
     app.useGlobalInterceptors(new GlobalResponseInterceptor());
     app.useGlobalFilters(new GlobalExceptionFilter());
-    await app.init();
+    await app.listen(0, '127.0.0.1');
 
     products = app.get(ServiceProductsService);
     subscriptions = app.get(SubscriptionsService);
