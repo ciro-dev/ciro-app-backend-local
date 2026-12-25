@@ -7,7 +7,9 @@ services:
     container_name: chat-app-backend
     restart: unless-stopped
     ports:
-      - '3008:3000' # Expose port 3008 on the host, mapped to 3000 inside the container
+      # Only for Nginx on the same server. From outside, callers could go around
+      # Nginx, invent their address and so escape the rate limits.
+      - '127.0.0.1:3008:3000'
     env_file:
       - .env
     environment:
@@ -23,6 +25,8 @@ services:
         condition: service_completed_successfully
       chat-redis:
         condition: service_healthy
+      chat-uploads-owner:
+        condition: service_completed_successfully
     volumes:
       # Bind existing server uploads directory so old and new files persist
       - /var/www/html/ciro-chat-backend/uploads:/app/uploads
@@ -37,6 +41,16 @@ services:
       start_period: 20s
     networks:
       - chat-net
+
+  # One-shot and safe to re-run. The app runs as the user `node` (1000), so it
+  # must own the folders that it writes to. Earlier versions ran as root.
+  chat-uploads-owner:
+    image: mongo:8
+    entrypoint: ['chown', '-R', '1000:1000', '/uploads', '/private-uploads']
+    network_mode: none
+    volumes:
+      - /var/www/html/ciro-chat-backend/uploads:/uploads
+      - ciro_private_uploads:/private-uploads
 
   # 026 (research R2): one-shot. A replica set with auth enabled needs a keyfile.
   # Production cut-over is a scheduled maintenance step: see
@@ -62,8 +76,11 @@ services:
       chat-mongo-keyfile:
         condition: service_completed_successfully
     ports:
-      - '27018:27017' # 27017 is already taken on the host by another process;
-                      # Compass → connect to <server-ip>:27018, auth required
+      # Closed to the internet. For Compass, open a tunnel on your computer:
+      #   ssh -N -L 27018:127.0.0.1:27018 <user>@<server>
+      # and connect to mongodb://127.0.0.1:27018/?directConnection=true
+      # (27017 is already taken on the host by another process.)
+      - '127.0.0.1:27018:27017'
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}

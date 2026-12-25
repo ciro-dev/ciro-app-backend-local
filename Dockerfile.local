@@ -8,6 +8,9 @@ RUN apt-get update && \
 
 WORKDIR /app
 
+# Only the tests need the MongoDB program that this package downloads.
+ENV MONGOMS_DISABLE_POSTINSTALL=1
+
 COPY package*.json ./
 
 RUN npm ci
