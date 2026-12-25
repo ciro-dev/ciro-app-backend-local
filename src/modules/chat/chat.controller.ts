@@ -264,9 +264,10 @@ export class ChatController {
     @Param('roomId') roomId: string,
     @Body() dto: AddParticipantsDto,
   ) {
-    const { phoneNumber } = req.user;
+    const { userId, phoneNumber } = req.user;
     const updated = await this.chatService.addParticipants(
       phoneNumber,
+      userId,
       roomId,
       dto,
     );

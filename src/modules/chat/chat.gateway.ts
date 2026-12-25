@@ -8,7 +8,12 @@ import {
   MessageBody,
   ConnectedSocket,
 } from '@nestjs/websockets';
-import { OnModuleDestroy, OnModuleInit, Optional } from '@nestjs/common';
+import {
+  HttpException,
+  OnModuleDestroy,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
 import {
@@ -144,7 +149,7 @@ export class ChatGateway
    * - `contacts`: only room partners whose number is in [userId]'s address
    *   book, through their personal `user:` rooms;
    * - `nobody`: no one.
-   * Never throws.
+   * People in a block with [userId] never get it. Never throws.
    */
   private async emitPresence(
     userId: string,
@@ -158,9 +163,16 @@ export class ChatGateway
         ? await this.settingsReader.audienceOf(userId, 'lastSeen')
         : PrivacyAudience.EVERYONE;
       if (audience === PrivacyAudience.NOBODY) return;
+      const blocked = this.settingsReader
+        ? await this.settingsReader.blockedEitherWay(userId)
+        : new Set<string>();
       if (audience === PrivacyAudience.EVERYONE) {
+        const blockedRooms = [...blocked].map((id) => `user:${id}`);
         for (const roomId of roomIds) {
-          (exceptSocket ?? this.server).to(roomId).emit('userStatus', payload);
+          (exceptSocket ?? this.server)
+            .to(roomId)
+            .except(blockedRooms)
+            .emit('userStatus', payload);
         }
         return;
       }
@@ -170,6 +182,7 @@ export class ChatGateway
         partners,
       );
       for (const id of contacts) {
+        if (blocked.has(id)) continue;
         this.server.to(`user:${id}`).emit('userStatus', payload);
       }
     } catch (err) {
@@ -672,7 +685,18 @@ export class ChatGateway
       }
     } catch (e) {
       const errorMessage = (e as Error).message;
-      console.error('Send Message Error:', errorMessage);
+      if (e instanceof HttpException && e.getStatus() < 500) {
+        // Refused for good (not in the chat, blocked). The app must stop
+        // sending this message again. The reason does not say who blocked.
+        this.logger.warn(`Message refused for ${user.userId}: ${errorMessage}`);
+        client.emit('messageFailed', {
+          clientMessageId: payload.clientMessageId,
+          chatRoomId: payload.chatRoomId,
+          reason: 'not_allowed',
+        });
+        return;
+      }
+      this.logger.error(`Send message error: ${errorMessage}`);
       client.emit('error', { message: errorMessage });
     }
   }
@@ -905,7 +929,13 @@ export class ChatGateway
       }
 
       const targetId = targetUser._id.toString();
-      if (await this.isOnline(targetId)) {
+      // After a block the call looks like a call to someone who is offline.
+      const canRing =
+        !(await this.chatService.isBlockedBetween(
+          client.user.userId,
+          targetId,
+        )) && (await this.isOnline(targetId));
+      if (canRing) {
         // Target is online — track as pending so a pre-answer cancel can notify it.
         this.pendingCalls.set(client.user.userId, {
           targetId,

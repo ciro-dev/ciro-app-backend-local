@@ -47,7 +47,8 @@ export class ChatService {
   /**
    * Resolves (finds or creates) a private 1-on-1 chat room between the requester
    * and a target user identified by phone number. Safe to call multiple times —
-   * returns the same room if one already exists.
+   * returns the same room if one already exists. After a block the old room
+   * can still be opened and read, but no new one is made (403).
    */
   async resolvePrivateRoom(
     requesterId: string,
@@ -79,6 +80,9 @@ export class ChatService {
     );
     let isNew = false;
     if (!room) {
+      if (await this.isBlockedBetween(requesterId, targetId)) {
+        throw new ForbiddenException('You cannot start a chat with this user.');
+      }
       const participants = [
         new Types.ObjectId(requesterId),
         new Types.ObjectId(targetId),
@@ -126,6 +130,13 @@ export class ChatService {
           throw new ForbiddenException('This message id is already in use.');
         }
         return { message: existing, isNew: false };
+      }
+    }
+
+    if (room.type === ChatRoomType.PRIVATE) {
+      const other = room.participants.find((p) => p.toString() !== senderId);
+      if (other && (await this.isBlockedBetween(senderId, other.toString()))) {
+        throw new ForbiddenException('You cannot write to this user.');
       }
     }
 
@@ -297,10 +308,10 @@ export class ChatService {
     dto: CreateGroupDto,
   ): Promise<ChatRoomDocument> {
     // Resolve all participant phone numbers → ObjectIds (excluding creator, handled separately)
-    const participantIds = await this.resolvePhoneNumbersToObjectIds([
-      creatorPhoneNumber,
-      ...dto.participants,
-    ]);
+    const participantIds = await this.resolvePhoneNumbersToObjectIds(
+      creatorId,
+      [creatorPhoneNumber, ...dto.participants],
+    );
 
     const room = await this.chatRoomsRepository.create({
       type: ChatRoomType.GROUP,
@@ -323,6 +334,7 @@ export class ChatService {
    */
   async addParticipants(
     requesterPhoneNumber: string,
+    requesterUserId: string,
     roomId: string,
     dto: AddParticipantsDto,
   ): Promise<ChatRoomDocument> {
@@ -330,6 +342,7 @@ export class ChatService {
     this.assertIsAdmin(room, requesterPhoneNumber);
 
     const newUserIds = await this.resolvePhoneNumbersToObjectIds(
+      requesterUserId,
       dto.phoneNumbersToAdd,
     );
     const updated = await this.chatRoomsRepository.addParticipants(
@@ -562,12 +575,12 @@ export class ChatService {
     return user.blockedUsers || [];
   }
 
-  async isBlocked(senderId: string, recipientId: string): Promise<boolean> {
-    // Check if recipient has blocked sender
-    const recipient = await this.usersRepository.findById(recipientId);
-    if (!recipient || !recipient.blockedUsers) return false;
-
-    return recipient.blockedUsers.some((id) => id.toString() === senderId);
+  /**
+   * Whether one of the two has blocked the other. Then neither may write to,
+   * call or add the other. Do not tell the user who blocked whom.
+   */
+  async isBlockedBetween(userA: string, userB: string): Promise<boolean> {
+    return this.usersRepository.isBlockedBetween(userA, userB);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -602,13 +615,17 @@ export class ChatService {
   }
 
   /**
-   * Resolves an array of phone numbers to MongoDB ObjectIds.
-   * Throws a 404 if any phone number is not found in the DB.
+   * Resolves the phone numbers of people [requesterId] adds to a group to
+   * MongoDB ObjectIds. Throws a 404 if any phone number is not found in the
+   * DB, and a 403 if one of them and the requester blocked each other.
    */
   private async resolvePhoneNumbersToObjectIds(
+    requesterId: string,
     phoneNumbers: string[],
   ): Promise<Types.ObjectId[]> {
     const uniqueNumbers = [...new Set(phoneNumbers)];
+    const blocked =
+      await this.usersRepository.findBlockedEitherWay(requesterId);
     const objectIds: Types.ObjectId[] = [];
 
     for (const phone of uniqueNumbers) {
@@ -616,6 +633,10 @@ export class ChatService {
       if (!user)
         throw new NotFoundException(
           `User with phone number "${phone}" not found.`,
+        );
+      if (blocked.has(user._id.toString()))
+        throw new ForbiddenException(
+          `"${phone}" cannot be added to the group.`,
         );
       objectIds.push(user._id);
     }

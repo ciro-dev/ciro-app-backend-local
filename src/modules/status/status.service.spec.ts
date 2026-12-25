@@ -314,6 +314,9 @@ describe('StatusService', () => {
       const status = buildStatusDoc({ authorId });
       (statusRepository.findActiveById as jest.Mock).mockResolvedValue(status);
       (statusRepository.upsertView as jest.Mock).mockResolvedValue(status);
+      (usersRepository.findMutualContactIds as jest.Mock).mockResolvedValue([
+        otherUserId,
+      ]);
       (usersRepository.findById as jest.Mock).mockResolvedValue({
         name: 'Viewer',
         avatarUrl: 'viewer.png',
@@ -339,10 +342,24 @@ describe('StatusService', () => {
       const status = buildStatusDoc({ authorId });
       (statusRepository.findActiveById as jest.Mock).mockResolvedValue(status);
       (statusRepository.upsertView as jest.Mock).mockResolvedValue(null);
+      (usersRepository.findMutualContactIds as jest.Mock).mockResolvedValue([
+        otherUserId,
+      ]);
 
       await service.recordView('status-1', otherUserId.toString());
 
+      expect(statusRepository.upsertView).toHaveBeenCalled();
       expect(chatGateway.server.emit).not.toHaveBeenCalled();
+    });
+
+    it('does not record a view by someone who may not see the status', async () => {
+      const status = buildStatusDoc({ authorId });
+      (statusRepository.findActiveById as jest.Mock).mockResolvedValue(status);
+      (usersRepository.findMutualContactIds as jest.Mock).mockResolvedValue([]);
+
+      await service.recordView('status-1', otherUserId.toString());
+
+      expect(statusRepository.upsertView).not.toHaveBeenCalled();
     });
   });
 

@@ -106,6 +106,7 @@ describe('ChatGateway', () => {
     chatService = {
       saveMessage: jest.fn().mockResolvedValue({ _id: 'msg-123' }),
       getUserRoomsForSocket: jest.fn().mockResolvedValue([]),
+      isBlockedBetween: jest.fn().mockResolvedValue(false),
     };
     statusService = {
       createStatus: jest.fn(),
@@ -313,13 +314,18 @@ describe('ChatGateway', () => {
     });
 
     describe('"last seen" privacy setting', () => {
-      let reader: { audienceOf: jest.Mock; contactIdsAmong: jest.Mock };
+      let reader: {
+        audienceOf: jest.Mock;
+        contactIdsAmong: jest.Mock;
+        blockedEitherWay: jest.Mock;
+      };
       let getRoomPartnerIds: jest.Mock;
 
       beforeEach(() => {
         reader = {
           audienceOf: jest.fn(),
           contactIdsAmong: jest.fn().mockResolvedValue(new Set(['p1'])),
+          blockedEitherWay: jest.fn().mockResolvedValue(new Set()),
         };
         getRoomPartnerIds = jest.fn().mockResolvedValue(['p1', 'p2']);
         const g = gateway as unknown as {

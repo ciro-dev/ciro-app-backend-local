@@ -294,6 +294,7 @@ export class StatusService {
     const status = await this.statusRepository.findActiveById(statusId);
     if (!status) return;
     if (status.authorId.toString() === viewerId) return;
+    if (!(await this.isPermittedToView(status, viewerId))) return;
 
     const viewedAt = new Date();
     const updated = await this.statusRepository.upsertView(

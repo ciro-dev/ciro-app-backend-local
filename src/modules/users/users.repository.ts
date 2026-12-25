@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
+import { blockedEitherWay } from './blocks';
 import { DELETED_USER_NAME, deletedPhoneNumber } from './deleted-user';
 import { User, UserDocument, UserRole } from './schemas/user.schema';
 import {
@@ -128,6 +129,24 @@ export class UsersRepository extends BaseRepository<UserDocument> {
         { session },
       )
       .exec();
+  }
+
+  /** Whether one of the two has blocked the other. */
+  async isBlockedBetween(userA: string, userB: string): Promise<boolean> {
+    const blocked = await this.userModel
+      .exists({
+        $or: [
+          { _id: userA, blockedUsers: userB },
+          { _id: userB, blockedUsers: userA },
+        ],
+      })
+      .exec();
+    return blocked !== null;
+  }
+
+  /** Everyone [userId] blocked and everyone who blocked them. */
+  async findBlockedEitherWay(userId: string): Promise<Set<string>> {
+    return blockedEitherWay(this.userModel, userId);
   }
 
   /** Removes the user from every other user's block and audience lists. */

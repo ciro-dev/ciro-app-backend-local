@@ -25,7 +25,11 @@ describe('ChatService', () => {
     removeAdmin: jest.Mock;
     removeParticipant: jest.Mock;
   };
-  let usersRepository: { findById: jest.Mock };
+  let usersRepository: {
+    findById: jest.Mock;
+    isBlockedBetween: jest.Mock;
+    findBlockedEitherWay: jest.Mock;
+  };
   let messagesRepository: {
     findByClientMessageId: jest.Mock;
     create: jest.Mock;
@@ -67,7 +71,11 @@ describe('ChatService', () => {
       removeAdmin: jest.fn(),
       removeParticipant: jest.fn(),
     };
-    usersRepository = { findById: jest.fn() };
+    usersRepository = {
+      findById: jest.fn(),
+      isBlockedBetween: jest.fn().mockResolvedValue(false),
+      findBlockedEitherWay: jest.fn().mockResolvedValue(new Set()),
+    };
     messagesRepository = {
       findByClientMessageId: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue(mockMessage),

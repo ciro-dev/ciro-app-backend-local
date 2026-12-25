@@ -136,7 +136,7 @@ describe('Room access (e2e)', () => {
 
   it('a stranger cannot write into a chat', async () => {
     say(strangerSocket, privateRoomId, 'spam');
-    await strangerSocket.next('error');
+    await strangerSocket.next('messageFailed');
     await settle();
 
     expect(strangerSocket.received('messageSent')).toEqual([]);
@@ -234,7 +234,7 @@ describe('Room access (e2e)', () => {
     });
     await annaSocket.next('messageSent');
     say(badrSocket, groupId, 'let me back in');
-    await badrSocket.next('error');
+    await badrSocket.next('messageFailed');
     await settle();
 
     expect(badrSocket.received('newMessage')).toEqual([]);
