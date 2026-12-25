@@ -1,254 +1,169 @@
-# 🚀 Chat App Backend — AWS Deployment Guide
+# Production server
 
-## Architecture Overview
+The backend runs on one Linux server (a Hostinger VPS):
 
 ```
-Internet → ALB (Load Balancer) → ECS Fargate (NestJS App)
-                                        ↓
-                          MongoDB Atlas / DocumentDB
-                          Redis (ElastiCache)
-                          S3 (File Uploads)
-                          Secrets Manager (ENV vars)
-                          CloudWatch (Logs)
+phones, browsers ──https──> Nginx ──127.0.0.1:3008──> app ──> MongoDB
+                         (on the server)            (Docker)──> Redis
 ```
 
----
+`docker-compose.yml` starts everything that is in Docker. The project folder must be `/var/www/html/ciro-chat-backend`, because `docker-compose.yml` names the uploads folder with its full path.
 
-## Step 1: Prerequisites
+> **The project folder holds `.env`, with every secret.** Nginx must never serve this folder. `deploy/nginx.conf.example` does not. Check it after each change of Nginx: see [Check from outside](#check-from-outside).
 
-```bash
-# Install AWS CLI
-brew install awscli          # macOS
-# or: https://aws.amazon.com/cli/
+## Settings
 
-# Configure credentials
-aws configure
-# Enter: Access Key, Secret Key, Region (us-east-1), Output (json)
+All settings are in `.env` in the project folder. `.env.example` lists and explains them. Only the owner may read the file: `chmod 600 .env`.
+
+The server does not start when a required setting is missing. The log names it:
+
+```
+docker compose logs app --tail 20
 ```
 
----
-
-## Step 2: Create ECR Repository
-
-```bash
-aws ecr create-repository \
-  --repository-name chat-app-backend \
-  --region us-east-1
-```
-
----
-
-## Step 3: Build & Push Docker Image (first time)
-
-```bash
-# Get ECR login token
-aws ecr get-login-password --region us-east-1 | \
-  docker login --username AWS --password-stdin \
-  YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com
-
-# Build image
-docker build -t chat-app-backend .
-
-# Tag image
-docker tag chat-app-backend:latest \
-  YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/chat-app-backend:latest
-
-# Push to ECR
-docker push \
-  YOUR_ACCOUNT_ID.dkr.ecr.us-east-1.amazonaws.com/chat-app-backend:latest
-```
-
----
-
-## Step 4: Store Secrets in AWS Secrets Manager
-
-Run each command to store your secrets safely:
-
-```bash
-# MongoDB URI
-aws secretsmanager create-secret \
-  --name chat-app/mongodb-uri \
-  --secret-string "mongodb+srv://user:pass@cluster.mongodb.net/chatapp"
-
-# Redis URL (ElastiCache endpoint)
-aws secretsmanager create-secret \
-  --name chat-app/redis-url \
-  --secret-string "redis://your-elasticache-endpoint:6379"
-
-# JWT Secret
-aws secretsmanager create-secret \
-  --name chat-app/jwt-secret \
-  --secret-string "your-very-long-random-secret"
-
-# LiveKit
-aws secretsmanager create-secret \
-  --name chat-app/livekit-api-key \
-  --secret-string "your-livekit-api-key"
-
-aws secretsmanager create-secret \
-  --name chat-app/livekit-api-secret \
-  --secret-string "your-livekit-api-secret"
-
-aws secretsmanager create-secret \
-  --name chat-app/livekit-ws-url \
-  --secret-string "wss://your-livekit.livekit.cloud"
-
-# Firebase (paste full JSON as one line)
-aws secretsmanager create-secret \
-  --name chat-app/firebase-service-account \
-  --secret-string '{"type":"service_account","project_id":"..."}'
-
-# Frontend URL
-aws secretsmanager create-secret \
-  --name chat-app/frontend-url \
-  --secret-string "https://your-frontend.com"
-
-# S3 Bucket
-aws secretsmanager create-secret \
-  --name chat-app/s3-bucket \
-  --secret-string "chat-app-uploads-prod"
-```
-
----
-
-## Step 5: Create S3 Bucket for File Uploads
-
-```bash
-# Create bucket
-aws s3api create-bucket \
-  --bucket chat-app-uploads-prod \
-  --region us-east-1
-
-# Block public access (files served via signed URLs or CloudFront)
-aws s3api put-public-access-block \
-  --bucket chat-app-uploads-prod \
-  --public-access-block-configuration \
-  "BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true"
-```
-
----
-
-## Step 6: Create IAM Roles
-
-### ECS Task Execution Role (allows ECS to pull image + secrets)
-```bash
-# Already exists in most AWS accounts as: ecsTaskExecutionRole
-# Add Secrets Manager permission if missing:
-aws iam attach-role-policy \
-  --role-name ecsTaskExecutionRole \
-  --policy-arn arn:aws:iam::aws:policy/SecretsManagerReadWrite
-```
-
-### ECS Task Role (what your app can do)
-```bash
-# Create role
-aws iam create-role \
-  --role-name chat-app-task-role \
-  --assume-role-policy-document '{
-    "Version":"2012-10-17",
-    "Statement":[{
-      "Effect":"Allow",
-      "Principal":{"Service":"ecs-tasks.amazonaws.com"},
-      "Action":"sts:AssumeRole"
-    }]
-  }'
-
-# Attach S3 policy
-aws iam attach-role-policy \
-  --role-name chat-app-task-role \
-  --policy-arn arn:aws:iam::aws:policy/AmazonS3FullAccess
-```
-
----
-
-## Step 7: Create ECS Cluster & Service
-
-```bash
-# Create cluster
-aws ecs create-cluster --cluster-name chat-app-cluster
-
-# Create CloudWatch log group
-aws logs create-log-group --log-group-name /ecs/chat-app-backend
-
-# Register task definition (update YOUR_ACCOUNT_ID in ecs-task-definition.json first)
-aws ecs register-task-definition \
-  --cli-input-json file://ecs-task-definition.json
-
-# Create ECS service (with ALB — configure ALB target group ARN)
-aws ecs create-service \
-  --cluster chat-app-cluster \
-  --service-name chat-app-service \
-  --task-definition chat-app-task \
-  --desired-count 1 \
-  --launch-type FARGATE \
-  --network-configuration "awsvpcConfiguration={
-    subnets=[subnet-XXXXX,subnet-YYYYY],
-    securityGroups=[sg-ZZZZZ],
-    assignPublicIp=ENABLED
-  }"
-```
-
----
-
-## Step 8: Add Health Check Endpoint to NestJS
-
-Add this to your NestJS app (in `app.controller.ts` or a dedicated `health.controller.ts`):
-
-```typescript
-import { Controller, Get } from '@nestjs/common';
-
-@Controller('health')
-export class HealthController {
-  @Get()
-  health() {
-    return { status: 'ok', timestamp: new Date().toISOString() };
-  }
-}
-```
-
-**This is required** — the Dockerfile HEALTHCHECK and ALB both ping `/health`.
-
----
-
-## Step 9: Migrate File Uploads to S3
-
-Install AWS SDK in your project:
-```bash
-npm install @aws-sdk/client-s3 @aws-sdk/s3-request-presigner
-```
-
-Replace Multer's local disk storage with S3 storage (ask for the migration code snippet if needed).
-
----
-
-## Step 10: GitHub Actions Setup
-
-Add these secrets to your GitHub repository:
-`Settings → Secrets and variables → Actions → New repository secret`
-
-| Secret Name | Value |
+| Setting | In production |
 |---|---|
-| `AWS_ACCESS_KEY_ID` | Your AWS IAM user access key |
-| `AWS_SECRET_ACCESS_KEY` | Your AWS IAM user secret key |
+| `NODE_ENV` | `production`. `docker-compose.yml` sets it when `.env` does not. |
+| `MONGO_ROOT_USERNAME`, `MONGO_ROOT_PASSWORD`, `MONGO_DB_NAME` | Required. Only letters and digits in the password, because it becomes part of an address. |
+| `JWT_SECRET` | Required, at least 32 characters. Changing it logs everybody out. |
+| `ADMIN_API_KEY` | At least 32 characters. Empty closes the admin routes. |
+| `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `LIVEKIT_WS_URL` | Required. |
+| `SMS_PROVIDER`, `SMS_API_KEY`, `SMS_SENDER_ID` | Required, with `SMS_PROVIDER=taqnyat`. Without a real provider every login code would be `123456`. |
+| `FIREBASE_SERVICE_ACCOUNT` | Required. The JSON key, on one line. |
+| `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Required. Without them every new reel waits forever for its check. |
+| `FRONTEND_URL` | Required. The address of the dashboard, without a slash at the end. |
+| `OPS_ALERT_WEBHOOK_URL` | Not required, but without it nobody hears about a failed backup, a wrong ledger or the daily limit of SMS. |
 
-Then update `.github/workflows/deploy.yml` with your actual:
-- `AWS_REGION`
-- `ECR_REPOSITORY`
-- `ECS_CLUSTER`
-- `ECS_SERVICE`
-- `CONTAINER_NAME`
+Make each secret with `openssl rand -hex 32`. Never use the same secret on two servers.
 
----
+After a change in `.env`, run `docker compose up -d`. `docker compose restart` keeps the old settings.
 
-## Critical Checklist Before Go-Live
+## First installation
 
-- [ ] Health check endpoint `/health` added to NestJS
-- [ ] OTP hardcoded `123456` replaced with real SMS provider (Twilio, etc.)
-- [ ] EdfaPay URL changed from `apidev.edfapay.com` to production URL
-- [ ] File uploads migrated from local disk to S3
-- [ ] All secrets stored in AWS Secrets Manager (no `.env` in production)
-- [ ] MongoDB Atlas / DocumentDB connection tested from ECS
-- [ ] Redis ElastiCache connection tested from ECS
-- [ ] ALB health check configured to `/health`
-- [ ] HTTPS/TLS certificate attached to ALB (ACM)
-- [ ] GitHub Actions secrets added (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`)
+1. Install Docker with the Compose plugin, Nginx, Certbot and rclone.
+2. Clone the repository to `/var/www/html/ciro-chat-backend` and write `.env`.
+3. Start it. The last command must answer with `"status":"ok"`.
+
+   ```
+   docker compose up -d --build
+   docker compose ps
+   curl http://127.0.0.1:3008/health
+   ```
+4. Get the certificate with Certbot, then install `deploy/nginx.conf.example` as its first lines say.
+5. Install the [backup](#backups) and restore it once.
+6. Run the checks in [Check from outside](#check-from-outside).
+
+## Update
+
+1. Make a backup: `sudo deploy/backup.sh ciro-backup:`
+2. Write down the version that runs now: `git rev-parse --short HEAD`
+3. Run:
+
+   ```
+   git pull
+   docker compose up -d --build
+   curl http://127.0.0.1:3008/health
+   ```
+
+   The app is away for a few seconds, and calls that are open at that moment end.
+
+To go back: `git checkout <the version from step 2>`, then `docker compose up -d --build`.
+
+### Only once: the first update from an older version
+
+- Add the required settings from the table above to `.env` first. Older versions started without them.
+- Older versions had a route that made an account for any phone number without an SMS code. If you keep the database, count the accounts that were made with it, then close them for whoever made them. The real owner logs in again with an SMS code.
+
+  ```
+  docker compose exec app node dist/scripts/remove-passwords.js
+  docker compose exec app node dist/scripts/remove-passwords.js --apply
+  ```
+- Older versions wrote private messages to the log. The update deletes the old container together with its log. If you copied logs to another place, delete them there.
+- Photos and videos of statuses from the 24 hours before the update do not open any more, because their folder moved.
+
+## Check from outside
+
+Run these on your own computer, not on the server, and replace the domain and `<server ip>`.
+
+| Command | Expected |
+|---|---|
+| `curl -i https://api.cirochat.com/health` | 200 |
+| `curl -m 5 http://<server ip>:3008/health` | No connection |
+| `nc -vz -w 5 <server ip> 27018` | No connection |
+| `curl -I http://<server ip>/ciro-chat-backend/.env` | 403 or 404. If it is 200, everybody can read your secrets: close it and change all of them. |
+| `curl -I https://api.cirochat.com/.env` | 404 |
+| `curl -i -X POST https://api.cirochat.com/auth/register` | 404 |
+| `curl -i -H 'x-admin-key: x' https://api.cirochat.com/api/reels/moderation/hidden`, from an address that is not yours | 404 |
+
+## Database
+
+MongoDB is closed to the internet. To use Compass, open a tunnel on your own computer and keep it open:
+
+```
+ssh -N -L 27018:127.0.0.1:27018 <user>@<server ip>
+```
+
+Then connect to `mongodb://127.0.0.1:27018/?directConnection=true` with the user and password from `.env`.
+
+## Backups
+
+`deploy/backup.sh` copies the database and the uploaded files to another place every day. It keeps each day for 30 days. The copy holds private messages, so it is encrypted before it leaves the server.
+
+### Install
+
+1. Choose a place that is not this server, for example an S3 bucket, Google Drive or another server.
+2. As root, run `rclone config` two times:
+   - Make a remote for that place, for example with the name `storage`.
+   - Make a remote of the type `crypt` with the name `ciro-backup`, on top of `storage:ciro`. rclone asks for a password. **Keep this password outside the server, for example in a password manager. Without it nobody can read the backup.**
+3. Keep a copy of `.env` in the password manager too. It is not in the backup.
+4. Run it once: `sudo deploy/backup.sh ciro-backup:`
+5. Run it every night. `sudo crontab -e`, then add:
+
+   ```
+   15 2 * * * /var/www/html/ciro-chat-backend/deploy/backup.sh ciro-backup: >> /var/log/ciro-backup.log 2>&1
+   ```
+
+When a backup fails, the script tells `OPS_ALERT_WEBHOOK_URL`.
+
+### Test a restore
+
+Do this once now, and again every few months. It uses a separate container and does not touch the running server.
+
+```
+rclone lsf ciro-backup:days
+rclone copy ciro-backup:days/<date>/database.archive.gz /root/restore
+docker run -d --name restore-test mongo:8
+sleep 10
+docker exec -i restore-test mongorestore --archive --gzip --oplogReplay < /root/restore/database.archive.gz
+docker exec restore-test mongosh --quiet chatapp --eval 'db.users.countDocuments()'
+docker rm -f -v restore-test
+rm -r /root/restore
+```
+
+Replace `chatapp` with your `MONGO_DB_NAME`. The last number must be about the number of your users.
+
+### Restore after a loss
+
+This replaces the database of the running server with the one from the backup.
+
+```
+docker compose stop app
+rclone copy ciro-backup:days/<date>/database.archive.gz /root/restore
+docker exec -i chat-mongo bash -c 'mongorestore --drop --archive --gzip --oplogReplay \
+  --username "$MONGO_INITDB_ROOT_USERNAME" --password "$MONGO_INITDB_ROOT_PASSWORD" \
+  --authenticationDatabase admin' < /root/restore/database.archive.gz
+rclone copy ciro-backup:files/uploads uploads
+rclone copy ciro-backup:files/private-uploads "$(docker volume inspect -f '{{.Mountpoint}}' ciro-chat-backend_ciro_private_uploads)"
+docker compose up -d
+```
+
+The backup also holds the database users, so on a new server use the `MONGO_ROOT_USERNAME` and `MONGO_ROOT_PASSWORD` of the old one.
+
+## Scripts
+
+Run these in the project folder on the server.
+
+| Command | What it does |
+|---|---|
+| `docker compose exec app node dist/scripts/user-role.js grant +9665XXXXXXXX` | Makes a user super admin, who can change the AI services. `remove` takes it back. |
+| `docker compose exec app node dist/scripts/remove-passwords.js` | See [the first update](#only-once-the-first-update-from-an-older-version). |

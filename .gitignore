@@ -6,7 +6,10 @@ postman
 .postman
 .env
 chat-app.postman_collection.json
-uploads
+# Only the folder in the root: a source folder may have this name too.
+/uploads
+# Redis writes its data here when it runs in this folder
+dump.rdb
 CLAUDE.md
 .claude
 .specify

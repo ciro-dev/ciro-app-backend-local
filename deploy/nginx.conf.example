@@ -1,0 +1,69 @@
+# Nginx in front of the backend. Copy it to /etc/nginx/sites-available/ciro,
+# change the domain and the address below, link it in sites-enabled, then run
+# `nginx -t` and `systemctl reload nginx`.
+#
+# Nginx must never serve the project folder: it holds `.env` with every secret.
+# So there is no `root` here that points to /var/www/html or below it.
+
+# Socket.IO starts as a normal request and then becomes a WebSocket.
+map $http_upgrade $connection_header {
+  default upgrade;
+  ''      close;
+}
+
+# Your own addresses. Everybody else gets 404 for the admin routes, and for
+# every other request with an x-admin-key header.
+geo $is_admin_address {
+  default        0;
+  203.0.113.10   1;
+}
+map "$is_admin_address:$http_x_admin_key" $has_refused_key {
+  default 0;
+  ~^0:.   1;
+}
+
+server {
+  listen 443 ssl;
+  listen [::]:443 ssl;
+  server_name api.cirochat.com;
+
+  ssl_certificate     /etc/letsencrypt/live/api.cirochat.com/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/api.cirochat.com/privkey.pem;
+
+  # The biggest upload is a reel of 100 MB.
+  client_max_body_size 110m;
+
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  # The server counts login codes and guesses per caller with this address. If
+  # another service such as Cloudflare is in front of Nginx, set up real_ip
+  # too, or all users share the few addresses of that service.
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header Upgrade $http_upgrade;
+  proxy_set_header Connection $connection_header;
+  # A chat socket stays open for hours.
+  proxy_read_timeout 1h;
+  proxy_send_timeout 1h;
+
+  location ~* ^/admin(/|$) {
+    if ($is_admin_address = 0) {
+      return 404;
+    }
+    proxy_pass http://127.0.0.1:3008;
+  }
+
+  location / {
+    if ($has_refused_key) {
+      return 404;
+    }
+    proxy_pass http://127.0.0.1:3008;
+  }
+}
+
+server {
+  listen 80;
+  listen [::]:80;
+  server_name api.cirochat.com;
+  return 301 https://$host$request_uri;
+}
