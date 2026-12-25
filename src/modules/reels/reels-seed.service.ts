@@ -19,6 +19,8 @@ import { parseHashtagsAndMentions } from './reels-text.util';
  *
  * Public sample video/image URLs only (curl-verified, per the v1 mock seed
  * this replaces — see the note that used to live in mock/reels-seed.ts).
+ *
+ * Never in production: real people would see invented ones.
  */
 const SAMPLE_VIDEO_URLS = [
   'https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/360/Big_Buck_Bunny_360_10s_1MB.mp4',
@@ -87,6 +89,7 @@ export class ReelsSeedService implements OnModuleInit {
 
   async onModuleInit(): Promise<void> {
     await this.backfillStatus();
+    if (process.env.NODE_ENV === 'production') return;
 
     const existingReels = await this.reelModel.countDocuments().exec();
     if (existingReels > 0) {

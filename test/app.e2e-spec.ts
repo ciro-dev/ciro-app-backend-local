@@ -1,3 +1,5 @@
+import { getConnectionToken } from '@nestjs/mongoose';
+import type { Connection } from 'mongoose';
 import request from 'supertest';
 import { TEST_ADMIN_KEY } from './helpers/replset';
 import { bootServer, productionEnv, TestServer } from './helpers/server';
@@ -18,6 +20,13 @@ describe('Server in production (e2e)', () => {
   it('starts, and says that it is healthy', async () => {
     const res = await http().get('/health').expect(200);
     expect(res.body).toMatchObject({ data: { status: 'ok' } });
+  });
+
+  // Release review item D8.
+  it('invents no people and no reels in an empty database', async () => {
+    const database = server.app.get<Connection>(getConnectionToken());
+    expect(await database.collection('users').countDocuments()).toBe(0);
+    expect(await database.collection('reels').countDocuments()).toBe(0);
   });
 
   // Release review item S16.
