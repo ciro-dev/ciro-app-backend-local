@@ -172,6 +172,21 @@ describe('Location privacy (e2e)', () => {
     },
   );
 
+  it('hides the position from everybody after the contacts are deleted', async () => {
+    await http().delete('/users/me/contacts').set(salma.auth).expect(200);
+    expect(
+      (await users.findById(salma.id).select('+syncedContacts').lean())
+        ?.syncedContacts,
+    ).toEqual([]);
+
+    const friendSocket = await connect(friend);
+    await share(await connect(salma));
+
+    expect(friendSocket.received('locationUpdate')).toEqual([]);
+    expect(await pinOn(friend, 'visible')).toBeUndefined();
+    await http().delete('/users/me/contacts').expect(401);
+  });
+
   it('gives strangers a rough position and no phone number on Explore', async () => {
     const [strangerSocket, blockedSocket] = await Promise.all(
       [stranger, blocked].map(connect),

@@ -517,6 +517,14 @@ export class UsersService {
     );
   }
 
+  /** Forgets the numbers of the last contact sync. Safe to repeat. */
+  async deleteContacts(userId: string): Promise<void> {
+    await this.usersRepository.updateOne(
+      { _id: userId },
+      { $set: { syncedContacts: [] } },
+    );
+  }
+
   async findLocationPeerIds(userId: string): Promise<string[]> {
     return this.usersRepository.findLocationPeerIds(userId);
   }

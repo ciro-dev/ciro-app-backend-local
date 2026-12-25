@@ -1,5 +1,6 @@
 import {
   Controller,
+  Delete,
   Get,
   Post,
   Put,
@@ -249,5 +250,17 @@ export class UsersController {
       message: `Found ${registeredContacts.length} registered contact(s).`,
       data: registeredContacts,
     };
+  }
+
+  /**
+   * Deletes the numbers of the caller's address book: they turned contact
+   * sync off. From then on nobody counts as their contact, so everything they
+   * show only to contacts is hidden.
+   */
+  @UseGuards(JwtAuthGuard)
+  @Delete('me/contacts')
+  async deleteContacts(@Request() req: AuthedRequest) {
+    await this.usersService.deleteContacts(req.user.userId);
+    return { message: 'Contacts deleted.', data: null };
   }
 }
