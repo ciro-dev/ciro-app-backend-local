@@ -84,7 +84,7 @@ const accountDeletionAttemptsKey = (userId: string) =>
 
 /**
  * Used only when SMS_PROVIDER=none: no SMS leaves the server, so testers
- * need a code they already know.
+ * need a code they already know. Never in production (see env.schema.ts too).
  */
 const DEV_OTP = '123456';
 
@@ -139,10 +139,12 @@ export class AuthService {
     redisKey: string,
     phoneNumber: string,
   ): Promise<void> {
-    const otp =
-      (this.configService.get<string>('SMS_PROVIDER') ?? 'none') === 'none'
-        ? DEV_OTP
-        : randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const usesDevCode =
+      (this.configService.get<string>('SMS_PROVIDER') ?? 'none') === 'none' &&
+      this.configService.get<string>('NODE_ENV') !== 'production';
+    const otp = usesDevCode
+      ? DEV_OTP
+      : randomInt(0, 1_000_000).toString().padStart(6, '0');
 
     // A new request replaces any earlier code for this key.
     await this.redisClient.set(redisKey, otp, 'EX', OTP_TTL_SECONDS);

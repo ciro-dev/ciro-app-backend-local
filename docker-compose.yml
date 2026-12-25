@@ -11,6 +11,8 @@ services:
     env_file:
       - .env
     environment:
+      # Production unless .env says otherwise (a staging server: NODE_ENV=staging)
+      NODE_ENV: ${NODE_ENV:-production}
       # Connect to MongoDB and Redis via Docker service names on the internal network
       MONGODB_URI: mongodb://${MONGO_ROOT_USERNAME}:${MONGO_ROOT_PASSWORD}@chat-mongo:27017/${MONGO_DB_NAME}?authSource=admin&replicaSet=rs0
       REDIS_URL: redis://chat-redis:6379

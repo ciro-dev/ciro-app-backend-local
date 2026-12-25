@@ -27,6 +27,9 @@ RUN apt-get update && \
 
 WORKDIR /app
 
+# The server refuses to start without it. docker-compose.yml can override it.
+ENV NODE_ENV=production
+
 COPY package*.json ./
 
 # Copy pre-built node_modules from the dependencies stage (no reinstall)

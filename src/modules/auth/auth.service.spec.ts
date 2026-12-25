@@ -264,6 +264,21 @@ describe('AuthService', () => {
       );
     });
 
+    it('never uses the dev code in production, even without an SMS provider', async () => {
+      configService.get.mockImplementation((key: string) =>
+        key === 'NODE_ENV' ? 'production' : null,
+      );
+      const codes = new Set<string>();
+
+      for (let i = 0; i < 5; i++) {
+        await authService.sendOtp({ phoneNumber: '+966500000000' });
+        codes.add(redisClientMock.set.mock.calls[i][1]);
+      }
+
+      expect(codes.size).toBeGreaterThan(1);
+      expect([...codes].every((code) => /^\d{6}$/.test(code))).toBe(true);
+    });
+
     it('drops the stored code and throws when the SMS fails', async () => {
       smsSenderMock.send.mockRejectedValue(new Error('rejected'));
 
