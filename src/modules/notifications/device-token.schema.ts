@@ -32,3 +32,4 @@ export class DeviceToken {
 export const DeviceTokenSchema = SchemaFactory.createForClass(DeviceToken);
 
 DeviceTokenSchema.index({ userId: 1, token: 1 }, { unique: true });
+DeviceTokenSchema.index({ token: 1 });

@@ -1,3 +1,4 @@
+import { Logger } from '@nestjs/common';
 import { PushService, stringifyData } from './push.service';
 import type { DeviceTokensRepository } from './device-tokens.repository';
 
@@ -213,6 +214,31 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
         two.notifyOfflineUser('u1', { content: 'hi', roomId: 'r1' }),
       ).resolves.toBeUndefined();
       expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['messaging/registration-token-not-registered', true],
+      ['messaging/internal-error', false],
+    ])('after %s forgets the token: %s', async (code, forgets) => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const deleteToken = jest.fn().mockResolvedValue(undefined);
+      send.mockRejectedValueOnce(
+        Object.assign(new Error('Requested entity was not found.'), { code }),
+      );
+      const push = new PushService({
+        getTokens: jest
+          .fn()
+          .mockResolvedValue([{ token: 'secret-token', platform: 'fcm' }]),
+        deleteToken,
+      } as unknown as DeviceTokensRepository);
+
+      await push.notifyOfflineUser('u1', { content: 'hi', roomId: 'r1' });
+
+      const lines = JSON.stringify(warn.mock.calls);
+      warn.mockRestore();
+      expect(deleteToken.mock.calls).toEqual(forgets ? [['secret-token']] : []);
+      expect(lines).toContain('Requested entity was not found.');
+      expect(lines).not.toContain('secret-token');
     });
 
     it('leaves clientMessageId out when it is unknown (FCM data is strings only)', async () => {

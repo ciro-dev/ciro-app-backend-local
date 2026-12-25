@@ -5,7 +5,7 @@ import {
   initializeApp,
   type ServiceAccount,
 } from 'firebase-admin/app';
-import { getMessaging } from 'firebase-admin/messaging';
+import { getMessaging, type TokenMessage } from 'firebase-admin/messaging';
 import { DeviceTokensRepository } from './device-tokens.repository';
 import { ApnsWatchClient } from './apns-watch.client';
 import type { PushLocale } from './device-token.schema';
@@ -93,17 +93,31 @@ export class PushService implements OnModuleInit {
     deviceToken: string,
     payload: { title: string; body: string; data?: Record<string, string> },
   ): Promise<void> {
+    await this.deliver('plain', {
+      token: deviceToken,
+      notification: { title: payload.title, body: payload.body },
+      data: payload.data ?? {},
+    });
+  }
+
+  /**
+   * Hands one message to Firebase. Forgets the token when the app is no longer
+   * on that phone. Never throws and never logs the token: whoever has it could
+   * be sent the notifications of this user.
+   */
+  private async deliver(kind: string, message: TokenMessage): Promise<void> {
     if (getApps().length === 0) return;
     try {
-      await getMessaging().send({
-        token: deviceToken,
-        notification: { title: payload.title, body: payload.body },
-        data: payload.data ?? {},
-      });
+      await getMessaging().send(message);
     } catch (err) {
-      this.logger.warn(
-        `Failed to send push to ${deviceToken}: ${(err as Error).message}`,
-      );
+      const { code, message: reason } = err as Error & { code?: string };
+      this.logger.warn(`Failed to send ${kind} push: ${reason}`);
+      if (code !== 'messaging/registration-token-not-registered') return;
+      await this.deviceTokensRepository
+        .deleteToken(message.token)
+        .catch((e: Error) =>
+          this.logger.warn(`Could not delete an old token: ${e.message}`),
+        );
     }
   }
 
@@ -205,29 +219,22 @@ export class PushService implements OnModuleInit {
     message: PushMessage,
     locale: PushLocale,
   ): Promise<void> {
-    if (getApps().length === 0) return;
-    try {
-      const { title, body } = message.render(locale);
-      const aps: Record<string, unknown> = { sound: 'default' };
-      if (message.apnsCategory) aps.category = message.apnsCategory;
-      if (message.threadId) aps['thread-id'] = message.threadId;
-      await getMessaging().send({
-        token,
-        notification: { title, body },
-        data: stringifyData(message.type, message.data),
-        apns: { payload: { aps } },
-        android: {
-          notification: {
-            channelId: message.androidChannelId ?? 'allowance',
-            ...(message.threadId ? { tag: message.threadId } : {}),
-          },
+    const { title, body } = message.render(locale);
+    const aps: Record<string, unknown> = { sound: 'default' };
+    if (message.apnsCategory) aps.category = message.apnsCategory;
+    if (message.threadId) aps['thread-id'] = message.threadId;
+    await this.deliver(message.type, {
+      token,
+      notification: { title, body },
+      data: stringifyData(message.type, message.data),
+      apns: { payload: { aps } },
+      android: {
+        notification: {
+          channelId: message.androidChannelId ?? 'allowance',
+          ...(message.threadId ? { tag: message.threadId } : {}),
         },
-      });
-    } catch (err) {
-      this.logger.warn(
-        `Failed to send ${message.type} push: ${(err as Error).message}`,
-      );
-    }
+      },
+    });
   }
 
   /**
@@ -269,33 +276,27 @@ export class PushService implements OnModuleInit {
       // Watch tokens are raw APNs tokens, not FCM ones, and the watch shows
       // no chat messages.
       if (doc.platform === 'apns-watch') continue;
-      try {
-        await getMessaging().send({
-          token: doc.token,
-          notification: {
-            title: message.senderName || 'New message',
-            body: message.content || 'You have a new message',
-          },
-          data,
-          apns: {
-            headers: { 'apns-priority': '10' },
-            payload: {
-              // firebase-admin writes these as `content-available: 1` and
-              // `thread-id`.
-              aps: {
-                contentAvailable: true,
-                sound: 'default',
-                threadId: message.roomId,
-              },
+      await this.deliver('chat', {
+        token: doc.token,
+        notification: {
+          title: message.senderName || 'New message',
+          body: message.content || 'You have a new message',
+        },
+        data,
+        apns: {
+          headers: { 'apns-priority': '10' },
+          payload: {
+            // firebase-admin writes these as `content-available: 1` and
+            // `thread-id`.
+            aps: {
+              contentAvailable: true,
+              sound: 'default',
+              threadId: message.roomId,
             },
           },
-          android: { priority: 'high' },
-        });
-      } catch (err) {
-        this.logger.warn(
-          `Failed to send chat push to ${doc.token}: ${(err as Error).message}`,
-        );
-      }
+        },
+        android: { priority: 'high' },
+      });
     }
   }
 

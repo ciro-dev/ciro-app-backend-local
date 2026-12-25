@@ -10,6 +10,10 @@ import {
   AuthSession,
   AuthSessionDocument,
 } from '../src/modules/auth/schemas/auth-session.schema';
+import {
+  DeviceToken,
+  DeviceTokenDocument,
+} from '../src/modules/notifications/device-token.schema';
 import { RedisModule } from '../src/modules/redis/redis.module';
 import { User, UserDocument } from '../src/modules/users/schemas/user.schema';
 import { removePasswords } from '../src/scripts/remove-passwords';
@@ -18,7 +22,7 @@ import { createUser } from './helpers/users';
 
 const DEV_CODE = '123456'; // SMS_PROVIDER=none
 
-/** Release review items S2, S3 and S4: what a person without an account can do. */
+/** Release review items S2, S3, S4 and S14: who gets into an account, and who gets its notifications. */
 describe('Login (e2e)', () => {
   let t: TestApp;
 
@@ -89,6 +93,22 @@ describe('Login (e2e)', () => {
     await post('/auth/verify-otp', { phoneNumber, code: DEV_CODE }).expect(400);
 
     expect(await t.redis.get(key)).toBe('untouched');
+  });
+
+  // S14: the notifications of the first person kept coming to this phone.
+  it('links a phone only to the last person who logged in on it', async () => {
+    const first = await createUser(t.app, 'First');
+    const second = await createUser(t.app, 'Second');
+    for (const user of [first, second, second]) {
+      await post('/auth/device-token', { token: 'phone', platform: 'fcm' })
+        .set(user.auth)
+        .expect(204);
+    }
+
+    const links = await t.app
+      .get<Model<DeviceTokenDocument>>(getModelToken(DeviceToken.name))
+      .find({ token: 'phone' });
+    expect(links.map((link) => link.userId.toString())).toEqual([second.id]);
   });
 
   describe('remove-passwords script', () => {
