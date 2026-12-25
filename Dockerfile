@@ -1,4 +1,4 @@
-FROM node:20-bookworm-slim AS builder
+FROM node:24-bookworm-slim AS builder
 
 RUN apt-get update && \
     apt-get install -y python3 make g++ && \
@@ -12,17 +12,18 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-FROM node:20-bookworm-slim AS dependencies
+FROM node:24-bookworm-slim AS dependencies
 
 WORKDIR /app
 
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-FROM node:20-bookworm-slim AS runner
+FROM node:24-bookworm-slim AS runner
 
+# ffmpeg reads and remuxes uploaded reels (reel-video.ts).
 RUN apt-get update && \
-    apt-get install -y curl && \
+    apt-get install -y --no-install-recommends ca-certificates curl ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

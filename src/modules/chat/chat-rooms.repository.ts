@@ -28,7 +28,7 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
     const participants = [new Types.ObjectId(userA), new Types.ObjectId(userB)];
     return this.chatRoomModel
       .findOne({
-        type: 'PRIVATE',
+        type: ChatRoomType.PRIVATE,
         participants: { $all: participants, $size: 2 },
       })
       .exec();

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { randomUUID } from 'crypto';
+import { randomUUID, type UUID } from 'crypto';
 import { Model, Types, UpdateQuery } from 'mongoose';
 import { CreateCiroFuelTransactionDto } from './dto/create-ciro-fuel-transaction.dto';
 import {
@@ -162,7 +162,7 @@ export class CiroFuelTransactionsRepository {
     // both acquire the same fresh lease.
     return this.ciroFuelTransactionsModel
       .findOneAndUpdate(
-        { _id: id, ...claimableFilter(staleBefore) },
+        { _id: id as UUID, ...claimableFilter(staleBefore) },
         {
           $set: {
             status: TransactionStatus.PROCESSING,
@@ -342,7 +342,7 @@ export class CiroFuelTransactionsRepository {
     return this.ciroFuelTransactionsModel
       .findOneAndUpdate(
         {
-          _id: id,
+          _id: id as UUID,
           status: TransactionStatus.PROCESSING,
           paymentAttempt: attempt,
         },

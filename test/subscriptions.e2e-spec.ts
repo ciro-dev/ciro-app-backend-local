@@ -429,7 +429,7 @@ describe('Subscriptions (e2e)', () => {
 
     it('refuses a type other than pack or monthly', async () => {
       await expect(
-        products.create({ ...product, type: 'yearly' }),
+        products.create({ ...product, type: 'yearly' as 'pack' }),
       ).rejects.toThrow(/not a valid enum value/);
     });
 

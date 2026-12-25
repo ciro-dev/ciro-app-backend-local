@@ -5,7 +5,8 @@
   "testRegex": ".e2e-spec.ts$",
   "transform": {
     "[/\\\\]node_modules[/\\\\]@nestjs[/\\\\]mapped-types[/\\\\].+\\.js$": "<rootDir>/esm-transformer.js",
+    "[/\\\\]mongodb[/\\\\]lib[/\\\\]runtime_adapters\\.js$": "<rootDir>/esm-transformer.js",
     "^.+\\.(t|j)s$": "ts-jest"
   },
-  "transformIgnorePatterns": ["/node_modules/(?!@nestjs/mapped-types/)"]
+  "transformIgnorePatterns": ["/node_modules/(?!.*(@nestjs/mapped-types/|mongodb/lib/runtime_adapters))"]
 }

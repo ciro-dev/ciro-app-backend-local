@@ -27,7 +27,11 @@ export class CardsRepository extends BaseRepository<CardDocument> {
       .exec();
   }
 
-  findByRef(provider: string, cardRef: string, session?: ClientSession) {
+  findByRef(
+    provider: Card['provider'],
+    cardRef: string,
+    session?: ClientSession,
+  ) {
     return this.model
       .findOne({ provider, cardRef })
       .session(session ?? null)

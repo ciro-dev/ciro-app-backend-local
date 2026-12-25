@@ -1,14 +1,14 @@
-import * as admin from 'firebase-admin';
 import { PushService, stringifyData } from './push.service';
 import type { DeviceTokensRepository } from './device-tokens.repository';
 
-jest.mock('firebase-admin', () => {
-  const send = jest.fn().mockResolvedValue('id');
-  return { apps: [{}], messaging: () => ({ send }), __send: send };
-});
+const mockSend = jest.fn().mockResolvedValue('id');
+jest.mock('firebase-admin/app', () => ({ getApps: () => [{}] }));
+jest.mock('firebase-admin/messaging', () => ({
+  getMessaging: () => ({ send: mockSend }),
+}));
 
 describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => {
-  const send = (admin as unknown as { __send: jest.Mock }).__send;
+  const send = mockSend;
   const repo = {
     getTokens: jest.fn().mockResolvedValue([
       { token: 'android-1', platform: 'fcm', locale: 'en' },

@@ -1,5 +1,11 @@
 import { Injectable, OnModuleInit, Logger, Optional } from '@nestjs/common';
-import * as admin from 'firebase-admin';
+import {
+  cert,
+  getApps,
+  initializeApp,
+  type ServiceAccount,
+} from 'firebase-admin/app';
+import { getMessaging } from 'firebase-admin/messaging';
 import { DeviceTokensRepository } from './device-tokens.repository';
 import { ApnsWatchClient } from './apns-watch.client';
 import type { PushLocale } from './device-token.schema';
@@ -76,11 +82,9 @@ export class PushService implements OnModuleInit {
       );
       return;
     }
-    if (admin.apps.length > 0) return;
-    admin.initializeApp({
-      credential: admin.credential.cert(
-        JSON.parse(serviceAccountJson) as admin.ServiceAccount,
-      ),
+    if (getApps().length > 0) return;
+    initializeApp({
+      credential: cert(JSON.parse(serviceAccountJson) as ServiceAccount),
     });
     this.logger.log('Firebase Admin initialised');
   }
@@ -89,9 +93,9 @@ export class PushService implements OnModuleInit {
     deviceToken: string,
     payload: { title: string; body: string; data?: Record<string, string> },
   ): Promise<void> {
-    if (admin.apps.length === 0) return;
+    if (getApps().length === 0) return;
     try {
-      await admin.messaging().send({
+      await getMessaging().send({
         token: deviceToken,
         notification: { title: payload.title, body: payload.body },
         data: payload.data ?? {},
@@ -201,13 +205,13 @@ export class PushService implements OnModuleInit {
     message: PushMessage,
     locale: PushLocale,
   ): Promise<void> {
-    if (admin.apps.length === 0) return;
+    if (getApps().length === 0) return;
     try {
       const { title, body } = message.render(locale);
       const aps: Record<string, unknown> = { sound: 'default' };
       if (message.apnsCategory) aps.category = message.apnsCategory;
       if (message.threadId) aps['thread-id'] = message.threadId;
-      await admin.messaging().send({
+      await getMessaging().send({
         token,
         notification: { title, body },
         data: stringifyData(message.type, message.data),
@@ -252,7 +256,7 @@ export class PushService implements OnModuleInit {
       clientMessageId?: string;
     },
   ): Promise<void> {
-    if (admin.apps.length === 0) return;
+    if (getApps().length === 0) return;
     if (!(await this.isPushEnabled(userId, 'messages'))) return;
     const data: Record<string, string> = {
       roomId: message.roomId,
@@ -266,7 +270,7 @@ export class PushService implements OnModuleInit {
       // no chat messages.
       if (doc.platform === 'apns-watch') continue;
       try {
-        await admin.messaging().send({
+        await getMessaging().send({
           token: doc.token,
           notification: {
             title: message.senderName || 'New message',

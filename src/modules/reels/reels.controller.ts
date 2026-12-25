@@ -15,19 +15,18 @@ import {
 } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { basename, dirname, extname, join } from 'path';
+import { extname } from 'path';
 import { mkdirSync } from 'fs';
-import { unlink, open } from 'fs/promises';
+import { unlink } from 'fs/promises';
 import { randomUUID } from 'crypto';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
-import { parseFile } from 'music-metadata';
-import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
-
-const execFileAsync = promisify(execFile);
-const FFMPEG_BIN = ffmpegInstaller.path;
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { ReelsService } from './reels.service';
+import {
+  remuxFaststart,
+  videoContainerOf,
+  videoDurationSeconds,
+  type VideoContainer,
+} from './reel-video';
 import {
   CommentsQueryDto,
   FeedQueryDto,
@@ -162,8 +161,9 @@ export class ReelsController {
       throw new BadRequestException('A video file is required');
     }
 
+    let container: VideoContainer;
     try {
-      await this.assertWithinDurationCap(videoFile.path);
+      container = await this.checkVideo(videoFile.path);
     } catch (err) {
       // FR-060: no partial/phantom reel on any upload failure.
       await this.cleanupFiles([videoFile, thumbnailFile]);
@@ -173,7 +173,14 @@ export class ReelsController {
     // Defense-in-depth for playback latency: guarantee the served MP4 has its
     // moov atom at the front (+faststart) even if the client skipped its own
     // normalize pass. Best-effort — falls back to the original file on failure.
-    const videoFilename = await this.remuxFaststart(videoFile.path);
+    const videoFilename = await remuxFaststart(videoFile.path, container).catch(
+      (err: Error) => {
+        this.logger.warn(
+          `faststart remux failed for ${videoFile.path}: ${err.message} — serving original`,
+        );
+        return videoFile.filename;
+      },
+    );
 
     return this.reelsService.createReel({
       creatorId: req.user.userId,
@@ -266,27 +273,15 @@ export class ReelsController {
 
   /**
    * FR-060a: server-side duration enforcement (never trust the client alone).
-   *
-   * Reads the MP4/MOV `moov`→`mvhd` atom directly (pure JS, no ffmpeg). This
-   * is robust for *any* valid video — critically including video-only clips
-   * (e.g. a muted screen recording), which `music-metadata` (an audio-focused
-   * library) reports as `duration: undefined`, wrongly rejecting a perfectly
-   * good upload. `music-metadata@7.x` remains a fallback for non-MP4 containers
-   * (e.g. WebM) and the `.wav` fixtures used by the e2e suite.
+   * Also refuses a file that is not really a video.
    */
-  private async assertWithinDurationCap(videoPath: string): Promise<void> {
-    let durationSeconds = await this.readMp4DurationSeconds(videoPath);
-
-    if (durationSeconds === undefined) {
-      try {
-        const meta = await parseFile(videoPath);
-        durationSeconds = meta.format.duration;
-      } catch {
-        // fall through to the undefined check below
-      }
+  private async checkVideo(videoPath: string): Promise<VideoContainer> {
+    const container = await videoContainerOf(videoPath);
+    if (!container) {
+      throw new BadRequestException('This file is not a supported video');
     }
-
-    if (durationSeconds === undefined || !Number.isFinite(durationSeconds)) {
+    const durationSeconds = await videoDurationSeconds(videoPath, container);
+    if (durationSeconds === undefined) {
       throw new BadRequestException('Could not read the video duration');
     }
     if (durationSeconds > MAX_DURATION_SECONDS) {
@@ -294,113 +289,7 @@ export class ReelsController {
         `Video exceeds the ${MAX_DURATION_SECONDS - 1}-second limit`,
       );
     }
-  }
-
-  /**
-   * Parse an ISO-BMFF (MP4/MOV) file's movie duration by walking top-level
-   * boxes to `moov`, then its child `mvhd`. Returns seconds, or `undefined`
-   * if the file isn't ISO-BMFF or has no readable `mvhd` (caller falls back).
-   * Only small header/atom slices are read — never the whole file.
-   */
-  private async readMp4DurationSeconds(
-    videoPath: string,
-  ): Promise<number | undefined> {
-    let fh: Awaited<ReturnType<typeof open>> | undefined;
-    try {
-      fh = await open(videoPath, 'r');
-      const { size: fileSize } = await fh.stat();
-
-      // Read one box header at `offset`; returns its size/type/payload offset.
-      const readBox = async (offset: number, end: number) => {
-        if (offset + 8 > end) return null;
-        const header = Buffer.alloc(8);
-        await fh!.read(header, 0, 8, offset);
-        let size = header.readUInt32BE(0);
-        const type = header.toString('latin1', 4, 8);
-        let headerSize = 8;
-        if (size === 1) {
-          const large = Buffer.alloc(8);
-          await fh!.read(large, 0, 8, offset + 8);
-          size = large.readUInt32BE(0) * 2 ** 32 + large.readUInt32BE(4);
-          headerSize = 16;
-        } else if (size === 0) {
-          size = end - offset; // extends to EOF
-        }
-        if (size < headerSize) return null;
-        return { size, type, payloadOffset: offset + headerSize };
-      };
-
-      const findMvhd = async (
-        start: number,
-        end: number,
-      ): Promise<number | undefined> => {
-        let offset = start;
-        while (offset < end) {
-          const box = await readBox(offset, end);
-          if (!box) break;
-          if (box.type === 'mvhd') {
-            const buf = Buffer.alloc(32);
-            await fh!.read(buf, 0, 32, box.payloadOffset);
-            const version = buf.readUInt8(0);
-            const timescale =
-              version === 1 ? buf.readUInt32BE(20) : buf.readUInt32BE(12);
-            const duration =
-              version === 1
-                ? buf.readUInt32BE(24) * 2 ** 32 + buf.readUInt32BE(28)
-                : buf.readUInt32BE(16);
-            return timescale > 0 ? duration / timescale : undefined;
-          }
-          if (box.type === 'moov') {
-            const found = await findMvhd(box.payloadOffset, offset + box.size);
-            if (found !== undefined) return found;
-          }
-          offset += box.size;
-        }
-        return undefined;
-      };
-
-      return await findMvhd(0, fileSize);
-    } catch {
-      return undefined;
-    } finally {
-      await fh?.close();
-    }
-  }
-
-  /**
-   * Stream-copy remux that relocates the MP4 `moov` atom to the front of the
-   * file (`+faststart`). A moov-at-end file forces a progressively-downloading
-   * player to fetch the whole file before it can start decoding, which shows
-   * up as heavy stutter on the *first* playback that vanishes once cached.
-   *
-   * The Flutter client already re-encodes with `+faststart`, so this is
-   * defense-in-depth for any path that skips that (an older build, a direct
-   * API call). `-c copy` means no re-encode — sub-second and lossless. Fully
-   * best-effort: on any failure we keep and serve the original file rather
-   * than fail the upload. Returns the filename to serve (new or original).
-   */
-  private async remuxFaststart(inputPath: string): Promise<string> {
-    const outputPath = join(dirname(inputPath), `${randomUUID()}.mp4`);
-    try {
-      await execFileAsync(FFMPEG_BIN, [
-        '-i',
-        inputPath,
-        '-c',
-        'copy',
-        '-movflags',
-        '+faststart',
-        '-y',
-        outputPath,
-      ]);
-      await unlink(inputPath).catch(() => undefined);
-      return basename(outputPath);
-    } catch (err) {
-      this.logger.warn(
-        `faststart remux failed for ${inputPath}: ${(err as Error).message} — serving original`,
-      );
-      await unlink(outputPath).catch(() => undefined);
-      return basename(inputPath);
-    }
+    return container;
   }
 
   private async cleanupFiles(

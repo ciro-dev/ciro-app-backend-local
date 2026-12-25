@@ -140,8 +140,8 @@ export class AuthSessionsRepository implements OnModuleInit {
   ): Promise<string[]> {
     const filter = {
       userId: new Types.ObjectId(userId),
-      deviceType: 'watch',
-      status: 'active',
+      deviceType: 'watch' as const,
+      status: 'active' as const,
     };
     // Read the ids first, then revoke with the same filter as before, so a
     // session created in between is still revoked (it has no sockets yet).
@@ -206,8 +206,8 @@ export class AuthSessionsRepository implements OnModuleInit {
   ): Promise<string[]> {
     const filter = {
       userId: new Types.ObjectId(userId),
-      deviceType: 'phone',
-      status: 'active',
+      deviceType: 'phone' as const,
+      status: 'active' as const,
       ...(keepSessionId && Types.ObjectId.isValid(keepSessionId)
         ? { _id: { $ne: new Types.ObjectId(keepSessionId) } }
         : {}),

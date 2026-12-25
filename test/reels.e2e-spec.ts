@@ -23,36 +23,32 @@ import { REELS_MODERATION_QUEUE } from '../src/modules/reels/reels-moderation.pr
 import {
   NotificationEvent,
   NotificationEventDocument,
+  NotificationEventType,
 } from '../src/modules/reels/schemas/notification-event.schema';
 import {
   Follow,
   FollowDocument,
 } from '../src/modules/reels/schemas/follow.schema';
 
-/** A minimal, real, parseable WAV buffer — lets FR-060a's server-side
- * duration check run against a genuine container without needing ffmpeg in
- * the test environment. Attached with a `.wav` filename (`music-metadata`
- * dispatches by extension) but `contentType: 'video/mp4'` so Multer's
- * declared-mimetype `fileFilter` accepts it as a video upload. */
+/** One MP4 box: its size, its type, its content. */
+function mp4Box(type: string, content: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(8 + content.length, 0);
+  header.write(type, 4, 'latin1');
+  return Buffer.concat([header, content]);
+}
+
+/** The smallest MP4 that passes FR-060a's server-side checks: a file type box
+ * and a movie header with the duration, no pictures. ffmpeg cannot remux it,
+ * so the upload keeps the original file. */
 function makeTestVideoBuffer(durationSeconds: number): Buffer {
-  const sampleRate = 8000;
-  const blockAlign = 2; // mono, 16-bit
-  const dataSize = Math.round(durationSeconds * sampleRate) * blockAlign;
-  const buffer = Buffer.alloc(44 + dataSize);
-  buffer.write('RIFF', 0);
-  buffer.writeUInt32LE(36 + dataSize, 4);
-  buffer.write('WAVE', 8);
-  buffer.write('fmt ', 12);
-  buffer.writeUInt32LE(16, 16);
-  buffer.writeUInt16LE(1, 20);
-  buffer.writeUInt16LE(1, 22);
-  buffer.writeUInt32LE(sampleRate, 24);
-  buffer.writeUInt32LE(sampleRate * blockAlign, 28);
-  buffer.writeUInt16LE(blockAlign, 32);
-  buffer.writeUInt16LE(16, 34);
-  buffer.write('data', 36);
-  buffer.writeUInt32LE(dataSize, 40);
-  return buffer;
+  const movieHeader = Buffer.alloc(100);
+  movieHeader.writeUInt32BE(1000, 12); // units per second
+  movieHeader.writeUInt32BE(Math.round(durationSeconds * 1000), 16);
+  return Buffer.concat([
+    mp4Box('ftyp', Buffer.from('isom\0\0\x02\0isommp42', 'latin1')),
+    mp4Box('moov', mp4Box('mvhd', movieHeader)),
+  ]);
 }
 
 interface FeedBody {
@@ -1393,7 +1389,7 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${uploaderToken}`)
         .field('description', 'hello world #v3test feat. @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'clean.wav',
+          filename: 'clean.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1429,7 +1425,7 @@ describe('Reels module (e2e)', () => {
       // see reels-db.repository.ts's `toObjectId()` — so this follows suit).
       const mentionEvents = await notificationEventModel
         .find({
-          type: 'reelMention',
+          type: NotificationEventType.REEL_MENTION,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: lina!._id,
         })
@@ -1500,7 +1496,7 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${uploaderToken}`)
         .field('description', 'flagged upload nsfw-test feat. @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'clean3.wav',
+          filename: 'clean3.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1524,7 +1520,7 @@ describe('Reels module (e2e)', () => {
       const lina = await userModel.findOne({ ciroId: 'lina_k' }).exec();
       const mentionEvents = await notificationEventModel
         .find({
-          type: 'reelMention',
+          type: NotificationEventType.REEL_MENTION,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: lina!._id,
         })
@@ -1533,7 +1529,7 @@ describe('Reels module (e2e)', () => {
 
       const rejectionEvents = await notificationEventModel
         .find({
-          type: 'reelRejected',
+          type: NotificationEventType.REEL_REJECTED,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: new mongoose.Types.ObjectId(uploaderId),
         })
@@ -1550,7 +1546,7 @@ describe('Reels module (e2e)', () => {
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
         .attach('video', makeTestVideoBuffer(90), {
-          filename: 'too-long.wav',
+          filename: 'too-long.mp4',
           contentType: 'video/mp4',
         })
         .expect(400);
@@ -1578,7 +1574,7 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${uploaderToken}`)
         .field('description', 'shout out @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'clean2.wav',
+          filename: 'clean2.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1595,7 +1591,7 @@ describe('Reels module (e2e)', () => {
 
       const mentionEvents = await notificationEventModel
         .find({
-          type: 'reelMention',
+          type: NotificationEventType.REEL_MENTION,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: lina!._id,
         })
@@ -1618,7 +1614,7 @@ describe('Reels module (e2e)', () => {
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'to-delete.wav',
+          filename: 'to-delete.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1653,7 +1649,7 @@ describe('Reels module (e2e)', () => {
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'not-yours.wav',
+          filename: 'not-yours.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);

@@ -8,7 +8,11 @@ import {
   UserSettingsReader,
 } from '../users/settings/user-settings.reader';
 import { Reel, ReelDocument, ReelStatus } from './schemas/reel.schema';
-import { ReelReport, ReelReportDocument } from './schemas/reel-report.schema';
+import {
+  ReelReport,
+  ReelReportDocument,
+  ReelReportReason,
+} from './schemas/reel-report.schema';
 import { ReelRepost, ReelRepostDocument } from './schemas/reel-repost.schema';
 import {
   NotificationEvent,
@@ -1606,7 +1610,7 @@ export class ReelsDbRepository implements ReelsRepository {
       await this.reportModel.create({
         videoId,
         reporterId: userId,
-        reason,
+        reason: reason as ReelReportReason,
         // Only `other` carries a custom reason (data-model.md v4: "absent otherwise").
         customReason: reason === 'other' ? customReason : undefined,
       });
