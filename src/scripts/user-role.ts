@@ -33,7 +33,15 @@ export async function setUserRole(
   if (!role || !phoneNumber) {
     throw new Error('Usage: user-role.js <grant|remove> <phone number>');
   }
-  if (role === UserRole.SUPER_ADMIN && (smsProvider ?? 'none') === 'none') {
+    // ADMIN_WITHOUT_SMS allows it on the dev server only.
+  const devAdmin =
+    process.env.NODE_ENV === 'staging' &&
+    process.env.ADMIN_WITHOUT_SMS === 'true';
+  if (
+    !devAdmin &&
+    role === UserRole.SUPER_ADMIN &&
+    (smsProvider ?? 'none') === 'none'
+  ) {
     throw new Error(
       'Refused: SMS_PROVIDER is none, so every login code here is 123456 and anyone could log in as this user',
     );
