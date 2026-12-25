@@ -54,7 +54,7 @@ services:
     restart: unless-stopped
     # A replica set of one: the wallet needs transactions.
     command: [mongod, --replSet, rs0, --keyFile, /keyfile/key, --bind_ip_all, --wiredTigerCacheSizeGB, '0.5']
-    ports: ['127.0.0.1:27017:27017']
+    ports: ['2701٨:27017']
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?}
