@@ -132,6 +132,7 @@ describe('TranslationManagerService: options and voice', () => {
       onTranslationUnavailable,
       onCreditsLow: jest.fn(),
       onCreditsExhausted: jest.fn(),
+      onTranslatedRooms: jest.fn(),
     });
   });
   afterEach(async () => {

@@ -32,6 +32,7 @@ describe('TranslationGateway', () => {
     translationManagerService = {
       setEventHandler: jest.fn(),
       subscribe: jest.fn(),
+      translatedRooms: jest.fn().mockReturnValue([]),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -79,6 +80,7 @@ describe('TranslationGateway', () => {
         id: 'sock-3',
         data: { user: { userId: 'listener-1', phoneNumber: '+123' } },
         join: jest.fn(),
+        emit: jest.fn(),
         disconnect: jest.fn(),
       } as unknown as AuthenticatedSocket;
 
@@ -92,6 +94,32 @@ describe('TranslationGateway', () => {
       expect(socket.join).toHaveBeenCalledWith('user:listener-1');
       expect(jwtService.verifyAsync).not.toHaveBeenCalled();
     });
+
+    it.each([[['room-1']], [[]]])(
+      'tells a new socket where the voice of its user is translated: %j',
+      async (roomIds) => {
+        (
+          translationManagerService.translatedRooms as jest.Mock
+        ).mockReturnValue(roomIds);
+        const socket = {
+          id: 'sock-5',
+          data: { user: { userId: 'speaker-1', phoneNumber: '+123' } },
+          join: jest.fn(),
+          emit: jest.fn(),
+          disconnect: jest.fn(),
+        } as unknown as AuthenticatedSocket;
+
+        await gateway.handleConnection(socket);
+
+        expect(translationManagerService.translatedRooms).toHaveBeenCalledWith(
+          'speaker-1',
+        );
+        expect(socket.emit).toHaveBeenCalledWith(
+          'translation:translatedRooms',
+          { roomIds },
+        );
+      },
+    );
 
     it('disconnects a socket that has no authenticated user', async () => {
       const socket = {
@@ -294,6 +322,16 @@ describe('TranslationGateway', () => {
       await gateway.handleDisconnect(current);
       expect(unsubscribe).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('tells the speaker when their voice is translated', () => {
+    gateway.onTranslatedRooms('speaker-1', ['room-1']);
+
+    expect(mockServer.to).toHaveBeenCalledWith('user:speaker-1');
+    expect(mockServer.emit).toHaveBeenCalledWith(
+      'translation:translatedRooms',
+      { roomIds: ['room-1'] },
+    );
   });
 
   describe('onTranslationUnavailable', () => {

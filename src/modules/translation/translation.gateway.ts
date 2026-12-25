@@ -116,6 +116,12 @@ export class TranslationGateway
       if (!user) throw new Error('Unauthenticated socket');
       client.user = user;
       await client.join(`user:${client.user.userId}`);
+      // Also when it is empty: a translation can end while the app is offline.
+      client.emit('translation:translatedRooms', {
+        roomIds: this.translationManagerService.translatedRooms(
+          client.user.userId,
+        ),
+      });
 
       this.logger.log(
         `[WS CONNECTED] User: ${client.user.userId} | Socket: ${client.id}`,
@@ -321,5 +327,12 @@ export class TranslationGateway
   /** FR-023/FR-024/SC-012: relays the exhaustion/branch-close notification to the listener. */
   onCreditsExhausted(listenerId: string, event: CreditsExhaustedEvent): void {
     this.server.to(`user:${listenerId}`).emit('credits_exhausted', event);
+  }
+
+  /** Tells the speaker in which calls their voice is being translated. */
+  onTranslatedRooms(speakerId: string, roomIds: string[]): void {
+    this.server
+      .to(`user:${speakerId}`)
+      .emit('translation:translatedRooms', { roomIds });
   }
 }
