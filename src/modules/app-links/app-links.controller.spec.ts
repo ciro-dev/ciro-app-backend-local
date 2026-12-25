@@ -42,9 +42,9 @@ describe('App links', () => {
   const get = (path: string) => request(app.getHttpServer()).get(path);
 
   describe('profileLinkFor', () => {
-    it('uses cirochat.com by default', () => {
+    it('uses ciro.app by default', () => {
       expect(profileLinkFor('user1', 'ahmed_m')).toMatch(
-        /^https:\/\/cirochat\.com\/u\/ahmed_m\/[0-9a-f]{10}$/,
+        /^https:\/\/ciro\.app\/u\/ahmed_m\/[0-9a-f]{10}$/,
       );
     });
 

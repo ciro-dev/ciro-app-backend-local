@@ -116,13 +116,13 @@ Run these on your own computer, not on the server, and replace the domain and `<
 
 | Command | Expected |
 |---|---|
-| `curl -i https://api.cirochat.com/health` | 200 |
+| `curl -i https://api.ciro.app/health` | 200 |
 | `curl -m 5 http://<server ip>:3008/health` | No connection |
 | `nc -vz -w 5 <server ip> 27018` | No connection |
 | `curl -I http://<server ip>/ciro-chat-backend/.env` | 403 or 404. If it is 200, everybody can read your secrets: close it and change all of them. |
-| `curl -I https://api.cirochat.com/.env` | 404 |
-| `curl -i -X POST https://api.cirochat.com/auth/register` | 404 |
-| `curl -i -H 'x-admin-key: x' https://api.cirochat.com/api/reels/moderation/hidden`, from an address that is not yours | 404 |
+| `curl -I https://api.ciro.app/.env` | 404 |
+| `curl -i -X POST https://api.ciro.app/auth/register` | 404 |
+| `curl -i -H 'x-admin-key: x' https://api.ciro.app/api/reels/moderation/hidden`, from an address that is not yours | 404 |
 
 ## Database
 

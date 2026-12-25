@@ -14,7 +14,7 @@ Nginx allows (see `deploy/nginx.conf.example`). `read -s` keeps the key out of
 the history of the terminal.
 
 ```bash
-API=https://cirochat.com
+API=https://api.ciro.app
 read -rs KEY    # paste ADMIN_API_KEY and press Enter
 ```
 

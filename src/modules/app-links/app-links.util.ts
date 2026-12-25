@@ -4,7 +4,7 @@ import { createHash } from 'crypto';
  * Settings of the links that open the CiroChat app. Read from the env on each
  * call, not at import: `.env` is loaded after this file is imported.
  */
-const DEFAULT_BASE_URL = 'https://cirochat.com';
+const DEFAULT_BASE_URL = 'https://ciro.app';
 /** `<Apple team ID>.<bundle ID>` of the iPhone app. */
 const DEFAULT_IOS_APP_ID = 'TY73VN2JFG.com.cirochat.zooz.chinaparts';
 const DEFAULT_ANDROID_PACKAGE_NAME = 'com.cirochat.app';
@@ -26,7 +26,7 @@ export function profileCodeFor(userId: string, ciroId: string): string {
 
 /**
  * The link a user's QR code holds, for example
- * `https://cirochat.com/u/ahmed_m/3f9a2b7c1d`. Changes with the ciroId.
+ * `https://ciro.app/u/ahmed_m/3f9a2b7c1d`. Changes with the ciroId.
  */
 export function profileLinkFor(userId: string, ciroId: string): string {
   const base = process.env.APP_LINK_BASE_URL || DEFAULT_BASE_URL;

@@ -25,10 +25,10 @@ map "$is_admin_address:$http_x_admin_key" $has_refused_key {
 server {
   listen 443 ssl;
   listen [::]:443 ssl;
-  server_name api.cirochat.com;
+  server_name api.ciro.app;
 
-  ssl_certificate     /etc/letsencrypt/live/api.cirochat.com/fullchain.pem;
-  ssl_certificate_key /etc/letsencrypt/live/api.cirochat.com/privkey.pem;
+  ssl_certificate     /etc/letsencrypt/live/api.ciro.app/fullchain.pem;
+  ssl_certificate_key /etc/letsencrypt/live/api.ciro.app/privkey.pem;
 
   # The biggest upload is a reel of 100 MB.
   client_max_body_size 110m;
@@ -64,6 +64,6 @@ server {
 server {
   listen 80;
   listen [::]:80;
-  server_name api.cirochat.com;
+  server_name api.ciro.app;
   return 301 https://$host$request_uri;
 }
