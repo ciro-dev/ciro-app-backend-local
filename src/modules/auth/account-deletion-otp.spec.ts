@@ -6,7 +6,7 @@ import {
   HttpException,
   NotFoundException,
 } from '@nestjs/common';
-import { AuthService } from './auth.service';
+import { AuthService, loginOtpKey } from './auth.service';
 import { UsersService } from '../users/users.service';
 import { AuthSessionsRepository } from './auth-sessions.repository';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
@@ -130,12 +130,13 @@ describe('AuthService account deletion', () => {
     });
 
     it('does not accept a login code of the same number', async () => {
-      stored.set(NUMBER, '123456');
+      const loginKey = loginOtpKey(NUMBER);
+      stored.set(loginKey, '123456');
 
       await expect(
         service.useAccountDeletionOtp(phone, '123456'),
       ).rejects.toBeInstanceOf(BadRequestException);
-      expect(stored.get(NUMBER)).toBe('123456');
+      expect(stored.get(loginKey)).toBe('123456');
     });
 
     it('answers 429 after 5 tries, also for the right code, and a new code does not reset the count', async () => {

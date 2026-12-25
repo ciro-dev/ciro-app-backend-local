@@ -20,11 +20,8 @@ import { DEFAULT_USER_NAME, UsersService } from '../users/users.service';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
-import { RegisterDto } from './dto/register.dto';
-import { LoginDto } from './dto/login.dto';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
-import * as bcrypt from 'bcrypt';
 import { AuthSessionsRepository } from './auth-sessions.repository';
 import {
   SessionDeviceType,
@@ -48,9 +45,12 @@ export interface PhoneChangeCaller {
   deviceType?: SessionDeviceType;
 }
 
+/** Login codes. The prefix keeps them apart from every other key in Redis. */
+export const loginOtpKey = (phoneNumber: string) => `otp:login:${phoneNumber}`;
+
 /**
- * Phone-change codes live under their own key, never the bare number a login
- * code uses, so a login code cannot move an account and the other way round.
+ * Phone-change codes live under their own key, never the one a login code
+ * uses, so a login code cannot move an account and the other way round.
  */
 const phoneChangeOtpKey = (userId: string, newPhoneNumber: string) =>
   `phone-change-otp:${userId}:${newPhoneNumber}`;
@@ -127,7 +127,7 @@ export class AuthService {
 
   async sendOtp(sendOtpDto: SendOtpDto): Promise<{ message: string }> {
     const { phoneNumber } = sendOtpDto;
-    await this.storeAndSendOtp(phoneNumber, phoneNumber);
+    await this.storeAndSendOtp(loginOtpKey(phoneNumber), phoneNumber);
     return { message: 'OTP sent successfully' };
   }
 
@@ -329,7 +329,7 @@ export class AuthService {
     // code is refused and a guess learns nothing.
     await this.limitOtpAttempts(otpAttemptsKey(phoneNumber));
 
-    const storedOtp = await this.redisClient.get(phoneNumber);
+    const storedOtp = await this.redisClient.get(loginOtpKey(phoneNumber));
     if (!storedOtp || storedOtp !== code) {
       throw new UnauthorizedException('Invalid or expired OTP');
     }
@@ -349,7 +349,10 @@ export class AuthService {
     }
 
     // Clear the OTP and its attempt count
-    await this.redisClient.del(phoneNumber, otpAttemptsKey(phoneNumber));
+    await this.redisClient.del(
+      loginOtpKey(phoneNumber),
+      otpAttemptsKey(phoneNumber),
+    );
 
     return this.generateAuthResponse(user);
   }
@@ -455,36 +458,6 @@ export class AuthService {
       throw reply?.[0] ?? new Error('Could not count the login code attempt');
     }
     return count;
-  }
-
-  async register(registerDto: RegisterDto) {
-    const { name, phoneNumber, email, password } = registerDto;
-
-    // Check if user already exists
-    if (phoneNumber) {
-      const existingPhone =
-        await this.usersService.findByPhoneNumber(phoneNumber);
-      if (existingPhone)
-        throw new ConflictException(
-          'User with this phone number already exists',
-        );
-    }
-    if (email) {
-      const existingEmail = await this.usersService.findByEmail(email);
-      if (existingEmail)
-        throw new ConflictException('User with this email already exists');
-    }
-
-    // usersService.create handles bcrypt hashing internally
-    const user = await this.usersService.create({
-      name,
-      phoneNumber,
-      email,
-      password,
-      isPhoneVerified: false,
-    });
-
-    return this.generateAuthResponse(user);
   }
 
   async refreshTokens(refreshTokenDto: RefreshTokenDto) {
@@ -684,31 +657,8 @@ export class AuthService {
     return { ...tokens, user: userObj };
   }
 
-  async login(loginDto: LoginDto) {
-    const { phoneNumber, email, password } = loginDto;
-
-    let user;
-    if (phoneNumber) {
-      user = await this.usersService.findByPhoneNumber(phoneNumber);
-    } else if (email) {
-      user = await this.usersService.findByEmail(email);
-    }
-
-    if (!user || !user.password) {
-      // If user registered with OTP only, they might not have a password
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-    if (!isPasswordValid) {
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    return this.generateAuthResponse(user);
-  }
-
   /**
-   * Tokens for a phone login (OTP, register, password login, legacy refresh).
+   * Tokens for a phone login (SMS code, legacy refresh).
    * Each login gets its own `phone` session, so logging in on a second phone
    * leaves the first one signed in. Without the sessions repository (older
    * test setups) it falls back to the single `user.refreshToken`.

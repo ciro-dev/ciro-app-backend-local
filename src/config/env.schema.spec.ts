@@ -16,7 +16,7 @@ const SMS = {
 };
 
 /** The names of the settings that stop the start; empty when it starts. */
-function problems(env: Record<string, string>): string[] {
+function problems(env: Record<string, string | undefined>): string[] {
   const { error } = envSchema.validate(env, {
     abortEarly: false,
     allowUnknown: true,
@@ -51,8 +51,9 @@ describe('envSchema', () => {
     });
 
     it('refuses a missing SMS provider', () => {
-      const { SMS_PROVIDER: _missing, ...rest } = production;
-      expect(problems(rest)).toContain('SMS_PROVIDER');
+      expect(problems({ ...production, SMS_PROVIDER: undefined })).toContain(
+        'SMS_PROVIDER',
+      );
     });
 
     it.each(['SMS_API_KEY', 'SMS_SENDER_ID'])('needs %s', (name) => {

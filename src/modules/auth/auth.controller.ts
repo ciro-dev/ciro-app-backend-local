@@ -13,8 +13,6 @@ import { AuthService } from './auth.service';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
-import { RegisterDto } from './dto/register.dto';
-import { LoginDto } from './dto/login.dto';
 import { RegisterDeviceTokenDto } from './dto/register-device-token.dto';
 import { CreateDeviceSessionDto } from './dto/create-device-session.dto';
 import { LogoutDto } from './dto/logout.dto';
@@ -46,17 +44,6 @@ export class AuthController {
     private readonly authService: AuthService,
     private readonly deviceTokensRepository: DeviceTokensRepository,
   ) {}
-
-  @Post('register')
-  async register(@Body() registerDto: RegisterDto) {
-    return this.authService.register(registerDto);
-  }
-
-  @HttpCode(HttpStatus.OK)
-  @Post('login')
-  async login(@Body() loginDto: LoginDto) {
-    return this.authService.login(loginDto);
-  }
 
   @HttpCode(HttpStatus.OK)
   @Post('send-otp')

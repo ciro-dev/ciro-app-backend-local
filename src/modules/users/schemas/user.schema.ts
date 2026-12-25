@@ -151,7 +151,12 @@ export class User {
   @Prop({ required: false }) // fallback
   email?: string;
 
-  @Prop({ required: false }) // fallback
+  /**
+   * Left over from password logins, which are gone (login is by SMS code).
+   * Nothing writes or reads it. `select: false` keeps an old value out of
+   * every response until `src/scripts/remove-passwords.ts` has removed it.
+   */
+  @Prop({ required: false, select: false })
   password?: string;
 
   @Prop({ default: false })

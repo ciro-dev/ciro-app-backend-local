@@ -13,7 +13,6 @@ import {
   UserDocument,
 } from './schemas/user.schema';
 import type { Types } from 'mongoose';
-import * as bcrypt from 'bcrypt';
 import { EditableProfileFields, UsersRepository } from './users.repository';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { UpdatePrivacyDto } from './dto/update-privacy.dto';
@@ -117,16 +116,10 @@ export class UsersService {
         );
       }
 
-      let hashedPassword;
-      if (createData.password) {
-        hashedPassword = await bcrypt.hash(createData.password, 10);
-      }
-
       return await this.usersRepository.createWith(
         {
           ciroId: await this.newCiroId(createData.name ?? ''),
           ...createData,
-          ...(hashedPassword && { password: hashedPassword }),
         },
         ({ _id }, session) =>
           this.subscriptions.grant(
@@ -157,10 +150,6 @@ export class UsersService {
 
   async findByPhoneNumber(phoneNumber: string): Promise<UserDocument | null> {
     return this.usersRepository.findByPhoneNumber(phoneNumber);
-  }
-
-  async findByEmail(email: string): Promise<UserDocument | null> {
-    return this.usersRepository.findOne({ email });
   }
 
   async findById(id: string): Promise<UserDocument | null> {

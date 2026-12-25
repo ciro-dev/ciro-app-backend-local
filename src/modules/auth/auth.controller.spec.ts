@@ -2,8 +2,6 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ThrottlerGuard } from '@nestjs/throttler';
 import { AuthController } from './auth.controller';
 import { AuthService } from './auth.service';
-import { RegisterDto } from './dto/register.dto';
-import { LoginDto } from './dto/login.dto';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
@@ -11,8 +9,6 @@ import { DeviceTokensRepository } from '../notifications/device-tokens.repositor
 describe('AuthController', () => {
   let controller: AuthController;
   let authService: {
-    register: jest.Mock;
-    login: jest.Mock;
     sendOtp: jest.Mock;
     verifyOtp: jest.Mock;
     logout: jest.Mock;
@@ -30,8 +26,6 @@ describe('AuthController', () => {
 
   beforeEach(async () => {
     authService = {
-      register: jest.fn().mockResolvedValue(mockAuthResponse),
-      login: jest.fn().mockResolvedValue(mockAuthResponse),
       sendOtp: jest
         .fn()
         .mockResolvedValue({ message: 'OTP sent successfully' }),
@@ -64,36 +58,6 @@ describe('AuthController', () => {
 
   it('should be defined', () => {
     expect(controller).toBeDefined();
-  });
-
-  describe('register', () => {
-    it('should call authService.register with correct DTO and return the result', async () => {
-      const dto: RegisterDto = {
-        name: 'John Doe',
-        phoneNumber: '+1234567890',
-        email: 'john@example.com',
-        password: 'password123',
-      };
-
-      const result = await controller.register(dto);
-
-      expect(authService.register).toHaveBeenCalledWith(dto);
-      expect(result).toEqual(mockAuthResponse);
-    });
-  });
-
-  describe('login', () => {
-    it('should call authService.login with correct DTO and return the result', async () => {
-      const dto: LoginDto = {
-        phoneNumber: '+1234567890',
-        password: 'password123',
-      };
-
-      const result = await controller.login(dto);
-
-      expect(authService.login).toHaveBeenCalledWith(dto);
-      expect(result).toEqual(mockAuthResponse);
-    });
   });
 
   describe('sendOtp', () => {

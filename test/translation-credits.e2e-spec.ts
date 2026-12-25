@@ -4,6 +4,7 @@ import { Types, type Model } from 'mongoose';
 import request from 'supertest';
 import { OpsAlertModule } from '../src/common/ops-alert/ops-alert.module';
 import { AuthModule } from '../src/modules/auth/auth.module';
+import { loginOtpKey } from '../src/modules/auth/auth.service';
 import { RedisModule } from '../src/modules/redis/redis.module';
 import {
   ServiceBalanceEntry,
@@ -159,7 +160,7 @@ describe('Translation credits (e2e)', () => {
   it('gives a new account 60 minutes, once', async () => {
     const phoneNumber = '+966511112222';
     const login = async () => {
-      await t.redis.set(phoneNumber, '123456');
+      await t.redis.set(loginOtpKey(phoneNumber), '123456');
       const response = await http()
         .post('/auth/verify-otp')
         .send({ phoneNumber, code: '123456' });
@@ -182,7 +183,7 @@ describe('Translation credits (e2e)', () => {
 
   it('creates no account without its minutes', async () => {
     const phoneNumber = '+966511113333';
-    await t.redis.set(phoneNumber, '123456');
+    await t.redis.set(loginOtpKey(phoneNumber), '123456');
     const grant = jest
       .spyOn(t.app.get(SubscriptionsService), 'grant')
       .mockRejectedValueOnce(new Error('failed'));

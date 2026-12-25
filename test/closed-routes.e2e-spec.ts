@@ -7,8 +7,9 @@ import {
 } from '@nestjs/common/constants';
 
 /**
- * Routes that were open without a login and are now removed (Payment task 1).
- * This lists every route the app registers, from AppModule's import graph,
+ * Routes that were open without a login and are now removed: payments
+ * (Payment task 1), and accounts with a password for any phone number
+ * (release review S2). This lists every route the app registers, from AppModule's import graph,
  * and checks that none of them answers these. It reads decorator metadata
  * only: nothing connects to MongoDB or Redis.
  */
@@ -17,6 +18,8 @@ const CLOSED_ROUTES: Array<[keyof typeof RequestMethod, string]> = [
   ['POST', '/payment/webhook'],
   ['GET', '/transactions'],
   ['POST', '/transactions'],
+  ['POST', '/auth/register'],
+  ['POST', '/auth/login'],
 ];
 
 // AppModule validates its environment when its file loads. Dummy values for
@@ -142,7 +145,7 @@ function answers(route: Route, method: string, path: string): boolean {
   return new RegExp(`^${pattern}/?$`, 'i').test(path);
 }
 
-describe('Routes closed by Payment task 1', () => {
+describe('Closed routes', () => {
   const savedEnv: Record<string, string | undefined> = {};
   let routes: Route[];
 

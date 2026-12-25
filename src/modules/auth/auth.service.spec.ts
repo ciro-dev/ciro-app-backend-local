@@ -5,16 +5,11 @@ import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import {
-  ConflictException,
   HttpException,
   HttpStatus,
   ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
-import * as bcrypt from 'bcrypt';
-
-// Mock bcrypt
-jest.mock('bcrypt');
 
 type MultiChain = { set: jest.Mock; incr: jest.Mock; exec: jest.Mock };
 
@@ -34,7 +29,6 @@ describe('AuthService', () => {
     name: 'John Doe',
     phoneNumber: '+1234567890',
     email: 'john@example.com',
-    password: 'hashedPassword',
     isPhoneVerified: true,
     save: jest.fn().mockResolvedValue(true),
     toObject: jest.fn().mockReturnValue({
@@ -48,7 +42,6 @@ describe('AuthService', () => {
   beforeEach(async () => {
     usersService = {
       findByPhoneNumber: jest.fn(),
-      findByEmail: jest.fn(),
       create: jest.fn(),
       updateRefreshToken: jest.fn(),
     };
@@ -124,106 +117,6 @@ describe('AuthService', () => {
     jest.clearAllMocks();
   });
 
-  describe('register', () => {
-    const registerDto = {
-      name: 'John Doe',
-      phoneNumber: '+1234567890',
-      email: 'john@example.com',
-      password: 'password123',
-    };
-
-    it('should successfully register a new user and return tokens', async () => {
-      usersService.findByPhoneNumber.mockResolvedValue(null);
-      usersService.findByEmail.mockResolvedValue(null);
-      usersService.create.mockResolvedValue(mockUser as any);
-
-      const result = await authService.register(registerDto);
-
-      expect(usersService.findByPhoneNumber).toHaveBeenCalledWith(
-        registerDto.phoneNumber,
-      );
-      expect(usersService.create).toHaveBeenCalled();
-      expect(jwtService.signAsync).toHaveBeenCalledTimes(2);
-      expect(result).toHaveProperty('accessToken');
-      expect(result).toHaveProperty('refreshToken');
-      expect(result.user).toEqual({
-        _id: 'user123',
-        name: 'John Doe',
-        phoneNumber: '+1234567890',
-        email: 'john@example.com',
-      });
-    });
-
-    it('should throw ConflictException if the phone number already exists', async () => {
-      usersService.findByPhoneNumber.mockResolvedValue(mockUser as any);
-
-      await expect(authService.register(registerDto)).rejects.toThrow(
-        ConflictException,
-      );
-      expect(usersService.create).not.toHaveBeenCalled();
-    });
-
-    it('should throw ConflictException if the email already exists', async () => {
-      usersService.findByPhoneNumber.mockResolvedValue(null);
-      usersService.findByEmail.mockResolvedValue(mockUser as any);
-
-      await expect(authService.register(registerDto)).rejects.toThrow(
-        ConflictException,
-      );
-      expect(usersService.create).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('login', () => {
-    const loginDto = {
-      phoneNumber: '+1234567890',
-      password: 'password123',
-    };
-
-    it('should successfully log in and return tokens with valid credentials', async () => {
-      usersService.findByPhoneNumber.mockResolvedValue(mockUser as any);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(true);
-
-      const result = await authService.login(loginDto);
-
-      expect(usersService.findByPhoneNumber).toHaveBeenCalledWith(
-        loginDto.phoneNumber,
-      );
-      expect(bcrypt.compare).toHaveBeenCalledWith(
-        loginDto.password,
-        mockUser.password,
-      );
-      expect(result).toHaveProperty('accessToken');
-      expect(result.user.name).toBe(mockUser.name);
-    });
-
-    it('should throw UnauthorizedException if the user is not found', async () => {
-      usersService.findByPhoneNumber.mockResolvedValue(null);
-
-      await expect(authService.login(loginDto)).rejects.toThrow(
-        UnauthorizedException,
-      );
-    });
-
-    it('should throw UnauthorizedException if the password does not match', async () => {
-      usersService.findByPhoneNumber.mockResolvedValue(mockUser as any);
-      (bcrypt.compare as jest.Mock).mockResolvedValue(false);
-
-      await expect(authService.login(loginDto)).rejects.toThrow(
-        UnauthorizedException,
-      );
-    });
-
-    it('should throw UnauthorizedException if user has no password', async () => {
-      const userNoPass = { ...mockUser, password: null };
-      usersService.findByPhoneNumber.mockResolvedValue(userNoPass as any);
-
-      await expect(authService.login(loginDto)).rejects.toThrow(
-        UnauthorizedException,
-      );
-    });
-  });
-
   describe('sendOtp', () => {
     it('should successfully send an OTP', async () => {
       redisClientMock.set.mockResolvedValue('OK');
@@ -238,7 +131,7 @@ describe('AuthService', () => {
       await authService.sendOtp({ phoneNumber: '+1234567890' });
 
       expect(redisClientMock.set).toHaveBeenCalledWith(
-        '+1234567890',
+        'otp:login:+1234567890',
         '123456',
         'EX',
         180,
@@ -285,7 +178,7 @@ describe('AuthService', () => {
       await expect(
         authService.sendOtp({ phoneNumber: '+1234567890' }),
       ).rejects.toThrow(ServiceUnavailableException);
-      expect(redisClientMock.del).toHaveBeenCalledWith('+1234567890');
+      expect(redisClientMock.del).toHaveBeenCalledWith('otp:login:+1234567890');
     });
   });
 
@@ -389,7 +282,7 @@ describe('AuthService', () => {
         await authService.verifyOtp({ phoneNumber, code: '123456' });
 
         expect(redisClientMock.del).toHaveBeenCalledWith(
-          phoneNumber,
+          `otp:login:${phoneNumber}`,
           attemptsKey,
         );
         expect(attemptCounts.has(attemptsKey)).toBe(false);
