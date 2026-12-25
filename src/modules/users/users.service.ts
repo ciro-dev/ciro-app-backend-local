@@ -204,14 +204,15 @@ export class UsersService {
     }
     if (dto.bio != null) set.bio = dto.bio.trim();
     if (dto.avatarUrl != null) {
-      // `setAvatar` deletes the file `avatarUrl` points at, so a user must
-      // never be able to point it at another user's upload.
+      // Never an address of the user's choice. Another website would see who
+      // opens the picture, and `setAvatar` deletes the file it points at,
+      // which must not be another user's upload.
       if (
-        dto.avatarUrl.startsWith(AVATAR_PUBLIC_PREFIX) &&
+        dto.avatarUrl !== '' &&
         dto.avatarUrl !== (await this.getMe(userId)).avatarUrl
       ) {
         throw new BadRequestException(
-          'avatarUrl must be your current avatar. Use POST /users/me/avatar to upload a new one.',
+          'avatarUrl must be empty or your current avatar. Use POST /users/me/avatar to upload a new one.',
         );
       }
       set.avatarUrl = dto.avatarUrl;

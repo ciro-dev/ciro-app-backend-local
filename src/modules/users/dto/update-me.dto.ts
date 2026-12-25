@@ -3,15 +3,10 @@ import {
   IsEnum,
   IsOptional,
   IsString,
-  IsUrl,
   MaxLength,
   MinLength,
-  ValidateIf,
 } from 'class-validator';
 import { UserLanguage } from '../schemas/user.schema';
-
-/** A file under the static `/uploads` folder; no `..`, one extension. */
-const UPLOAD_PATH_RE = /^\/uploads\/[A-Za-z0-9_\-/]+\.[A-Za-z0-9]+$/;
 
 /**
  * Body of `PUT /users/me`. Every field is optional; only the fields sent
@@ -32,19 +27,12 @@ export class UpdateMeDto {
   bio?: string;
 
   /**
-   * Send "" to remove the avatar. Accepts an absolute URL (`require_tld:
-   * false` allows local dev hosts) or a server upload path such as the
-   * `/uploads/avatars/<file>` that `POST /users/me/avatar` stores, so a
-   * profile read from `GET /users/me` can be sent back unchanged. The service
-   * rejects an uploaded avatar that is not the user's current one.
+   * Send "" to remove the avatar. The only other value the service accepts is
+   * the current one, so that a profile read from `GET /users/me` can be sent
+   * back unchanged. A new picture goes through `POST /users/me/avatar`.
    */
   @IsOptional()
   @IsString()
-  @ValidateIf(
-    (_: unknown, value: unknown) =>
-      value !== '' && !UPLOAD_PATH_RE.test(String(value)),
-  )
-  @IsUrl({ require_tld: false })
   avatarUrl?: string;
 
   @IsOptional()

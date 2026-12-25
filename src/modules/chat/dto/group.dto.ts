@@ -4,8 +4,8 @@ import {
   IsArray,
   ArrayMinSize,
   IsOptional,
-  IsUrl,
 } from 'class-validator';
+import { IsOwnUpload } from '../../../common/files/own-upload.decorator';
 
 export class CreateGroupDto {
   @IsString()
@@ -23,8 +23,21 @@ export class CreateGroupDto {
   @IsString({ each: true })
   participants: string[];
 
+  /** The `fileUrl` that `POST /chat/upload` returned. */
   @IsOptional()
-  @IsUrl()
+  @IsOwnUpload()
+  avatarUrl?: string;
+}
+
+/** Body of `PATCH /chat/group/:roomId`: only the fields sent are changed. */
+export class UpdateGroupDto {
+  @IsOptional()
+  @IsString()
+  name?: string;
+
+  /** The `fileUrl` that `POST /chat/upload` returned, or "" for no picture. */
+  @IsOptional()
+  @IsOwnUpload()
   avatarUrl?: string;
 }
 

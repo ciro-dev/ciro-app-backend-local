@@ -1,7 +1,9 @@
 import { ValidationPipe } from '@nestjs/common';
 import { NestExpressApplication } from '@nestjs/platform-express';
 import helmet from 'helmet';
+import type { ServerResponse } from 'http';
 import { join } from 'path';
+import { isMediaFile } from './common/files/upload-options';
 import { GlobalResponseInterceptor } from './common/interceptors/global-response.interceptor';
 import { GlobalExceptionFilter } from './common/filters/global-exception.filter';
 
@@ -22,11 +24,23 @@ export function configureApp(app: NestExpressApplication): void {
   // EdfaPay posts its callbacks as form data: Nest's urlencoded parser and
   // the routes' ProviderCallbackInterceptor (multipart) read them.
 
-  // Serve /uploads as a static folder so Flutter can fetch media via GET /uploads/<file>.
-  app.useStaticAssets(join(process.cwd(), 'uploads'), { prefix: '/uploads' });
-
-  // 1. Attack surface reduction (HTTP headers)
+  // 1. Attack surface reduction (HTTP headers). Before the static files, so
+  // that they get the headers too: `nosniff` stops a browser from opening an
+  // uploaded file as a web page.
   app.use(helmet());
+
+  // Serve /uploads as a static folder so Flutter can fetch media via GET /uploads/<file>.
+  app.useStaticAssets(join(process.cwd(), 'uploads'), {
+    prefix: '/uploads',
+    index: false,
+    setHeaders: (res: ServerResponse, path: string) => {
+      // The dashboards show these pictures from another address.
+      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      if (!isMediaFile(path)) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
+    },
+  });
 
   // 2. Strict CORS
   app.enableCors({

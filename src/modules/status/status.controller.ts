@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Controller,
   Get,
   HttpCode,
@@ -15,12 +14,13 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
-import { existsSync, mkdirSync } from 'fs';
-import { randomUUID } from 'crypto';
+import { existsSync } from 'fs';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import {
+  requireRealPicture,
+  uploadOptions,
+} from '../../common/files/upload-options';
 import { StatusService } from './status.service';
 import { CreateStatusDto } from './dto/create-status.dto';
 import { ReactStatusDto } from './dto/react-status.dto';
@@ -45,29 +45,14 @@ export class StatusController {
 
   @Post('upload')
   @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: (_req, _file, cb) => {
-          mkdirSync(STATUS_UPLOAD_DIR, { recursive: true });
-          cb(null, STATUS_UPLOAD_DIR);
-        },
-        filename: (_req, file, cb) => {
-          cb(null, `${randomUUID()}${extname(file.originalname)}`);
-        },
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        folder: STATUS_UPLOAD_DIR,
+        types: /^(image|audio|video)\/.+$/,
+        maxBytes: 20 * 1024 * 1024, // 20 MB hard cap
       }),
-      limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB hard cap
-      fileFilter: (_req, file, cb) => {
-        const allowed = /^(image|audio|video)\/.+$/;
-        if (allowed.test(file.mimetype)) {
-          cb(null, true);
-        } else {
-          cb(
-            new BadRequestException(`Unsupported file type: ${file.mimetype}`),
-            false,
-          );
-        }
-      },
-    }),
+    ),
   )
   async uploadStatus(
     @Request() req: AuthedRequest,
@@ -75,6 +60,7 @@ export class StatusController {
     @Res({ passthrough: true }) res: Response,
     @UploadedFile() file?: Express.Multer.File,
   ) {
+    if (file) await requireRealPicture(file);
     const { status, isNew } = await this.statusService.createStatus(
       req.user.userId,
       dto,

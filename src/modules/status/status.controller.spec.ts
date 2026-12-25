@@ -114,10 +114,10 @@ describe('StatusController', () => {
       const res = mockResponse();
       const dto = {
         clientStatusId: 'client-2',
-        contentType: StatusContentType.IMAGE,
+        contentType: StatusContentType.VIDEO,
         privacy: StatusPrivacy.PUBLIC,
       } as any;
-      const file = { filename: 'a.jpg' } as any;
+      const file = { filename: 'a.mp4', mimetype: 'video/mp4' } as any;
 
       await controller.uploadStatus(req, dto, res, file);
 

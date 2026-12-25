@@ -47,27 +47,38 @@ export function productionEnv(): Record<string, string> {
 }
 
 /**
+ * Takes an empty Redis database for one test server: 15, or a lower one when
+ * another test is using it.
+ */
+async function claimRedisDatabase(): Promise<{ redis: Redis; url: string }> {
+  const url = new URL(process.env.REDIS_URL || 'redis://localhost:6379');
+  for (let database = 15; database > 0; database--) {
+    url.pathname = `/${database}`;
+    const redis = new Redis(url.href);
+    const lock = await redis.set('server-test', process.pid, 'EX', 600, 'NX');
+    if (lock && (await redis.dbsize()) === 1) return { redis, url: url.href };
+    if (lock) await redis.del('server-test');
+    redis.disconnect();
+  }
+  throw new Error('This test needs an empty Redis database.');
+}
+
+/**
  * Starts the real server: the whole AppModule with the setup of main.ts.
  * It runs in an empty folder, so it neither reads the developer's `.env` nor
- * writes to `uploads`, and in Redis database 15, which it empties at the end.
+ * writes to `uploads`, and in an empty Redis database, which it empties again
+ * at the end.
  */
 export async function bootServer(
   env: Record<string, string>,
 ): Promise<TestServer> {
-  const url = new URL(process.env.REDIS_URL || 'redis://localhost:6379');
-  url.pathname = '/15';
-  const redis = new Redis(url.href);
-  if ((await redis.dbsize()) > 0) {
-    redis.disconnect();
-    throw new Error('Redis database 15 is in use. This test would empty it.');
-  }
-
+  const { redis, url } = await claimRedisDatabase();
   const replSet = await startReplSet();
   const before = { env: { ...process.env }, folder: process.cwd() };
   const folder = mkdtempSync(join(tmpdir(), 'ciro-server-'));
   process.chdir(folder);
   Object.assign(process.env, env, {
-    REDIS_URL: url.href,
+    REDIS_URL: url,
     MONGODB_URI: replSet.getUri('server'),
     MONGODB_URI_REPLICA: replSet.getUri('server'),
   });

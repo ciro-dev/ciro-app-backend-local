@@ -301,15 +301,18 @@ describe('UsersService', () => {
       });
     });
 
-    it("rejects another user's uploaded avatar, which a later upload would delete", async () => {
+    it.each([
+      // A later upload would delete it.
+      ["another user's uploaded avatar", '/uploads/avatars/theirs.jpg'],
+      // It would see who opens the picture.
+      ['a picture on another website', 'https://evil.example.test/me.jpg'],
+    ])('rejects %s', async (_name, avatarUrl) => {
       (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
         avatarUrl: '/uploads/avatars/mine.jpg',
       });
 
       await expect(
-        service.updateMe(new Types.ObjectId().toString(), {
-          avatarUrl: '/uploads/avatars/theirs.jpg',
-        }),
+        service.updateMe(new Types.ObjectId().toString(), { avatarUrl }),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(usersRepository.updateProfile).not.toHaveBeenCalled();
     });

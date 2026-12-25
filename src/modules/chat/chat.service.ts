@@ -13,6 +13,7 @@ import {
   CreateGroupDto,
   AddParticipantsDto,
   RemoveParticipantDto,
+  UpdateGroupDto,
 } from './dto/group.dto';
 import { CHAT_CONFIG } from './chat.config';
 import { chatFilePath } from './chat-media';
@@ -519,7 +520,7 @@ export class ChatService {
   async updateGroup(
     requesterPhoneNumber: string,
     roomId: string,
-    dto: { name?: string; avatarUrl?: string },
+    dto: UpdateGroupDto,
   ): Promise<ChatRoomDocument> {
     const room = await this.findGroupOrFail(roomId);
     this.assertIsAdmin(room, requesterPhoneNumber);

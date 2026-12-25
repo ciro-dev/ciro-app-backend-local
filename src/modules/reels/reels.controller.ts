@@ -15,11 +15,13 @@ import {
 } from '@nestjs/common';
 import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { extname } from 'path';
 import { mkdirSync } from 'fs';
 import { unlink } from 'fs/promises';
-import { randomUUID } from 'crypto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import {
+  requireRealPicture,
+  storedFileName,
+} from '../../common/files/upload-options';
 import { ReelsService } from './reels.service';
 import {
   remuxFaststart,
@@ -125,9 +127,7 @@ export class ReelsController {
             mkdirSync(dir, { recursive: true });
             cb(null, dir);
           },
-          filename: (_req, file, cb) => {
-            cb(null, `${randomUUID()}${extname(file.originalname)}`);
-          },
+          filename: (_req, file, cb) => cb(null, storedFileName(file)),
         }),
         limits: { fileSize: MAX_VIDEO_BYTES },
         fileFilter: (_req, file, cb) => {
@@ -164,6 +164,7 @@ export class ReelsController {
     let container: VideoContainer;
     try {
       container = await this.checkVideo(videoFile.path);
+      if (thumbnailFile) await requireRealPicture(thumbnailFile);
     } catch (err) {
       // FR-060: no partial/phantom reel on any upload failure.
       await this.cleanupFiles([videoFile, thumbnailFile]);

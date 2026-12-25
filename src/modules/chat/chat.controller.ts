@@ -16,9 +16,10 @@ import {
   Delete,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
-import { randomUUID } from 'crypto';
+import {
+  requireRealPicture,
+  uploadOptions,
+} from '../../common/files/upload-options';
 import { ChatService } from './chat.service';
 import { ChatGateway } from './chat.gateway';
 import { CHAT_UPLOAD_DIR } from './chat-media';
@@ -27,6 +28,7 @@ import {
   CreateGroupDto,
   AddParticipantsDto,
   RemoveParticipantDto,
+  UpdateGroupDto,
 } from './dto/group.dto';
 import { ResolvePrivateChatDto } from './dto/resolve-private-chat.dto';
 import { MarkDeliveredHttpDto } from './dto/mark-delivered-http.dto';
@@ -145,6 +147,8 @@ export class ChatController {
    *
    * Accepts a single file (image, audio, document) via multipart/form-data.
    * The file is saved to /uploads on disk and served as a static asset.
+   * Web pages (HTML, SVG, XML) are refused, and unknown types are stored as
+   * `.bin`: see upload-options.ts.
    *
    * Flutter flow:
    *   1. Call this endpoint FIRST to get a fileUrl.
@@ -155,32 +159,20 @@ export class ChatController {
   @Post('upload')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: CHAT_UPLOAD_DIR,
-        filename: (_req, file, cb) => {
-          const uniqueName = `${randomUUID()}${extname(file.originalname)}`;
-          cb(null, uniqueName);
-        },
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        folder: CHAT_UPLOAD_DIR,
+        // Images, audio, video, pdf, office docs, plain text
+        types:
+          /^(image|audio|video)\/.+$|application\/(pdf|msword|vnd\.openxmlformats|octet-stream)|text\/.+/,
+        maxBytes: 20 * 1024 * 1024, // 20 MB hard cap
       }),
-      limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB hard cap
-      fileFilter: (_req, file, cb) => {
-        // Allow: images, audio, video, pdf, office docs, plain text
-        const allowed =
-          /^(image|audio|video)\/.+$|application\/(pdf|msword|vnd\.openxmlformats|octet-stream)|text\/.+/;
-        if (allowed.test(file.mimetype)) {
-          cb(null, true);
-        } else {
-          cb(
-            new BadRequestException(`Unsupported file type: ${file.mimetype}`),
-            false,
-          );
-        }
-      },
-    }),
+    ),
   )
-  uploadFile(@UploadedFile() file: Express.Multer.File) {
+  async uploadFile(@UploadedFile() file: Express.Multer.File) {
     if (!file) throw new BadRequestException('No file provided');
+    await requireRealPicture(file);
     return {
       fileUrl: `/uploads/${file.filename}`,
       fileName: file.originalname,
@@ -333,7 +325,7 @@ export class ChatController {
   async updateGroup(
     @Request() req: AuthedRequest,
     @Param('roomId') roomId: string,
-    @Body() dto: { name?: string; avatarUrl?: string },
+    @Body() dto: UpdateGroupDto,
   ) {
     const { phoneNumber } = req.user;
     const updated = await this.chatService.updateGroup(

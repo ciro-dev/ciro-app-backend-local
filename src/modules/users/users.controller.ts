@@ -16,6 +16,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { requireRealPicture } from '../../common/files/upload-options';
 import { SyncContactsDto } from './dto/sync-contacts.dto';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { ChangeCiroIdDto } from './dto/change-ciro-id.dto';
@@ -146,6 +147,7 @@ export class UsersController {
     @UploadedFile() file?: Express.Multer.File,
   ) {
     if (!file) throw new BadRequestException('No file provided');
+    await requireRealPicture(file);
     const user = await this.usersService.setAvatar(
       req.user.userId,
       file.filename,
