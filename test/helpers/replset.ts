@@ -95,10 +95,11 @@ export async function bootTestApp(options: BootOptions): Promise<TestApp> {
   );
   app.useGlobalInterceptors(new GlobalResponseInterceptor());
   app.useGlobalFilters(new GlobalExceptionFilter());
-  await app.init();
   // Listen once on an ephemeral port: supertest otherwise starts and stops a
   // listener per call, which resets connections when requests run concurrently.
-  await app.listen(0);
+  // On 127.0.0.1 and not on every address: there another program may already
+  // have the same port, and would get our requests.
+  await app.listen(0, '127.0.0.1');
 
   const close = async () => {
     await app.close();

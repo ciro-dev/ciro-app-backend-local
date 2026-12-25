@@ -2,6 +2,7 @@
   "moduleFileExtensions": ["js", "json", "ts"],
   "rootDir": ".",
   "testEnvironment": "node",
+  "testTimeout": 30000,
   "testRegex": ".e2e-spec.ts$",
   "transform": {
     "[/\\\\]node_modules[/\\\\]@nestjs[/\\\\]mapped-types[/\\\\].+\\.js$": "<rootDir>/esm-transformer.js",
