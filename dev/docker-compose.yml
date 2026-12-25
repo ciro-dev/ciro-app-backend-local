@@ -1,0 +1,112 @@
+# The dev server on Google Cloud: the backend, MongoDB, Redis, and Caddy for https.
+# Only Caddy is open to the internet.
+name: ciro-dev
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ['80:80', '443:443']
+    environment:
+      DOMAIN: ${DOMAIN:?}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on: [app]
+
+  app:
+    image: ${IMAGE:?}
+    restart: unless-stopped
+    env_file:
+      - path: app.env
+        format: raw
+    environment:
+      PORT: 3000
+      MONGODB_URI: ${MONGODB_URI:?}
+      # The one the backend really connects with (src/app.module.ts).
+      MONGODB_URI_REPLICA: ${MONGODB_URI:?}
+      REDIS_URL: redis://redis:6379
+    volumes:
+      - uploads:/app/uploads
+      - private_uploads:/app/private-uploads
+    depends_on:
+      mongo-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD', 'wget', '-qO-', 'http://localhost:3000/health']
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 40s
+
+  mongo-key:
+    image: mongo:8
+    entrypoint:
+      - bash
+      - -c
+      - test -f /keyfile/key || (openssl rand -base64 756 > /keyfile/key && chmod 400 /keyfile/key && chown 999:999 /keyfile/key)
+    volumes: ['mongo_key:/keyfile']
+
+  mongo:
+    image: mongo:8
+    restart: unless-stopped
+    # A replica set of one: the wallet needs transactions.
+    command: [mongod, --replSet, rs0, --keyFile, /keyfile/key, --bind_ip_all, --wiredTigerCacheSizeGB, '0.5']
+    ports: ['127.0.0.1:27017:27017']
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:?}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?}
+    volumes:
+      - mongo_data:/data/db
+      - mongo_key:/keyfile
+    depends_on:
+      mongo-key:
+        condition: service_completed_successfully
+    healthcheck:
+      # By its network name: on the first start MongoDB answers on localhost
+      # before it is really ready.
+      test: ['CMD-SHELL', 'mongosh --host mongo --quiet -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "db.adminCommand(''ping'')"']
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  # Runs once, and is safe to run again. Waits until the replica set can write.
+  mongo-init:
+    image: mongo:8
+    environment:
+      URI: mongodb://${MONGO_ROOT_USERNAME:?}:${MONGO_ROOT_PASSWORD:?}@mongo:27017/admin?directConnection=true
+    entrypoint:
+      - bash
+      - -c
+      - |
+        mongosh "$$URI" --quiet --eval '
+          try { rs.status() } catch (e) {
+            rs.initiate({ _id: "rs0", members: [{ _id: 0, host: "mongo:27017" }] })
+          }
+          for (let i = 0; i < 60 && !db.hello().isWritablePrimary; i++) sleep(500);
+          if (!db.hello().isWritablePrimary) quit(1);'
+    depends_on:
+      mongo:
+        condition: service_healthy
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes: ['redis_data:/data']
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  caddy_data:
+  uploads:
+  private_uploads:
+  mongo_key:
+  mongo_data:
+  redis_data:

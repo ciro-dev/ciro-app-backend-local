@@ -1,0 +1,6 @@
+{$DOMAIN} {
+	# Caddy gets the https certificate by itself and passes WebSockets through.
+	encode gzip
+	header X-Robots-Tag "noindex"
+	reverse_proxy app:3000
+}
