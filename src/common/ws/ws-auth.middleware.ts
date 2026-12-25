@@ -23,8 +23,8 @@ interface WsAccessPayload {
  */
 export interface WsSessionChecker {
   isActive(sessionId: string): Promise<boolean>;
-  /** Whether the user deleted their account. Asked for tokens without a session. */
-  isUserDeleted?(userId: string): Promise<boolean>;
+  /** Whether the account is deleted or banned. Asked for tokens without a session. */
+  isAccountClosed?(userId: string): Promise<boolean>;
 }
 
 /**
@@ -87,11 +87,11 @@ export function createWsAuthMiddleware(
     if (sessions) {
       let active: boolean;
       try {
-        // A token without a session outlives every revoke, so a deleted
-        // account is looked up instead (as in jwt.strategy.ts).
+        // A token without a session outlives every revoke, so a deleted or
+        // banned account is looked up instead (as in jwt.strategy.ts).
         active = payload.sid
           ? await sessions.isActive(payload.sid)
-          : (await sessions.isUserDeleted?.(payload.sub)) !== true;
+          : (await sessions.isAccountClosed?.(payload.sub)) !== true;
       } catch {
         return next(new Error(WS_AUTH_UNAVAILABLE));
       }

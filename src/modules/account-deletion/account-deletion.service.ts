@@ -26,6 +26,9 @@ const WALLET_BLOCKERS = [
   DeletionBlocker.REFUND_IN_PROGRESS,
 ];
 
+/** Whose account it is, and what they ask from. */
+type DeletionCaller = Pick<AuthUser, 'userId' | 'deviceType'>;
+
 export interface AccountDeletionState {
   blockers: DeletionBlocker[];
   balanceHalalas: number;
@@ -58,6 +61,13 @@ export class AccountDeletionService {
     private readonly family: FamilyService,
     private readonly subscriptions: SubscriptionsService,
   ) {}
+
+  /** The account of [phoneNumber], for staff who delete it for its owner. */
+  async ownerOf(phoneNumber: string): Promise<DeletionCaller> {
+    const user = await this.users.findByPhoneNumber(phoneNumber);
+    if (!user) throw new NotFoundException('User not found');
+    return { userId: user._id.toString(), deviceType: 'phone' };
+  }
 
   async state(caller: AuthUser): Promise<AccountDeletionState> {
     this.auth.assertPhoneCanDeleteAccount(caller);
@@ -95,14 +105,14 @@ export class AccountDeletionService {
     return this.refunds.cancel(caller.userId);
   }
 
-  async sendOtp(caller: AuthUser): Promise<{ message: string }> {
+  async sendOtp(caller: DeletionCaller): Promise<{ message: string }> {
     this.auth.assertPhoneCanDeleteAccount(caller);
     await this.assertNotBlocked(caller.userId);
     return this.auth.sendAccountDeletionOtp(caller);
   }
 
   /** Checks the code and deletes the account. */
-  async confirm(caller: AuthUser, code: string): Promise<void> {
+  async confirm(caller: DeletionCaller, code: string): Promise<void> {
     this.auth.assertPhoneCanDeleteAccount(caller);
     const { userId } = caller;
     await this.assertNotBlocked(userId);

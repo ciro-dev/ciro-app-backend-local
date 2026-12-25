@@ -1,8 +1,14 @@
 import { Injectable, OnModuleInit, Logger, Optional } from '@nestjs/common';
-import * as admin from 'firebase-admin';
+import {
+  cert,
+  getApps,
+  initializeApp,
+  type ServiceAccount,
+} from 'firebase-admin/app';
+import { getMessaging, type TokenMessage } from 'firebase-admin/messaging';
 import { DeviceTokensRepository } from './device-tokens.repository';
-import { ApnsWatchClient } from './apns-watch.client';
-import type { PushLocale } from './device-token.schema';
+import { ApnsClient } from './apns.client';
+import { isFirebasePlatform, type PushLocale } from './device-token.schema';
 import {
   UserSettingsReader,
   type PushCategory,
@@ -50,7 +56,7 @@ export class PushService implements OnModuleInit {
   constructor(
     private readonly deviceTokensRepository: DeviceTokensRepository,
     // Optional so older tests and phone-only setups can build the service without it.
-    @Optional() private readonly apnsWatch?: ApnsWatchClient,
+    @Optional() private readonly apns?: ApnsClient,
     // The user's push switches (`/users/me/notification-settings`). Optional
     // for older tests: without it every push is sent.
     @Optional() private readonly settingsReader?: UserSettingsReader,
@@ -76,30 +82,39 @@ export class PushService implements OnModuleInit {
       );
       return;
     }
-    if (admin.apps.length > 0) return;
-    admin.initializeApp({
-      credential: admin.credential.cert(
-        JSON.parse(serviceAccountJson) as admin.ServiceAccount,
-      ),
+    if (getApps().length > 0) return;
+    initializeApp({
+      credential: cert(JSON.parse(serviceAccountJson) as ServiceAccount),
     });
     this.logger.log('Firebase Admin initialised');
   }
 
-  async sendPush(
-    deviceToken: string,
-    payload: { title: string; body: string; data?: Record<string, string> },
-  ): Promise<void> {
-    if (admin.apps.length === 0) return;
+  /** Whether the server has a Firebase key. Without it no phone gets a push. */
+  isReady(): boolean {
+    return getApps().length > 0;
+  }
+
+  /**
+   * Hands one message to Firebase and returns whether it was accepted. Forgets
+   * the token when the app is no longer on that phone. Never throws and never
+   * logs the token: whoever has it could be sent the notifications of this user.
+   */
+  async deliver(kind: string, message: TokenMessage): Promise<boolean> {
+    if (!this.isReady()) return false;
     try {
-      await admin.messaging().send({
-        token: deviceToken,
-        notification: { title: payload.title, body: payload.body },
-        data: payload.data ?? {},
-      });
+      await getMessaging().send(message);
+      return true;
     } catch (err) {
-      this.logger.warn(
-        `Failed to send push to ${deviceToken}: ${(err as Error).message}`,
-      );
+      const { code, message: reason } = err as Error & { code?: string };
+      this.logger.warn(`Failed to send ${kind} push: ${reason}`);
+      if (code === 'messaging/registration-token-not-registered') {
+        await this.deviceTokensRepository
+          .deleteToken(message.token)
+          .catch((e: Error) =>
+            this.logger.warn(`Could not delete an old token: ${e.message}`),
+          );
+      }
+      return false;
     }
   }
 
@@ -136,14 +151,16 @@ export class PushService implements OnModuleInit {
       if (doc.platform === 'apns-watch') {
         // The watch only ever gets background refresh pushes, never visible alerts.
         if (wantWatch) {
-          await this.apnsWatch?.sendBackground(
+          await this.apns?.sendBackground(
             doc.token,
             this.watchPayload(message.data),
           );
         }
         continue;
       }
-      if (wantPhone) await this.sendFcm(doc.token, message, doc.locale ?? 'ar');
+      if (wantPhone && isFirebasePlatform(doc.platform)) {
+        await this.sendFcm(doc.token, message, doc.locale ?? 'ar');
+      }
     }
   }
 
@@ -181,7 +198,7 @@ export class PushService implements OnModuleInit {
       const tokens = await this.deviceTokensRepository.getTokens(childUserId);
       for (const doc of tokens) {
         if (doc.platform !== 'apns-watch') continue;
-        await this.apnsWatch?.sendBackground(
+        await this.apns?.sendBackground(
           doc.token,
           this.watchPayload({
             childId: childUserId,
@@ -201,29 +218,22 @@ export class PushService implements OnModuleInit {
     message: PushMessage,
     locale: PushLocale,
   ): Promise<void> {
-    if (admin.apps.length === 0) return;
-    try {
-      const { title, body } = message.render(locale);
-      const aps: Record<string, unknown> = { sound: 'default' };
-      if (message.apnsCategory) aps.category = message.apnsCategory;
-      if (message.threadId) aps['thread-id'] = message.threadId;
-      await admin.messaging().send({
-        token,
-        notification: { title, body },
-        data: stringifyData(message.type, message.data),
-        apns: { payload: { aps } },
-        android: {
-          notification: {
-            channelId: message.androidChannelId ?? 'allowance',
-            ...(message.threadId ? { tag: message.threadId } : {}),
-          },
+    const { title, body } = message.render(locale);
+    const aps: Record<string, unknown> = { sound: 'default' };
+    if (message.apnsCategory) aps.category = message.apnsCategory;
+    if (message.threadId) aps['thread-id'] = message.threadId;
+    await this.deliver(message.type, {
+      token,
+      notification: { title, body },
+      data: stringifyData(message.type, message.data),
+      apns: { payload: { aps } },
+      android: {
+        notification: {
+          channelId: message.androidChannelId ?? 'allowance',
+          ...(message.threadId ? { tag: message.threadId } : {}),
         },
-      });
-    } catch (err) {
-      this.logger.warn(
-        `Failed to send ${message.type} push: ${(err as Error).message}`,
-      );
-    }
+      },
+    });
   }
 
   /**
@@ -252,7 +262,7 @@ export class PushService implements OnModuleInit {
       clientMessageId?: string;
     },
   ): Promise<void> {
-    if (admin.apps.length === 0) return;
+    if (!this.isReady()) return;
     if (!(await this.isPushEnabled(userId, 'messages'))) return;
     const data: Record<string, string> = {
       roomId: message.roomId,
@@ -262,36 +272,31 @@ export class PushService implements OnModuleInit {
 
     const tokens = await this.deviceTokensRepository.getTokens(userId);
     for (const doc of tokens) {
-      // Watch tokens are raw APNs tokens, not FCM ones, and the watch shows
-      // no chat messages.
-      if (doc.platform === 'apns-watch') continue;
-      try {
-        await admin.messaging().send({
-          token: doc.token,
-          notification: {
-            title: message.senderName || 'New message',
-            body: message.content || 'You have a new message',
-          },
-          data,
-          apns: {
-            headers: { 'apns-priority': '10' },
-            payload: {
-              // firebase-admin writes these as `content-available: 1` and
-              // `thread-id`.
-              aps: {
-                contentAvailable: true,
-                sound: 'default',
-                threadId: message.roomId,
-              },
+      if (!isFirebasePlatform(doc.platform)) continue;
+      await this.deliver('chat', {
+        token: doc.token,
+        notification: {
+          title: message.senderName || 'New message',
+          body: message.content || 'You have a new message',
+        },
+        data,
+        apns: {
+          headers: { 'apns-priority': '10' },
+          payload: {
+            // firebase-admin writes these as `content-available: 1` and
+            // `thread-id`.
+            aps: {
+              contentAvailable: true,
+              sound: 'default',
+              threadId: message.roomId,
             },
           },
-          android: { priority: 'high' },
-        });
-      } catch (err) {
-        this.logger.warn(
-          `Failed to send chat push to ${doc.token}: ${(err as Error).message}`,
-        );
-      }
+        },
+        android: {
+          priority: 'high',
+          notification: { channelId: 'ciro_chat_messages' },
+        },
+      });
     }
   }
 
@@ -300,16 +305,21 @@ export class PushService implements OnModuleInit {
     userId: string,
     message: { reactorName: string; statusId: string },
   ): Promise<void> {
-    if (!(await this.isPushEnabled(userId, 'status'))) return;
-    const tokens = await this.deviceTokensRepository.getTokens(userId);
-    for (const doc of tokens) {
-      // Watch tokens are raw APNs tokens, not FCM ones.
-      if (doc.platform === 'apns-watch') continue;
-      await this.sendPush(doc.token, {
-        title: message.reactorName || 'Someone',
-        body: 'loved your status',
-        data: { type: 'statusReaction', statusId: message.statusId },
-      });
-    }
+    await this.sendToUser(
+      userId,
+      {
+        type: 'statusReaction',
+        data: { statusId: message.statusId },
+        render: (locale) =>
+          locale === 'ar'
+            ? { title: message.reactorName || 'مستخدم', body: 'أعجب بحالتك' }
+            : {
+                title: message.reactorName || 'Someone',
+                body: 'loved your status',
+              },
+        androidChannelId: 'ciro_chat_messages',
+      },
+      { audience: 'phone', category: 'status' },
+    );
   }
 }

@@ -13,6 +13,10 @@ import { InjectModel } from '@nestjs/mongoose';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Model, Types } from 'mongoose';
 import { Queue } from 'bullmq';
+import { ReportReason } from '../moderation/report-reason';
+import { ReportsService } from '../moderation/reports.service';
+import { ReportTarget } from '../moderation/schemas/report.schema';
+import { blockedEitherWay } from '../users/blocks';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { REELS_REPOSITORY } from './reels.repository';
 import type {
@@ -39,6 +43,7 @@ export class ReelsService {
     private readonly notifications: ReelsNotificationsService,
     @InjectQueue(REELS_MODERATION_QUEUE)
     private readonly moderationQueue: Queue,
+    private readonly reports: ReportsService,
   ) {}
 
   /**
@@ -70,11 +75,7 @@ export class ReelsService {
       await this.moderationQueue.add(
         'moderate',
         { reelId: reel.id },
-        {
-          jobId: reel.id,
-          attempts: 5,
-          backoff: { type: 'exponential', delay: 30_000 },
-        },
+        { jobId: reel.id },
       );
     } catch (err) {
       this.logger.warn(
@@ -85,29 +86,13 @@ export class ReelsService {
   }
 
   /**
-   * FR-052/053: the caller's mutual block set — their own `blockedUsers`
-   * plus everyone who has blocked them (reverse lookup via the multikey
-   * index on `blockedUsers`). Applied to every read below; never enforced
-   * client-side.
+   * FR-052/053: the people whose reels, comments and profile the caller does
+   * not see (users/blocks.ts). Applied to every read below, and to every
+   * action that reaches the other person; never enforced client-side.
    */
   private async getBlockSet(viewerId: string): Promise<string[]> {
     if (!Types.ObjectId.isValid(viewerId)) return [];
-    const viewerObjectId = new Types.ObjectId(viewerId);
-    const [viewer, reverseBlockers] = await Promise.all([
-      this.userModel
-        .findById(viewerObjectId)
-        .select('blockedUsers')
-        .lean()
-        .exec(),
-      this.userModel
-        .find({ blockedUsers: viewerObjectId })
-        .select('_id')
-        .lean()
-        .exec(),
-    ]);
-    const own = (viewer?.blockedUsers ?? []).map((id) => id.toString());
-    const reverse = reverseBlockers.map((u) => u._id.toString());
-    return [...new Set([...own, ...reverse])];
+    return [...(await blockedEitherWay(this.userModel, viewerId))];
   }
 
   async getFeed(viewerId: string, query: FeedQueryDto) {
@@ -168,6 +153,7 @@ export class ReelsService {
   }
 
   async toggleLike(id: string, viewerId: string) {
+    await this.getReel(id, viewerId); // 404 after a block
     const result = await this.repository.toggleLike(id, viewerId);
     if (!result) throw new NotFoundException('Reel not found');
     if (result.liked) {
@@ -193,6 +179,7 @@ export class ReelsService {
   }
 
   async addComment(id: string, viewerId: string, text: string) {
+    await this.getReel(id, viewerId); // 404 after a block
     const result = await this.repository.addComment(id, viewerId, text);
     if (!result) throw new NotFoundException('Reel not found');
     return result;
@@ -216,6 +203,9 @@ export class ReelsService {
   }
 
   async toggleFollow(userId: string, viewerId: string) {
+    if ((await this.getBlockSet(viewerId)).includes(userId)) {
+      throw new NotFoundException('User not found');
+    }
     const result = await this.repository.toggleFollow(userId, viewerId);
     if (result === 'self') {
       throw new BadRequestException('Cannot follow yourself');
@@ -348,7 +338,10 @@ export class ReelsService {
     return { deleted: true as const };
   }
 
-  /** v4 (FR-069/FR-070): report a reel; may trigger the auto-hide transition. */
+  /**
+   * v4 (FR-069/FR-070): report a reel; may trigger the auto-hide transition.
+   * Staff get it in the same list as every other report.
+   */
   async reportReel(
     id: string,
     viewerId: string,
@@ -370,7 +363,22 @@ export class ReelsService {
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-    return result;
+    const { alreadyReported, reel } = result;
+    if (!alreadyReported) {
+      await this.reports.add(
+        viewerId,
+        {
+          type: ReportTarget.REEL,
+          id,
+          authorId: reel.creatorId.toString(),
+          text: reel.description,
+          link: reel.videoUrl,
+        },
+        dto.reason as ReportReason,
+        dto.customReason,
+      );
+    }
+    return { reported: true as const, alreadyReported };
   }
 
   /** v4 (FR-071): admin review backlog. */
@@ -393,6 +401,7 @@ export class ReelsService {
 
   /** v4 (FR-073): explicit repost. */
   async repostReel(id: string, viewerId: string) {
+    await this.getReel(id, viewerId); // 404 after a block
     const result = await this.repository.repostReel(id, viewerId);
     if (result === null) throw new NotFoundException('Reel not found');
     if (result === 'self') {

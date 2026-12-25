@@ -8,6 +8,12 @@ import {
   ChatRoomType,
 } from './schemas/chat-room.schema';
 
+/** The LiveKit room of a 1-to-1 call (ChatGateway.handleAcceptCall). */
+const CALL_ROOM = /^call_([a-f0-9]{24})_([a-f0-9]{24})$/i;
+const OBJECT_ID = /^[a-f0-9]{24}$/i;
+/** What every member of a room sees of the others. */
+const MEMBER_FIELDS = 'name phoneNumber';
+
 @Injectable()
 export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
   constructor(
@@ -24,10 +30,15 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
     const participants = [new Types.ObjectId(userA), new Types.ObjectId(userB)];
     return this.chatRoomModel
       .findOne({
-        type: 'PRIVATE',
+        type: ChatRoomType.PRIVATE,
         participants: { $all: participants, $size: 2 },
       })
       .exec();
+  }
+
+  /** [room] with its members as `getUserRooms` sends them, not only ids. */
+  async withMembers(room: ChatRoomDocument): Promise<ChatRoomDocument> {
+    return room.populate('participants', MEMBER_FIELDS);
   }
 
   async getUserRooms(
@@ -48,7 +59,7 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
       .sort({ updatedAt: -1 })
       .limit(limit)
       .populate('lastMessage')
-      .populate('participants', 'name phoneNumber')
+      .populate('participants', MEMBER_FIELDS)
       .exec();
   }
 
@@ -59,6 +70,26 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
         { lastMessage: new Types.ObjectId(messageId) },
       )
       .exec();
+  }
+
+  /**
+   * Whether [userId] belongs to [roomId]. Every room name that a client sends
+   * must pass this check before the server joins it, writes to it or signs a
+   * LiveKit token for it.
+   *
+   * [roomId] is a chat room id or `call_<callerId>_<receiverId>`. Any other
+   * name is refused: `user:<id>` and `session:<id>` are socket rooms too, and
+   * they carry another person's private events.
+   */
+  async isRoomMember(userId: string, roomId: unknown): Promise<boolean> {
+    if (typeof roomId !== 'string') return false;
+
+    const call = CALL_ROOM.exec(roomId);
+    if (call) return call[1] === userId || call[2] === userId;
+
+    if (!OBJECT_ID.test(roomId)) return false;
+    const room = await this.findOne({ _id: roomId, participants: userId });
+    return room !== null;
   }
 
   async findById(roomId: string): Promise<ChatRoomDocument | null> {
@@ -75,6 +106,15 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
       .select('_id')
       .lean()
       .exec();
+  }
+
+  async deleteRoom(roomId: string): Promise<void> {
+    await this.chatRoomModel.deleteOne({ _id: roomId }).exec();
+  }
+
+  /** Whether a group uses this file as its picture. */
+  async isAvatarInUse(avatarUrl: string): Promise<boolean> {
+    return (await this.chatRoomModel.exists({ avatarUrl }).exec()) !== null;
   }
 
   /** The groups [userId] is a member of. */

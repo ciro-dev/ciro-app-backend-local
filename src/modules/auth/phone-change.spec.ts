@@ -13,6 +13,7 @@ import { AuthSessionsRepository } from './auth-sessions.repository';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
 import { ChatRoom } from '../chat/schemas/chat-room.schema';
 
 const OLD = '+966500000001';
@@ -58,8 +59,10 @@ describe('AuthService phone-number change', () => {
     };
     tokens = {
       getTokens: jest.fn().mockResolvedValue([
-        { token: 'this-phone', platform: 'fcm' },
+        { token: 'this-phone', platform: 'apns' },
+        { token: 'this-phone-calls', platform: 'apns-voip' },
         { token: 'other-phone', platform: 'apns' },
+        { token: 'other-phone-calls', platform: 'apns-voip' },
         { token: 'watch', platform: 'apns-watch' },
       ]),
       deleteTokenForUser: jest.fn().mockResolvedValue(undefined),
@@ -82,6 +85,10 @@ describe('AuthService phone-number change', () => {
         { provide: ConfigService, useValue: { get: jest.fn() } },
         { provide: 'REDIS_CLIENT', useValue: redis },
         { provide: SMS_SENDER, useValue: sms },
+        {
+          provide: SmsLimits,
+          useValue: { reserve: () => Promise.resolve(jest.fn()) },
+        },
         { provide: AuthSessionsRepository, useValue: sessions },
         { provide: DeviceTokensRepository, useValue: tokens },
         { provide: WsSessionsService, useValue: ws },
@@ -178,13 +185,18 @@ describe('AuthService phone-number change', () => {
     });
 
     it('deletes the other phones’ push tokens, keeping this phone and the watch', async () => {
-      await service.verifyPhoneChange(phone, NEW, '123456', 'this-phone');
-
-      expect(tokens.deleteTokenForUser).toHaveBeenCalledTimes(1);
-      expect(tokens.deleteTokenForUser).toHaveBeenCalledWith(
-        'u1',
-        'other-phone',
+      await service.verifyPhoneChange(
+        phone,
+        NEW,
+        '123456',
+        'this-phone',
+        'this-phone-calls',
       );
+
+      expect(tokens.deleteTokenForUser.mock.calls).toEqual([
+        ['u1', 'other-phone'],
+        ['u1', 'other-phone-calls'],
+      ]);
     });
 
     it('re-issues tokens inside this phone session, without a password', async () => {

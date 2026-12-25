@@ -769,6 +769,7 @@ The call events only gain optional fields. Talk and translate gets its own set o
 | `translation:changeLanguage` | App to server | `mode` |
 | `translation:subscribed` | Server to app | `mode`, `voiceIdentity`, `model` (test users) |
 | `translation:denied` | Server to app | New reason: `voice_not_supported` |
+| `translation:translatedRooms` | Server to app | New event for the speaker: `roomIds`, every call in which their voice is translated now. Sent on each change and on each connection. |
 | `credits_low` (exists) | Server to app | None. Sends `speakerId` and `remainingSeconds` |
 | `credits_exhausted` (exists) | Server to app | None. Sends `speakerId`. Translation has stopped. |
 

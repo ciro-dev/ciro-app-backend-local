@@ -43,7 +43,7 @@ function renderProfilePage(ciroId: string, code: string): string {
 }
 
 /**
- * Profile links (`https://cirochat.com/u/:ciroId/:code`, held by a user's QR
+ * Profile links (`https://ciro.app/u/:ciroId/:code`, held by a user's QR
  * code) and the files that let iOS and Android open them directly in the app.
  *
  * Public, and outside the JSON response envelope (`@Res()`): browsers need

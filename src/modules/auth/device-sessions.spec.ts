@@ -6,6 +6,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { Types } from 'mongoose';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
 import { AuthService, AUTH_ERR_REVOKED } from './auth.service';
 import { AuthModule } from './auth.module';
 import { JwtStrategy } from './strategies/jwt.strategy';
@@ -93,7 +94,8 @@ describe('AuthService device sessions (026)', () => {
         {
           provide: ConfigService,
           useValue: {
-            get: jest.fn((k: string) => (k === 'JWT_SECRET' ? 's' : null)),
+            get: jest.fn(),
+            getOrThrow: () => 's',
           },
         },
         {
@@ -104,7 +106,7 @@ describe('AuthService device sessions (026)', () => {
             // The login code attempt counter: every login here is a first try.
             multi: jest.fn(() => ({
               set: jest.fn().mockReturnThis(),
-              incr: jest.fn().mockReturnThis(),
+              incrby: jest.fn().mockReturnThis(),
               exec: jest.fn().mockResolvedValue([
                 [null, 'OK'],
                 [null, 1],
@@ -113,6 +115,10 @@ describe('AuthService device sessions (026)', () => {
           },
         },
         { provide: SMS_SENDER, useValue: { send: jest.fn() } },
+        {
+          provide: SmsLimits,
+          useValue: { reserve: () => Promise.resolve(jest.fn()) },
+        },
         { provide: AuthSessionsRepository, useValue: sessions },
         { provide: DeviceTokensRepository, useValue: tokens },
         { provide: getModelToken(FamilyLink.name), useValue: familyLinks },
@@ -451,18 +457,22 @@ describe('AuthService device sessions (026)', () => {
       expect(wsSessions.disconnectSession).not.toHaveBeenCalled();
     });
 
-    it('removes this phone’s push token for this user when given', async () => {
+    it('removes this phone’s push tokens for this user when given', async () => {
       jwt.verifyAsync.mockResolvedValue({
         sub: userId.toString(),
         sid,
         typ: 'refresh',
       });
 
-      await service.logout('phone-a-2', 'fcm-token-a');
+      await service.logout('phone-a-2', 'fcm-token-a', 'voip-token-a');
 
       expect(tokens.deleteTokenForUser).toHaveBeenCalledWith(
         userId.toString(),
         'fcm-token-a',
+      );
+      expect(tokens.deleteTokenForUser).toHaveBeenCalledWith(
+        userId.toString(),
+        'voip-token-a',
       );
     });
 
@@ -545,10 +555,10 @@ describe('AuthService device sessions (026)', () => {
   describe('JwtStrategy hardening', () => {
     const strategy = (active = true, userDeleted = false) =>
       new JwtStrategy(
-        { get: () => 'secret' } as never,
+        { getOrThrow: () => 'secret' } as never,
         {
           isActive: jest.fn().mockResolvedValue(active),
-          isUserDeleted: jest.fn().mockResolvedValue(userDeleted),
+          isAccountClosed: jest.fn().mockResolvedValue(userDeleted),
         } as never,
       );
 
@@ -604,7 +614,7 @@ describe('AuthService device sessions (026)', () => {
     });
 
     it('still builds with only a ConfigService (older test setups)', async () => {
-      const bare = new JwtStrategy({ get: () => 'secret' } as never);
+      const bare = new JwtStrategy({ getOrThrow: () => 'secret' } as never);
       await expect(
         bare.validate({ sub: 'u1', phoneNumber: '+1', sid: 's1' }),
       ).resolves.toBeDefined();

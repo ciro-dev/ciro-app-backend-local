@@ -1,4 +1,4 @@
-FROM node:20-bookworm-slim AS builder
+FROM node:24-bookworm-slim AS builder
 
 RUN apt-get update && \
     apt-get install -y python3 make g++ && \
@@ -6,26 +6,33 @@ RUN apt-get update && \
 
 WORKDIR /app
 
+# Only the tests need the MongoDB program that this package downloads.
+ENV MONGOMS_DISABLE_POSTINSTALL=1
+
 COPY package*.json ./
 RUN npm ci
 
 COPY . .
 RUN npm run build
 
-FROM node:20-bookworm-slim AS dependencies
+FROM node:24-bookworm-slim AS dependencies
 
 WORKDIR /app
 
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-FROM node:20-bookworm-slim AS runner
+FROM node:24-bookworm-slim AS runner
 
+# ffmpeg reads and remuxes uploaded reels (reel-video.ts).
 RUN apt-get update && \
-    apt-get install -y curl && \
+    apt-get install -y --no-install-recommends ca-certificates curl ffmpeg && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
+
+# The server refuses to start without it. docker-compose.yml can override it.
+ENV NODE_ENV=production
 
 COPY package*.json ./
 
@@ -33,14 +40,11 @@ COPY package*.json ./
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
-RUN mkdir -p uploads
+# The only folders that the app writes to. Mounted folders keep the owner they
+# have on the server: `chat-uploads-owner` in docker-compose.yml corrects it.
+RUN mkdir -p uploads private-uploads && chown node:node uploads private-uploads
+USER node
 
-# Running as root for now — the bind-mounted host `uploads` directory's
-# ownership doesn't match the `node` user's UID inside the container, which
-# blocks status/media uploads (writes to ./uploads/status) with permission
-# errors severe enough to surface as a 502 rather than a clean 4xx/5xx.
-# Revert to `USER node` once the host directory's ownership is fixed to
-# match (see Dockerfile git history for the non-root setup).
 EXPOSE 3000
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

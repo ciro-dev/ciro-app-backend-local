@@ -14,6 +14,7 @@ import { ReelsDbRepository } from './reels-db.repository';
 import { ReelsSeedService } from './reels-seed.service';
 import { ReelsNotificationsService } from './reels-notifications.service';
 import { REELS_REPOSITORY } from './reels.repository';
+import { ReportsModule } from '../moderation/reports.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { UserSettingsModule } from '../users/settings/user-settings.module';
 import { User, UserSchema } from '../users/schemas/user.schema';
@@ -60,6 +61,7 @@ import {
       { name: NotificationEvent.name, schema: NotificationEventSchema },
     ]),
     NotificationsModule,
+    ReportsModule,
     // Users' privacy settings: hides avatars/bios per viewer.
     UserSettingsModule,
     // v3: HTTP client for the Sightengine provider (video + text REST calls).
@@ -68,7 +70,17 @@ import {
     OpsAlertModule,
     // v3 (R17): the moderation worker's queue. Connection is inherited from
     // the global `BullModule.forRootAsync` registration in app.module.ts.
-    BullModule.registerQueue({ name: REELS_MODERATION_QUEUE }),
+    BullModule.registerQueue({
+      name: REELS_MODERATION_QUEUE,
+      defaultJobOptions: {
+        attempts: 5,
+        backoff: { type: 'exponential', delay: 30_000 },
+        // The job id is the reel id. While a finished job stays, the sweep
+        // cannot add the reel again.
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
+    }),
   ],
   controllers: [
     ReelsController,

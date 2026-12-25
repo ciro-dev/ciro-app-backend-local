@@ -116,7 +116,7 @@ Returns the logged-in user's own profile.
   "createdAt": "2026-10-01T09:00:00.000Z",
   "updatedAt": "2026-12-22T10:00:00.000Z",
   "completionPercentage": 100,
-  "profileLink": "https://cirochat.com/u/ahmed_m/3f9a2b7c1d"
+  "profileLink": "https://ciro.app/u/ahmed_m/3f9a2b7c1d"
 }
 ```
 
@@ -220,7 +220,7 @@ The user's privacy settings apply: a hidden photo or bio arrives as `""` (sectio
 **Errors:**
 - `404 "User not found"`: no such user, or one of the two users blocked the other.
 
-### 2.3 Profile QR link: `https://cirochat.com/u/:ciroId/:code`
+### 2.3 Profile QR link: `https://ciro.app/u/:ciroId/:code`
 
 The user's QR code holds a normal web link, so any phone camera can read it. `GET /users/me` returns it as `profileLink`.
 
@@ -244,12 +244,12 @@ The user's QR code holds a normal web link, so any phone camera can read it. `GE
     <action android:name="android.intent.action.VIEW"/>
     <category android:name="android.intent.category.DEFAULT"/>
     <category android:name="android.intent.category.BROWSABLE"/>
-    <data android:scheme="https" android:host="cirochat.com" android:pathPrefix="/u/"/>
+    <data android:scheme="https" android:host="ciro.app" android:pathPrefix="/u/"/>
 </intent-filter>
 ```
 
-5. **iOS (`Runner.entitlements`):** add `applinks:cirochat.com` to `com.apple.developer.associated-domains`. Keep the existing `applinks:ciro.chat`.
-6. **Scan button:** accept only links of the form `https://cirochat.com/u/<ciroId>/<code>`, then open the same `/u/:ciroId/:code` route. Show an error for any other QR code.
+5. **iOS (`Runner.entitlements`):** add `applinks:ciro.app` to `com.apple.developer.associated-domains`.
+6. **Scan button:** accept only links of the form `https://ciro.app/u/<ciroId>/<code>`, then open the same `/u/:ciroId/:code` route. Show an error for any other QR code.
 
 Do not store `profileLink` or an image of the QR code: draw it from the latest profile response.
 

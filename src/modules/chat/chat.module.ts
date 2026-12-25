@@ -31,8 +31,8 @@ import { MapModule } from '../map/map.module';
     RedisModule,
     forwardRef(() => StatusModule),
     // 018-snap-map-realtime: ChatGateway batches `shareLocation` fan-out via
-    // LocationBatchService; MapService needs ChatGateway's room channels for
-    // the Ghost Mode locationHidden/locationUpdate emit — genuinely mutual,
+    // LocationBatchService; MapService needs ChatGateway for the Ghost Mode
+    // locationHidden/locationUpdate emit — genuinely mutual,
     // resolved with forwardRef like the existing StatusModule relationship.
     forwardRef(() => MapModule),
   ],

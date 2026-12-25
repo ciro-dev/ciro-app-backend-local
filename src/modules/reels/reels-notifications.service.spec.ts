@@ -1,29 +1,12 @@
+import type { PushMessage } from '../notifications/push.service';
 import { ReelsNotificationsService } from './reels-notifications.service';
 import { NotificationEventType } from './schemas/notification-event.schema';
 
-interface MockEventModel {
-  create: jest.Mock;
-}
-interface MockUserModel {
-  findById: jest.Mock;
-}
-interface MockPushService {
-  sendPush: jest.Mock;
-  isPushEnabled: jest.Mock;
-}
-interface MockDeviceTokens {
-  getTokens: jest.Mock;
-}
-
-/**
- * FR-054: no self-events, no re-notify on a duplicate action, delivery is
- * attempted only after the event is durably recorded.
- */
+/** FR-054: no self-events, and no second push for a repeated action. */
 describe('ReelsNotificationsService', () => {
-  let eventModel: MockEventModel;
-  let userModel: MockUserModel;
-  let pushService: MockPushService;
-  let deviceTokens: MockDeviceTokens;
+  let eventModel: { create: jest.Mock };
+  let actor: { name?: string } | null;
+  let pushService: { sendToUser: jest.Mock };
   let service: ReelsNotificationsService;
 
   const actorId = '65f1a2b3c4d5e6f7a8b9c0d1';
@@ -32,35 +15,71 @@ describe('ReelsNotificationsService', () => {
 
   beforeEach(() => {
     eventModel = { create: jest.fn().mockResolvedValue({}) };
-    userModel = {
-      findById: jest.fn(() => ({
+    actor = { name: 'Actor' };
+    const userModel = {
+      findById: () => ({
         select: () => ({
-          lean: () => ({ exec: () => Promise.resolve({ name: 'Actor' }) }),
+          lean: () => ({ exec: () => Promise.resolve(actor) }),
         }),
-      })),
+      }),
     };
-    pushService = {
-      sendPush: jest.fn().mockResolvedValue(undefined),
-      isPushEnabled: jest.fn().mockResolvedValue(true),
-    };
-    deviceTokens = {
-      getTokens: jest.fn().mockResolvedValue([{ token: 'device-token-1' }]),
-    };
+    pushService = { sendToUser: jest.fn().mockResolvedValue(undefined) };
     service = new ReelsNotificationsService(
       eventModel as never,
       userModel as never,
       pushService as never,
-      deviceTokens as never,
     );
   });
 
-  it('records an event and sends a push for a new follower', async () => {
+  /** The pushes that were sent, with the text in both languages. */
+  const pushes = () =>
+    (pushService.sendToUser.mock.calls as [string, PushMessage][]).map(
+      ([to, { type, data, render }]) => ({
+        to,
+        type,
+        data,
+        en: render('en'),
+        ar: render('ar'),
+      }),
+    );
+
+  it('tells the followed person in the language of the phone', async () => {
     await service.notifyNewFollower({ actorId, recipientId });
 
     expect(eventModel.create).toHaveBeenCalledWith(
       expect.objectContaining({ type: NotificationEventType.NEW_FOLLOWER }),
     );
-    expect(pushService.sendPush).toHaveBeenCalledTimes(1);
+    expect(pushes()).toEqual([
+      {
+        to: recipientId,
+        type: 'newFollower',
+        data: { actorId, reelId: undefined },
+        en: { title: 'Actor', body: 'started following you' },
+        ar: { title: 'Actor', body: 'بدأ بمتابعتك' },
+      },
+    ]);
+  });
+
+  // The raw keys of the texts, such as notif_new_like, reached the phones.
+  it('has a text in both languages for every kind of event', async () => {
+    actor = null;
+    await service.notifyNewFollower({ actorId, recipientId });
+    await service.notifyReelLike({ actorId, recipientId, reelId });
+    await service.notifyMentions({
+      actorId,
+      reelId,
+      mentions: [{ userId: recipientId, ciroId: 'other' }],
+    });
+    await service.notifyReelRejected({ recipientId, reelId });
+
+    expect(pushes().map((push) => push.type)).toEqual(
+      Object.values(NotificationEventType),
+    );
+    for (const { en, ar } of pushes()) {
+      expect(`${en.title} ${en.body}`).toMatch(/^[A-Za-z ]+$/);
+      expect(ar.body).toMatch(/^[\u0600-\u06ff ]+$/);
+      expect(ar.title).toMatch(/^([\u0600-\u06ff]+|CiroChat)$/);
+    }
   });
 
   it('never notifies on a self-action (like your own reel)', async () => {
@@ -71,10 +90,10 @@ describe('ReelsNotificationsService', () => {
     });
 
     expect(eventModel.create).not.toHaveBeenCalled();
-    expect(pushService.sendPush).not.toHaveBeenCalled();
+    expect(pushes()).toEqual([]);
   });
 
-  it('skips the push (but still attempted the write) when the event already exists (duplicate-key dedup)', async () => {
+  it('sends no push when the event already exists (duplicate-key dedup)', async () => {
     eventModel.create.mockRejectedValue(
       Object.assign(new Error('E11000 duplicate key'), { code: 11000 }),
     );
@@ -82,26 +101,7 @@ describe('ReelsNotificationsService', () => {
     await service.notifyReelLike({ actorId, recipientId, reelId });
 
     expect(eventModel.create).toHaveBeenCalledTimes(1);
-    expect(pushService.sendPush).not.toHaveBeenCalled();
-  });
-
-  it('does not push when the recipient has no device tokens, but the event is still recorded', async () => {
-    deviceTokens.getTokens.mockResolvedValue([]);
-
-    await service.notifyReelLike({ actorId, recipientId, reelId });
-
-    expect(eventModel.create).toHaveBeenCalledTimes(1);
-    expect(pushService.sendPush).not.toHaveBeenCalled();
-  });
-
-  it('records the event but sends no push when the recipient turned off app notifications', async () => {
-    pushService.isPushEnabled.mockResolvedValue(false);
-
-    await service.notifyNewFollower({ actorId, recipientId });
-
-    expect(eventModel.create).toHaveBeenCalledTimes(1);
-    expect(pushService.isPushEnabled).toHaveBeenCalledWith(recipientId, 'app');
-    expect(pushService.sendPush).not.toHaveBeenCalled();
+    expect(pushes()).toEqual([]);
   });
 
   it('notifyMentions skips self-mentions and notifies only resolved others', async () => {
@@ -115,9 +115,12 @@ describe('ReelsNotificationsService', () => {
     });
 
     expect(eventModel.create).toHaveBeenCalledTimes(1);
-    expect(eventModel.create).toHaveBeenCalledWith(
-      expect.objectContaining({ type: NotificationEventType.REEL_MENTION }),
-    );
-    expect(pushService.sendPush).toHaveBeenCalledTimes(1);
+    expect(pushes()).toEqual([
+      expect.objectContaining({
+        to: recipientId,
+        type: 'reelMention',
+        data: { actorId, reelId },
+      }),
+    ]);
   });
 });

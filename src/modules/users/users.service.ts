@@ -13,8 +13,8 @@ import {
   UserDocument,
 } from './schemas/user.schema';
 import type { Types } from 'mongoose';
-import * as bcrypt from 'bcrypt';
 import { EditableProfileFields, UsersRepository } from './users.repository';
+import { PhoneLookupLimit } from './phone-lookup-limit.service';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { UpdatePrivacyDto } from './dto/update-privacy.dto';
 import { UpdateNotificationSettingsDto } from './dto/update-notification-settings.dto';
@@ -98,6 +98,7 @@ export class UsersService {
   constructor(
     private readonly usersRepository: UsersRepository,
     private readonly subscriptions: SubscriptionsService,
+    private readonly phoneLookups: PhoneLookupLimit,
     // Optional for older test setups: without it nothing is masked.
     @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
@@ -117,16 +118,10 @@ export class UsersService {
         );
       }
 
-      let hashedPassword;
-      if (createData.password) {
-        hashedPassword = await bcrypt.hash(createData.password, 10);
-      }
-
       return await this.usersRepository.createWith(
         {
           ciroId: await this.newCiroId(createData.name ?? ''),
           ...createData,
-          ...(hashedPassword && { password: hashedPassword }),
         },
         ({ _id }, session) =>
           this.subscriptions.grant(
@@ -159,12 +154,19 @@ export class UsersService {
     return this.usersRepository.findByPhoneNumber(phoneNumber);
   }
 
-  async findByEmail(email: string): Promise<UserDocument | null> {
-    return this.usersRepository.findOne({ email });
+  /** The same for a number that [userId] typed, which counts towards a limit (429). */
+  async lookUpPhoneNumber(userId: string, phoneNumber: string) {
+    await this.phoneLookups.count(userId, 1);
+    return this.findByPhoneNumber(phoneNumber);
   }
 
   async findById(id: string): Promise<UserDocument | null> {
     return this.usersRepository.findById(id);
+  }
+
+  /** The other lookups leave the role out. */
+  findRole(id: string) {
+    return this.usersRepository.findRole(id);
   }
 
   /**
@@ -215,14 +217,15 @@ export class UsersService {
     }
     if (dto.bio != null) set.bio = dto.bio.trim();
     if (dto.avatarUrl != null) {
-      // `setAvatar` deletes the file `avatarUrl` points at, so a user must
-      // never be able to point it at another user's upload.
+      // Never an address of the user's choice. Another website would see who
+      // opens the picture, and `setAvatar` deletes the file it points at,
+      // which must not be another user's upload.
       if (
-        dto.avatarUrl.startsWith(AVATAR_PUBLIC_PREFIX) &&
+        dto.avatarUrl !== '' &&
         dto.avatarUrl !== (await this.getMe(userId)).avatarUrl
       ) {
         throw new BadRequestException(
-          'avatarUrl must be your current avatar. Use POST /users/me/avatar to upload a new one.',
+          'avatarUrl must be empty or your current avatar. Use POST /users/me/avatar to upload a new one.',
         );
       }
       set.avatarUrl = dto.avatarUrl;
@@ -276,28 +279,26 @@ export class UsersService {
 
   /**
    * `GET /users/ciro-id/:ciroId`: another user's public profile, with their
-   * photo and bio privacy settings applied. 404 if there is no such user or
-   * either user blocked the other.
+   * photo and bio privacy settings applied. 404 if there is no such user,
+   * either user blocked the other, or the user is banned.
    *
    * With `code` (`GET /users/ciro-id/:ciroId/:code`, a scanned profile link)
    * also 404 if the link was made for a previous owner of this ciroId.
    */
   async getByCiroId(viewerId: string, requestedCiroId: string, code?: string) {
     const ciroId = requestedCiroId.toLowerCase();
-    const found = await this.usersRepository.findByCiroId(ciroId);
-    if (!found) throw new NotFoundException('User not found');
+    const profile = await this.usersRepository.findByCiroId(ciroId);
+    if (!profile) throw new NotFoundException('User not found');
 
-    const { blockedUsers, ...profile } = found;
     const ownerId = String(profile._id);
     if (code !== undefined && code !== profileCodeFor(ownerId, ciroId)) {
       throw new NotFoundException('User not found');
     }
     if (ownerId === viewerId) return profile;
 
-    const blocked =
-      (blockedUsers ?? []).some((id) => id.toString() === viewerId) ||
-      (await this.getBlockedUserIds(viewerId)).includes(ownerId);
-    if (blocked) throw new NotFoundException('User not found');
+    if (await this.usersRepository.isBlockedBetween(viewerId, ownerId)) {
+      throw new NotFoundException('User not found');
+    }
 
     if (!this.settingsReader) return profile;
     return maskProfile(
@@ -433,13 +434,13 @@ export class UsersService {
     return locationUpdatedAt;
   }
 
-  /** Stopping sharing keeps the last known `location` (for history/debugging)
-   * but excludes the user from Following-tab queries until they share again. */
-  async setSharingLocation(userId: string, enabled: boolean): Promise<void> {
+  /** The user leaves the map, and their last position is deleted. */
+  async stopSharingLocation(userId: string): Promise<void> {
     await this.usersRepository.updateOne(
       { _id: userId },
       {
-        isSharingLocation: enabled,
+        $set: { isSharingLocation: false },
+        $unset: { location: 1, locationUpdatedAt: 1 },
       },
     );
   }
@@ -474,11 +475,6 @@ export class UsersService {
     return user?.isGhostMode === true;
   }
 
-  async getBlockedUserIds(userId: string): Promise<string[]> {
-    const user = await this.usersRepository.findById(userId);
-    return (user?.blockedUsers ?? []).map((id) => id.toString());
-  }
-
   async findManyByIds(ids: string[]) {
     return this.usersRepository.findManyByIds(ids);
   }
@@ -491,8 +487,18 @@ export class UsersService {
    * Only safe public fields are returned (no password, no tokens), and each
    * contact's privacy settings apply: a hidden photo comes back as an empty
    * `avatarUrl`, a hidden last seen as `isOnline: false` without `updatedAt`.
+   *
+   * The app sends the whole address book at every start, so only the numbers
+   * that were not in the last one count towards the limit (429).
    */
   async syncContacts(userId: string, phoneNumbers: string[]) {
+    const known = new Set(
+      await this.usersRepository.findSyncedContacts(userId),
+    );
+    await this.phoneLookups.count(
+      userId,
+      phoneNumbers.filter((number) => !known.has(number)).length,
+    );
     await this.usersRepository.updateOne(
       { _id: userId },
       {
@@ -511,8 +517,20 @@ export class UsersService {
     );
   }
 
-  async findMutualContactIds(userId: string) {
-    return this.usersRepository.findMutualContactIds(userId);
+  /** Forgets the numbers of the last contact sync. Safe to repeat. */
+  async deleteContacts(userId: string): Promise<void> {
+    await this.usersRepository.updateOne(
+      { _id: userId },
+      { $set: { syncedContacts: [] } },
+    );
+  }
+
+  async findLocationPeerIds(userId: string): Promise<string[]> {
+    return this.usersRepository.findLocationPeerIds(userId);
+  }
+
+  async findBlockedEitherWay(userId: string): Promise<Set<string>> {
+    return this.usersRepository.findBlockedEitherWay(userId);
   }
 
   async updateOnlineStatus(userId: string, isOnline: boolean): Promise<void> {

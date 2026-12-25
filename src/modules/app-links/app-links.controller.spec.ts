@@ -27,7 +27,7 @@ describe('App links', () => {
     app = moduleRef.createNestApplication();
     app.useGlobalInterceptors(new GlobalResponseInterceptor());
     app.useGlobalFilters(new GlobalExceptionFilter());
-    await app.init();
+    await app.listen(0, '127.0.0.1');
   });
 
   beforeEach(() => {
@@ -42,9 +42,9 @@ describe('App links', () => {
   const get = (path: string) => request(app.getHttpServer()).get(path);
 
   describe('profileLinkFor', () => {
-    it('uses cirochat.com by default', () => {
+    it('uses ciro.app by default', () => {
       expect(profileLinkFor('user1', 'ahmed_m')).toMatch(
-        /^https:\/\/cirochat\.com\/u\/ahmed_m\/[0-9a-f]{10}$/,
+        /^https:\/\/ciro\.app\/u\/ahmed_m\/[0-9a-f]{10}$/,
       );
     });
 
@@ -101,7 +101,7 @@ describe('App links', () => {
     });
   });
 
-  it('serves the Apple file as plain JSON for /u/ links only', async () => {
+  it('serves the Apple file as plain JSON for profile and reel links only', async () => {
     const res = await get('/.well-known/apple-app-site-association').expect(
       200,
     );
@@ -112,7 +112,7 @@ describe('App links', () => {
         details: [
           {
             appIDs: ['TY73VN2JFG.com.cirochat.zooz.chinaparts'],
-            components: [{ '/': '/u/*' }],
+            components: [{ '/': '/u/*' }, { '/': '/reels/*' }],
           },
         ],
       },
@@ -126,7 +126,6 @@ describe('App links', () => {
     });
 
     it('lists every fingerprint as plain JSON', async () => {
-      process.env.ANDROID_PACKAGE_NAME = 'com.cirochat.app';
       process.env.ANDROID_CERT_SHA256 = 'AA:BB, CC:DD,';
 
       const res = await get('/.well-known/assetlinks.json').expect(200);

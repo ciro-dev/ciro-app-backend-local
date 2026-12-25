@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ChatService } from './chat.service';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { MessagesRepository } from './messages.repository';
+import { PhoneLookupLimit } from '../users/phone-lookup-limit.service';
 import { UsersRepository } from '../users/users.repository';
 import { Types } from 'mongoose';
 import {
@@ -25,7 +26,11 @@ describe('ChatService', () => {
     removeAdmin: jest.Mock;
     removeParticipant: jest.Mock;
   };
-  let usersRepository: { findById: jest.Mock };
+  let usersRepository: {
+    findById: jest.Mock;
+    isBlockedBetween: jest.Mock;
+    findBlockedEitherWay: jest.Mock;
+  };
   let messagesRepository: {
     findByClientMessageId: jest.Mock;
     create: jest.Mock;
@@ -67,7 +72,11 @@ describe('ChatService', () => {
       removeAdmin: jest.fn(),
       removeParticipant: jest.fn(),
     };
-    usersRepository = { findById: jest.fn() };
+    usersRepository = {
+      findById: jest.fn(),
+      isBlockedBetween: jest.fn().mockResolvedValue(false),
+      findBlockedEitherWay: jest.fn().mockResolvedValue(new Set()),
+    };
     messagesRepository = {
       findByClientMessageId: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue(mockMessage),
@@ -85,6 +94,7 @@ describe('ChatService', () => {
         { provide: ChatRoomsRepository, useValue: chatRoomsRepository },
         { provide: MessagesRepository, useValue: messagesRepository },
         { provide: UsersRepository, useValue: usersRepository },
+        { provide: PhoneLookupLimit, useValue: { count: jest.fn() } },
       ],
     }).compile();
 
@@ -146,6 +156,60 @@ describe('ChatService', () => {
         mockMessage._id.toString(),
       );
     });
+  });
+
+  describe('saveMessage access', () => {
+    const roomId = mockRoom._id.toHexString();
+    const payload = {
+      chatRoomId: roomId,
+      content: 'Hi',
+      clientMessageId: 'client-msg-3',
+    };
+
+    beforeEach(() => {
+      chatRoomsRepository.findById.mockResolvedValue(mockRoom);
+    });
+
+    it('refuses a sender who is not in the room, and stores nothing', async () => {
+      await expect(
+        service.saveMessage(new Types.ObjectId().toHexString(), payload),
+      ).rejects.toThrow(ForbiddenException);
+      expect(messagesRepository.create).not.toHaveBeenCalled();
+      expect(messagesRepository.findByClientMessageId).not.toHaveBeenCalled();
+    });
+
+    it('returns the saved message when the sender retries', async () => {
+      messagesRepository.findByClientMessageId.mockResolvedValue(mockMessage);
+
+      await expect(
+        service.saveMessage(mockRoom.participants[0].toHexString(), payload),
+      ).resolves.toEqual({ message: mockMessage, isNew: false });
+    });
+
+    it("refuses another member's message id", async () => {
+      messagesRepository.findByClientMessageId.mockResolvedValue(mockMessage);
+
+      await expect(
+        service.saveMessage(mockRoom.participants[1].toHexString(), payload),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  it('leaveGroup refuses someone who is not in the group, and writes nothing', async () => {
+    chatRoomsRepository.findById.mockResolvedValue({
+      ...mockRoom,
+      type: 'GROUP',
+      admins: ['+966500000001'],
+    });
+
+    await expect(
+      service.leaveGroup(
+        '+966500000009',
+        new Types.ObjectId().toHexString(),
+        mockRoom._id.toHexString(),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    expect(messagesRepository.create).not.toHaveBeenCalled();
   });
 
   describe('receipts', () => {

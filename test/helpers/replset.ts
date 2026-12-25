@@ -42,13 +42,22 @@ export interface BootOptions extends Pick<
   override?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
 }
 
-export const TEST_JWT_SECRET = 'e2e-secret';
-export const TEST_ADMIN_KEY = 'e2e-admin-key';
+export const TEST_JWT_SECRET = 'e2e-secret-of-at-least-32-characters';
+export const TEST_ADMIN_KEY = 'e2e-admin-key-of-at-least-32-characters';
 
-export async function startReplSet(): Promise<MongoMemoryReplSet> {
-  return MongoMemoryReplSet.create({
-    replSet: { count: 1, storageEngine: 'wiredTiger' },
-  });
+/**
+ * The database looks for a free port and opens it a moment later. A test file
+ * that runs at the same time can take the port in between: then try again.
+ */
+export async function startReplSet(attempts = 5): Promise<MongoMemoryReplSet> {
+  try {
+    return await MongoMemoryReplSet.create({
+      replSet: { count: 1, storageEngine: 'wiredTiger' },
+    });
+  } catch (error) {
+    if (attempts === 1 || !/already in use/.test(String(error))) throw error;
+    return startReplSet(attempts - 1);
+  }
 }
 
 export async function bootTestApp(options: BootOptions): Promise<TestApp> {
@@ -95,10 +104,11 @@ export async function bootTestApp(options: BootOptions): Promise<TestApp> {
   );
   app.useGlobalInterceptors(new GlobalResponseInterceptor());
   app.useGlobalFilters(new GlobalExceptionFilter());
-  await app.init();
   // Listen once on an ephemeral port: supertest otherwise starts and stops a
   // listener per call, which resets connections when requests run concurrently.
-  await app.listen(0);
+  // On 127.0.0.1 and not on every address: there another program may already
+  // have the same port, and would get our requests.
+  await app.listen(0, '127.0.0.1');
 
   const close = async () => {
     await app.close();

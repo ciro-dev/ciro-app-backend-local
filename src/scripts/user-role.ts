@@ -3,6 +3,7 @@ import { Module } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { getModelToken, MongooseModule } from '@nestjs/mongoose';
 import type { Model } from 'mongoose';
+import { mongoUri } from '../config/mongo-uri';
 import {
   User,
   UserDocument,
@@ -58,7 +59,7 @@ export async function setUserRole(
     ConfigModule.forRoot({ isGlobal: true }),
     MongooseModule.forRootAsync({
       useFactory: (config: ConfigService) => ({
-        uri: config.get<string>('MONGODB_URI_REPLICA'),
+        uri: mongoUri(config),
       }),
       inject: [ConfigService],
     }),

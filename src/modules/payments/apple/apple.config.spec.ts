@@ -28,6 +28,15 @@ describe('readAppleConfig', () => {
     });
   });
 
+  it('reads the number of the store reviewers while it has a code', () => {
+    const REVIEW_PHONE_NUMBER = '+966500000001';
+    expect(read({ REVIEW_PHONE_NUMBER }).reviewPhoneNumber).toBeUndefined();
+    expect(
+      read({ REVIEW_PHONE_NUMBER, REVIEW_LOGIN_CODE: '840317' })
+        .reviewPhoneNumber,
+    ).toBe(REVIEW_PHONE_NUMBER);
+  });
+
   it('reads the app ID that Joi gave as a number', () => {
     expect(read({ APPLE_APP_APPLE_ID: 1234567890 }).appAppleId).toBe(
       1234567890,

@@ -2,11 +2,13 @@ import {
   Injectable,
   UnauthorizedException,
   Inject,
+  ForbiddenException,
   BadRequestException,
   ConflictException,
   NotFoundException,
   Optional,
   Logger,
+  OnModuleInit,
   ServiceUnavailableException,
   HttpException,
   HttpStatus,
@@ -17,14 +19,12 @@ import { createHash, randomInt, randomUUID } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import type { JwtSignOptions } from '@nestjs/jwt';
 import { DEFAULT_USER_NAME, UsersService } from '../users/users.service';
+import { UserRole } from '../users/schemas/user.schema';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
-import { RegisterDto } from './dto/register.dto';
-import { LoginDto } from './dto/login.dto';
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
-import * as bcrypt from 'bcrypt';
 import { AuthSessionsRepository } from './auth-sessions.repository';
 import {
   SessionDeviceType,
@@ -39,6 +39,9 @@ import { watchRequiresLinkedChild } from '../family-core/allowance-errors';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
 import type { SmsSender } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
+import { countInWindow } from '../../common/utils/count-in-window.util';
+import { isReviewNumber, readReviewLogin } from '../../config/review-login';
 import { ChatRoom, ChatRoomDocument } from '../chat/schemas/chat-room.schema';
 
 /** `req.user` as JwtStrategy builds it; session fields only on session tokens. */
@@ -48,9 +51,12 @@ export interface PhoneChangeCaller {
   deviceType?: SessionDeviceType;
 }
 
+/** Login codes. The prefix keeps them apart from every other key in Redis. */
+export const loginOtpKey = (phoneNumber: string) => `otp:login:${phoneNumber}`;
+
 /**
- * Phone-change codes live under their own key, never the bare number a login
- * code uses, so a login code cannot move an account and the other way round.
+ * Phone-change codes live under their own key, never the one a login code
+ * uses, so a login code cannot move an account and the other way round.
  */
 const phoneChangeOtpKey = (userId: string, newPhoneNumber: string) =>
   `phone-change-otp:${userId}:${newPhoneNumber}`;
@@ -84,7 +90,7 @@ const accountDeletionAttemptsKey = (userId: string) =>
 
 /**
  * Used only when SMS_PROVIDER=none: no SMS leaves the server, so testers
- * need a code they already know.
+ * need a code they already know. Never in production (see env.schema.ts too).
  */
 const DEV_OTP = '123456';
 
@@ -98,7 +104,7 @@ const otpMessage = (code: string) =>
   `Your Ciro verification code is:\n${code}\nIt expires in 3 minutes. Do not share it with anyone.`;
 
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
   private readonly logger = new Logger(AuthService.name);
 
   constructor(
@@ -107,6 +113,7 @@ export class AuthService {
     private configService: ConfigService,
     @Inject('REDIS_CLIENT') private redisClient: Redis,
     @Inject(SMS_SENDER) private smsSender: SmsSender,
+    private smsLimits: SmsLimits,
     // 026 (research R8): per-device watch sessions. Optional so the phone-only
     // flows (and their older tests) keep working without them.
     @Optional() private authSessions?: AuthSessionsRepository,
@@ -125,24 +132,43 @@ export class AuthService {
     private chatRooms?: Model<ChatRoomDocument>,
   ) {}
 
+  onModuleInit(): void {
+    if (readReviewLogin(this.configService)) {
+      this.logger.warn(
+        'The login for store reviewers is open. Empty REVIEW_PHONE_NUMBER and REVIEW_LOGIN_CODE after the review.',
+      );
+    }
+  }
+
   async sendOtp(sendOtpDto: SendOtpDto): Promise<{ message: string }> {
     const { phoneNumber } = sendOtpDto;
-    await this.storeAndSendOtp(phoneNumber, phoneNumber);
+    await this.storeAndSendOtp(loginOtpKey(phoneNumber), phoneNumber);
     return { message: 'OTP sent successfully' };
   }
 
   /**
    * Stores a fresh code under [redisKey] (replacing any earlier one) and
-   * texts it to [phoneNumber].
+   * texts it to [phoneNumber]. The store reviewers know their code: it is
+   * stored in the same way, but no SMS is sent or counted.
    */
   private async storeAndSendOtp(
     redisKey: string,
     phoneNumber: string,
   ): Promise<void> {
-    const otp =
-      (this.configService.get<string>('SMS_PROVIDER') ?? 'none') === 'none'
-        ? DEV_OTP
-        : randomInt(0, 1_000_000).toString().padStart(6, '0');
+    const review = readReviewLogin(this.configService);
+    if (review?.phoneNumber === phoneNumber) {
+      await this.redisClient.set(redisKey, review.code, 'EX', OTP_TTL_SECONDS);
+      return;
+    }
+
+    const usesDevCode =
+      (this.configService.get<string>('SMS_PROVIDER') ?? 'none') === 'none' &&
+      this.configService.get<string>('NODE_ENV') !== 'production';
+    const otp = usesDevCode
+      ? DEV_OTP
+      : randomInt(0, 1_000_000).toString().padStart(6, '0');
+
+    const giveBack = await this.smsLimits.reserve(phoneNumber);
 
     // A new request replaces any earlier code for this key.
     await this.redisClient.set(redisKey, otp, 'EX', OTP_TTL_SECONDS);
@@ -153,6 +179,7 @@ export class AuthService {
       // Never report a code as sent when the provider rejected it: drop the
       // stored code so it cannot be guessed, and tell the app to retry.
       await this.redisClient.del(redisKey);
+      await giveBack();
       this.logger.warn(
         `OTP SMS failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -194,7 +221,8 @@ export class AuthService {
    *   (`chatrooms.admins` holds phone numbers);
    * - logs out the user's other phones (their tokens carry the old number)
    *   and ends their sockets with `sessionRevoked { reason: 'phone_changed' }`;
-   * - deletes the user's phone push tokens except [deviceToken].
+   * - deletes the user's phone push tokens except [deviceToken] and
+   *   [voipToken].
    * The watch session is left alone. This phone's open socket still holds
    * the old number: the app must reconnect it with the new access token.
    *
@@ -206,6 +234,7 @@ export class AuthService {
     newPhoneNumber: string,
     code: string,
     deviceToken?: string,
+    voipToken?: string,
   ) {
     this.assertPhoneCanChangeNumber(caller);
     const { userId, sessionId } = caller;
@@ -242,7 +271,7 @@ export class AuthService {
     // A pre-session refresh token on another phone must stop working too.
     await this.usersService.updateRefreshToken(userId, null);
 
-    await this.deletePhonePushTokensExcept(userId, deviceToken);
+    await this.deletePhonePushTokensExcept(userId, [deviceToken, voipToken]);
 
     return this.reissueTokensForThisPhone(user, sessionId);
   }
@@ -285,12 +314,12 @@ export class AuthService {
   /** Logged-out phones must not keep receiving this account's pushes. */
   private async deletePhonePushTokensExcept(
     userId: string,
-    keepToken?: string,
+    keep: (string | undefined)[],
   ): Promise<void> {
     if (!this.deviceTokens) return;
     const tokens = await this.deviceTokens.getTokens(userId);
     for (const t of tokens) {
-      if (t.platform === 'apns-watch' || t.token === keepToken) continue;
+      if (t.platform === 'apns-watch' || keep.includes(t.token)) continue;
       await this.deviceTokens.deleteTokenForUser(userId, t.token);
     }
   }
@@ -327,13 +356,25 @@ export class AuthService {
     // code is refused and a guess learns nothing.
     await this.limitOtpAttempts(otpAttemptsKey(phoneNumber));
 
-    const storedOtp = await this.redisClient.get(phoneNumber);
+    const storedOtp = await this.redisClient.get(loginOtpKey(phoneNumber));
     if (!storedOtp || storedOtp !== code) {
       throw new UnauthorizedException('Invalid or expired OTP');
     }
 
     // Check if user exists, if not create
     let user = await this.usersService.findByPhoneNumber(phoneNumber);
+    // Only here, after the right code: nobody else learns about a ban.
+    if (user?.bannedAt) throw accountBanned();
+    if (
+      user &&
+      isReviewNumber(this.configService, phoneNumber) &&
+      (await this.usersService.findRole(user._id.toString())) ===
+        UserRole.SUPER_ADMIN
+    ) {
+      throw new ForbiddenException(
+        'REVIEW_PHONE_NUMBER is the number of a super admin: use another one',
+      );
+    }
     if (!user) {
       user = await this.usersService.create({
         phoneNumber,
@@ -347,7 +388,10 @@ export class AuthService {
     }
 
     // Clear the OTP and its attempt count
-    await this.redisClient.del(phoneNumber, otpAttemptsKey(phoneNumber));
+    await this.redisClient.del(
+      loginOtpKey(phoneNumber),
+      otpAttemptsKey(phoneNumber),
+    );
 
     return this.generateAuthResponse(user);
   }
@@ -406,12 +450,14 @@ export class AuthService {
   }
 
   /**
-   * Account deletion: signs the user out everywhere. Ends every phone and
-   * watch session with its sockets (`sessionRevoked { reason:
-   * 'account_deleted' }`) and deletes all push tokens. Safe to repeat.
+   * For a deleted or banned account: signs the user out everywhere. Ends every
+   * phone and watch session with its sockets (`sessionRevoked { reason }`) and
+   * deletes all push tokens. Safe to repeat.
    */
-  async endAllAccess(userId: string): Promise<void> {
-    const reason: SessionRevokedReason = 'account_deleted';
+  async endAllAccess(
+    userId: string,
+    reason: SessionRevokedReason = 'account_deleted',
+  ): Promise<void> {
     const revoked = await this.authSessions!.revokeOtherPhoneSessions(
       userId,
       undefined,
@@ -421,68 +467,23 @@ export class AuthService {
       this.wsSessions?.disconnectSession(sid, reason);
     }
     await this.revokeDeviceSession(userId, reason);
+    this.wsSessions?.disconnectUser(userId, reason);
     await this.deviceTokens!.deleteAllTokensForUser(userId);
   }
 
   /** Counts one code try under [key]. 429 past the limit. */
   private async limitOtpAttempts(key: string): Promise<void> {
-    if ((await this.countOtpAttempt(key)) > OTP_MAX_ATTEMPTS) {
+    const tries = await countInWindow(
+      this.redisClient,
+      key,
+      OTP_ATTEMPT_WINDOW_SECONDS,
+    );
+    if (tries > OTP_MAX_ATTEMPTS) {
       throw new HttpException(
         'Too many attempts. Try again later.',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-  }
-
-  /**
-   * Counts one code try under [key] and returns the count in the current
-   * window. The expiry is set in the same MULTI as the count, so a counter
-   * can never outlive its window and lock a number for good.
-   */
-  private async countOtpAttempt(key: string): Promise<number> {
-    const results = await this.redisClient
-      .multi()
-      .set(key, 0, 'EX', OTP_ATTEMPT_WINDOW_SECONDS, 'NX')
-      .incr(key)
-      .exec();
-    // exec() gives [error, reply] per command; INCR is the second. Without a
-    // count, refuse: the limit must not open when Redis misbehaves.
-    const reply = results?.[1];
-    const count = reply?.[1];
-    if (!reply || reply[0] || typeof count !== 'number') {
-      throw reply?.[0] ?? new Error('Could not count the login code attempt');
-    }
-    return count;
-  }
-
-  async register(registerDto: RegisterDto) {
-    const { name, phoneNumber, email, password } = registerDto;
-
-    // Check if user already exists
-    if (phoneNumber) {
-      const existingPhone =
-        await this.usersService.findByPhoneNumber(phoneNumber);
-      if (existingPhone)
-        throw new ConflictException(
-          'User with this phone number already exists',
-        );
-    }
-    if (email) {
-      const existingEmail = await this.usersService.findByEmail(email);
-      if (existingEmail)
-        throw new ConflictException('User with this email already exists');
-    }
-
-    // usersService.create handles bcrypt hashing internally
-    const user = await this.usersService.create({
-      name,
-      phoneNumber,
-      email,
-      password,
-      isPhoneVerified: false,
-    });
-
-    return this.generateAuthResponse(user);
   }
 
   async refreshTokens(refreshTokenDto: RefreshTokenDto) {
@@ -491,14 +492,14 @@ export class AuthService {
     let payload: { sub: string; phoneNumber: string; sid?: string };
     try {
       payload = await this.jwtService.verifyAsync(refreshToken, {
-        secret:
-          this.configService.get<string>('JWT_SECRET') || 'default-secret',
+        secret: this.configService.getOrThrow<string>('JWT_SECRET'),
       });
     } catch {
       throw new UnauthorizedException(AUTH_ERR_INVALID_OR_EXPIRED);
     }
 
     const user = await this.usersService.findById(payload.sub);
+    if (user?.bannedAt) throw new UnauthorizedException(AUTH_ERR_REVOKED);
 
     // 026: a token with `sid` belongs to a device session and rotates inside it.
     if (payload.sid) {
@@ -525,12 +526,15 @@ export class AuthService {
    * expired token still logs out (the session record is closed either way).
    * A token issued before phone sessions clears `user.refreshToken` instead.
    */
-  async logout(refreshToken: string, deviceToken?: string): Promise<void> {
+  async logout(
+    refreshToken: string,
+    deviceToken?: string,
+    voipToken?: string,
+  ): Promise<void> {
     let payload: { sub?: string; sid?: string; typ?: string };
     try {
       payload = await this.jwtService.verifyAsync(refreshToken, {
-        secret:
-          this.configService.get<string>('JWT_SECRET') || 'default-secret',
+        secret: this.configService.getOrThrow<string>('JWT_SECRET'),
         ignoreExpiration: true,
       });
     } catch {
@@ -557,8 +561,8 @@ export class AuthService {
       }
     }
 
-    if (deviceToken) {
-      await this.deviceTokens?.deleteTokenForUser(userId, deviceToken);
+    for (const token of [deviceToken, voipToken]) {
+      if (token) await this.deviceTokens?.deleteTokenForUser(userId, token);
     }
   }
 
@@ -682,31 +686,8 @@ export class AuthService {
     return { ...tokens, user: userObj };
   }
 
-  async login(loginDto: LoginDto) {
-    const { phoneNumber, email, password } = loginDto;
-
-    let user;
-    if (phoneNumber) {
-      user = await this.usersService.findByPhoneNumber(phoneNumber);
-    } else if (email) {
-      user = await this.usersService.findByEmail(email);
-    }
-
-    if (!user || !user.password) {
-      // If user registered with OTP only, they might not have a password
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-    if (!isPasswordValid) {
-      throw new UnauthorizedException('Invalid credentials');
-    }
-
-    return this.generateAuthResponse(user);
-  }
-
   /**
-   * Tokens for a phone login (OTP, register, password login, legacy refresh).
+   * Tokens for a phone login (SMS code, legacy refresh).
    * Each login gets its own `phone` session, so logging in on a second phone
    * leaves the first one signed in. Without the sessions repository (older
    * test setups) it falls back to the single `user.refreshToken`.
@@ -771,6 +752,14 @@ export class AuthService {
     delete userObj.refreshToken;
     return { ...tokens, user: userObj };
   }
+}
+
+/** The app explains this code to the user. The reason stays with the staff. */
+function accountBanned(): ForbiddenException {
+  return new ForbiddenException({
+    message: 'This account is closed because it broke the rules',
+    error: 'ACCOUNT_BANNED',
+  });
 }
 
 /** The user fields token signing and auth responses read. */

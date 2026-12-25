@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
+import { unlink } from 'fs/promises';
 import { Types } from 'mongoose';
 import { ChatRoomDocument, ChatRoomType } from './schemas/chat-room.schema';
 import { MessageDocument, MessageType } from './schemas/message.schema';
@@ -12,9 +13,13 @@ import {
   CreateGroupDto,
   AddParticipantsDto,
   RemoveParticipantDto,
+  UpdateGroupDto,
 } from './dto/group.dto';
+import { CHAT_CONFIG } from './chat.config';
+import { chatFilePath } from './chat-media';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { MessagesRepository } from './messages.repository';
+import { PhoneLookupLimit } from '../users/phone-lookup-limit.service';
 import { UsersRepository } from '../users/users.repository';
 import { DELETED_USER_NAME } from '../users/deleted-user';
 
@@ -24,6 +29,7 @@ export class ChatService {
     private readonly chatRoomsRepository: ChatRoomsRepository,
     private readonly messagesRepository: MessagesRepository,
     private readonly usersRepository: UsersRepository,
+    private readonly phoneLookups: PhoneLookupLimit,
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -47,7 +53,11 @@ export class ChatService {
   /**
    * Resolves (finds or creates) a private 1-on-1 chat room between the requester
    * and a target user identified by phone number. Safe to call multiple times —
-   * returns the same room if one already exists.
+   * returns the same room if one already exists. After a block the old room
+   * can still be opened and read, but no new one is made (403).
+   *
+   * When `isNew`, the target must hear of the room (`broadcastNewChatRoom`):
+   * their app ignores messages of a chat it does not know.
    */
   async resolvePrivateRoom(
     requesterId: string,
@@ -79,14 +89,19 @@ export class ChatService {
     );
     let isNew = false;
     if (!room) {
+      if (await this.isBlockedBetween(requesterId, targetId)) {
+        throw new ForbiddenException('You cannot start a chat with this user.');
+      }
       const participants = [
         new Types.ObjectId(requesterId),
         new Types.ObjectId(targetId),
       ];
-      room = await this.chatRoomsRepository.create({
-        type: ChatRoomType.PRIVATE,
-        participants,
-      });
+      room = await this.chatRoomsRepository.withMembers(
+        await this.chatRoomsRepository.create({
+          type: ChatRoomType.PRIVATE,
+          participants,
+        }),
+      );
       isNew = true;
     }
 
@@ -110,6 +125,7 @@ export class ChatService {
   ): Promise<{ message: MessageDocument; isNew: boolean }> {
     const room = await this.chatRoomsRepository.findById(payload.chatRoomId);
     if (!room) throw new NotFoundException('Chat room not found');
+    this.assertIsParticipant(room, senderId);
 
     // ── Idempotency guard ────────────────────────────────────────────────────
     // If this clientMessageId already exists in MongoDB the client is retrying
@@ -121,7 +137,17 @@ export class ChatService {
         payload.clientMessageId,
       );
       if (existing) {
+        if (existing.senderId.toString() !== senderId) {
+          throw new ForbiddenException('This message id is already in use.');
+        }
         return { message: existing, isNew: false };
+      }
+    }
+
+    if (room.type === ChatRoomType.PRIVATE) {
+      const other = room.participants.find((p) => p.toString() !== senderId);
+      if (other && (await this.isBlockedBetween(senderId, other.toString()))) {
+        throw new ForbiddenException('You cannot write to this user.');
       }
     }
 
@@ -293,10 +319,10 @@ export class ChatService {
     dto: CreateGroupDto,
   ): Promise<ChatRoomDocument> {
     // Resolve all participant phone numbers → ObjectIds (excluding creator, handled separately)
-    const participantIds = await this.resolvePhoneNumbersToObjectIds([
-      creatorPhoneNumber,
-      ...dto.participants,
-    ]);
+    const participantIds = await this.resolvePhoneNumbersToObjectIds(
+      creatorId,
+      [creatorPhoneNumber, ...dto.participants],
+    );
 
     const room = await this.chatRoomsRepository.create({
       type: ChatRoomType.GROUP,
@@ -311,21 +337,24 @@ export class ChatService {
       `${creatorPhoneNumber} created the group "${dto.name}"`,
     );
 
-    return room;
+    return this.chatRoomsRepository.withMembers(room);
   }
 
   /**
-   * Adds new participants to a group. Requester must be an admin.
+   * Adds new participants to a group. Requester must be an admin. Returns the
+   * group and the ids of those who were not in it before.
    */
   async addParticipants(
     requesterPhoneNumber: string,
+    requesterUserId: string,
     roomId: string,
     dto: AddParticipantsDto,
-  ): Promise<ChatRoomDocument> {
+  ): Promise<{ room: ChatRoomDocument; addedIds: string[] }> {
     const room = await this.findGroupOrFail(roomId);
     this.assertIsAdmin(room, requesterPhoneNumber);
 
     const newUserIds = await this.resolvePhoneNumbersToObjectIds(
+      requesterUserId,
       dto.phoneNumbersToAdd,
     );
     const updated = await this.chatRoomsRepository.addParticipants(
@@ -339,7 +368,13 @@ export class ChatService {
       `${requesterPhoneNumber} added ${addedList}`,
     );
 
-    return updated!;
+    const before = new Set(room.participants.map((id) => id.toString()));
+    return {
+      room: await this.chatRoomsRepository.withMembers(updated!),
+      addedIds: newUserIds
+        .map((id) => id.toString())
+        .filter((id) => !before.has(id)),
+    };
   }
 
   /**
@@ -350,7 +385,7 @@ export class ChatService {
     requesterPhoneNumber: string,
     roomId: string,
     dto: RemoveParticipantDto,
-  ): Promise<ChatRoomDocument> {
+  ): Promise<{ room: ChatRoomDocument; removedUserId: string }> {
     const room = await this.findGroupOrFail(roomId);
     this.assertIsAdmin(room, requesterPhoneNumber);
 
@@ -386,7 +421,7 @@ export class ChatService {
       `${requesterPhoneNumber} removed ${dto.phoneNumberToRemove}`,
     );
 
-    return updated!;
+    return { room: updated!, removedUserId: targetUser._id.toString() };
   }
 
   /**
@@ -399,6 +434,7 @@ export class ChatService {
     roomId: string,
   ): Promise<{ message: string; newAdmin: string | null }> {
     const room = await this.findGroupOrFail(roomId);
+    this.assertIsParticipant(room, requesterUserId);
 
     const isAdmin = room.admins.includes(requesterPhoneNumber);
     const isLastAdmin = isAdmin && room.admins.length === 1;
@@ -498,7 +534,7 @@ export class ChatService {
   async updateGroup(
     requesterPhoneNumber: string,
     roomId: string,
-    dto: { name?: string; avatarUrl?: string },
+    dto: UpdateGroupDto,
   ): Promise<ChatRoomDocument> {
     const room = await this.findGroupOrFail(roomId);
     this.assertIsAdmin(room, requesterPhoneNumber);
@@ -557,12 +593,23 @@ export class ChatService {
     return user.blockedUsers || [];
   }
 
-  async isBlocked(senderId: string, recipientId: string): Promise<boolean> {
-    // Check if recipient has blocked sender
-    const recipient = await this.usersRepository.findById(recipientId);
-    if (!recipient || !recipient.blockedUsers) return false;
+  /** Who [userId] has blocked, with names: the list where they unblock them. */
+  async getBlockedPeople(userId: string) {
+    const ids = (await this.getBlockList(userId)).map((id) => id.toString());
+    const people = await this.usersRepository.findManyByIds(ids);
+    return people.map((person) => ({
+      id: person._id.toString(),
+      name: person.name ?? '',
+      ciroId: person.ciroId ?? '',
+    }));
+  }
 
-    return recipient.blockedUsers.some((id) => id.toString() === senderId);
+  /**
+   * Whether one of the two has blocked the other. Then neither may write to,
+   * call or add the other. Do not tell the user who blocked whom.
+   */
+  async isBlockedBetween(userA: string, userB: string): Promise<boolean> {
+    return this.usersRepository.isBlockedBetween(userA, userB);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -580,6 +627,13 @@ export class ChatService {
     return room;
   }
 
+  /** Throws 403 if [userId] is not in the room. */
+  private assertIsParticipant(room: ChatRoomDocument, userId: string): void {
+    if (!room.participants.some((p) => p.toString() === userId)) {
+      throw new ForbiddenException('You are not in this chat.');
+    }
+  }
+
   /** Throws 403 if the given phoneNumber is not in the room's admins array. */
   private assertIsAdmin(room: ChatRoomDocument, phoneNumber: string): void {
     if (!room.admins.includes(phoneNumber)) {
@@ -590,13 +644,18 @@ export class ChatService {
   }
 
   /**
-   * Resolves an array of phone numbers to MongoDB ObjectIds.
-   * Throws a 404 if any phone number is not found in the DB.
+   * Resolves the phone numbers of people [requesterId] adds to a group to
+   * MongoDB ObjectIds. Throws a 404 if any phone number is not found in the
+   * DB, and a 403 if one of them and the requester blocked each other.
    */
   private async resolvePhoneNumbersToObjectIds(
+    requesterId: string,
     phoneNumbers: string[],
   ): Promise<Types.ObjectId[]> {
     const uniqueNumbers = [...new Set(phoneNumbers)];
+    await this.phoneLookups.count(requesterId, uniqueNumbers.length);
+    const blocked =
+      await this.usersRepository.findBlockedEitherWay(requesterId);
     const objectIds: Types.ObjectId[] = [];
 
     for (const phone of uniqueNumbers) {
@@ -604,6 +663,10 @@ export class ChatService {
       if (!user)
         throw new NotFoundException(
           `User with phone number "${phone}" not found.`,
+        );
+      if (blocked.has(user._id.toString()))
+        throw new ForbiddenException(
+          `"${phone}" cannot be added to the group.`,
         );
       objectIds.push(user._id);
     }
@@ -620,16 +683,77 @@ export class ChatService {
     return this.messagesRepository.findByClientMessageId(clientMessageId);
   }
 
-  /** Soft-deletes a message: sets isDeleted=true and clears content. */
-  async softDeleteMessage(
-    clientMessageId: string,
+  /**
+   * "Delete for everyone": empties the message and deletes its files. Only
+   * the sender may do it, and only for a while (CHAT_CONFIG). Returns the
+   * room of the message, or null when it may not be deleted.
+   */
+  async deleteForEveryone(
     requesterId: string,
-    windowMinutes: number,
-  ): Promise<void> {
-    await this.messagesRepository.softDelete(
+    clientMessageId: string,
+  ): Promise<{ chatRoomId: string } | null> {
+    const message = await this.messagesRepository.softDelete(
       clientMessageId,
       requesterId,
-      windowMinutes,
+      CHAT_CONFIG.DELETE_WINDOW_MINUTES,
     );
+    if (!message) return null;
+
+    await this.removeFilesOf(message);
+    return { chatRoomId: message.chatRoomId.toString() };
+  }
+
+  /**
+   * For staff: the same for any message, whoever sent it and however old it
+   * is. [id] is the `_id`. Null when it is already deleted.
+   */
+  async removeMessage(
+    id: string,
+  ): Promise<{ chatRoomId: string; clientMessageId?: string } | null> {
+    const message = await this.messagesRepository.softDeleteById(id);
+    if (!message) return null;
+
+    await this.removeFilesOf(message);
+    return {
+      chatRoomId: message.chatRoomId.toString(),
+      clientMessageId: message.clientMessageId,
+    };
+  }
+
+  /**
+   * For staff: deletes a group with all its messages and files. Returns the
+   * people who were in it. Safe to repeat.
+   */
+  async deleteGroup(roomId: string): Promise<string[]> {
+    const room = await this.chatRoomsRepository.findById(roomId);
+    if (room?.type !== ChatRoomType.GROUP) return [];
+
+    // One by one, and the room last: after a failure a repeat continues, and
+    // no file is left without the message that names it.
+    for (const id of await this.messagesRepository.findIdsWithFiles(roomId)) {
+      await this.removeMessage(id);
+    }
+    await this.messagesRepository.deleteAllInRoom(roomId);
+    await this.chatRoomsRepository.deleteRoom(roomId);
+    await this.removeFile(room.avatarUrl);
+    return room.participants.map(String);
+  }
+
+  private async removeFilesOf(message: MessageDocument): Promise<void> {
+    await this.removeFile(message.fileUrl);
+    await this.removeFile(message.metadata?.thumbnailUrl);
+  }
+
+  /**
+   * Deletes a file of a deleted message, unless another message or a group
+   * picture uses it. The app names the file, so without this check anyone
+   * could delete another person's file with a message of their own.
+   */
+  private async removeFile(fileUrl: string | undefined): Promise<void> {
+    const path = chatFilePath(fileUrl);
+    if (!fileUrl || !path) return;
+    if (await this.messagesRepository.isFileInUse(fileUrl)) return;
+    if (await this.chatRoomsRepository.isAvatarInUse(fileUrl)) return;
+    await unlink(path).catch(() => undefined);
   }
 }

@@ -9,6 +9,12 @@ import {
   MessageType,
 } from './schemas/message.schema';
 
+/** What "delete for everyone" leaves of a message. */
+const EMPTY_MESSAGE = {
+  $set: { isDeleted: true, content: '', waveformSamples: [] },
+  $unset: { fileUrl: 1, metadata: 1 },
+};
+
 @Injectable()
 export class MessagesRepository extends BaseRepository<MessageDocument> {
   constructor(
@@ -199,6 +205,22 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
     }
   }
 
+  /** Whether a message that is not deleted still uses this file. */
+  async isFileInUse(fileUrl: string): Promise<boolean> {
+    const user = await this.messageModel
+      .exists({
+        $or: [{ fileUrl }, { 'metadata.thumbnailUrl': fileUrl }],
+        isDeleted: false,
+      })
+      .exec();
+    return user !== null;
+  }
+
+  /**
+   * Empties a message of [requesterId] that is not older than
+   * [windowMinutes]. Returns the message as it was before, so that the caller
+   * can delete its files, or null when it may not be deleted.
+   */
   async softDelete(
     clientMessageId: string,
     requesterId: string,
@@ -213,9 +235,41 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
           createdAt: { $gte: cutoff },
           isDeleted: false,
         },
-        { $set: { isDeleted: true, content: '' } },
-        { returnDocument: 'after' },
+        EMPTY_MESSAGE,
+        { returnDocument: 'before' },
       )
+      .exec();
+  }
+
+  /**
+   * As `softDelete`, for staff: any message, at any time. [id] is the `_id`.
+   * Null when it is already deleted.
+   */
+  async softDeleteById(id: string): Promise<MessageDocument | null> {
+    return this.messageModel
+      .findOneAndUpdate({ _id: id, isDeleted: false }, EMPTY_MESSAGE, {
+        returnDocument: 'before',
+      })
+      .exec();
+  }
+
+  /** The `_id`s of the messages in a room that still have a file. */
+  async findIdsWithFiles(roomId: string): Promise<string[]> {
+    const messages = await this.messageModel
+      .find({
+        chatRoomId: new Types.ObjectId(roomId),
+        fileUrl: { $exists: true },
+        isDeleted: false,
+      })
+      .select('_id')
+      .lean()
+      .exec();
+    return messages.map((message) => message._id.toString());
+  }
+
+  async deleteAllInRoom(roomId: string): Promise<void> {
+    await this.messageModel
+      .deleteMany({ chatRoomId: new Types.ObjectId(roomId) })
       .exec();
   }
 }

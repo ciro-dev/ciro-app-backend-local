@@ -15,12 +15,19 @@ export class DeviceTokensRepository {
     private readonly model: Model<DeviceTokenDocument>,
   ) {}
 
+  /**
+   * Links the phone behind [token] to [userId], and to nobody else: the person
+   * who used this phone before must not get their notifications here.
+   */
   async upsertToken(
     userId: string,
     token: string,
     platform: DevicePlatform,
     locale: PushLocale = 'ar',
   ): Promise<void> {
+    await this.model
+      .deleteMany({ token, userId: { $ne: new Types.ObjectId(userId) } })
+      .exec();
     await this.model
       .findOneAndUpdate(
         { userId: new Types.ObjectId(userId), token },
@@ -65,7 +72,7 @@ export class DeviceTokensRepository {
       .exec();
   }
 
-  /** APNs answered 410 / BadDeviceToken. */
+  /** Apple or Firebase says that the app is no longer on this phone. */
   async deleteToken(token: string): Promise<void> {
     await this.model.deleteMany({ token }).exec();
   }

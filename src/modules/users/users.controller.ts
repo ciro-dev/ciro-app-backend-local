@@ -1,5 +1,6 @@
 import {
   Controller,
+  Delete,
   Get,
   Post,
   Put,
@@ -16,6 +17,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import { UsersService } from './users.service';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { requireRealPicture } from '../../common/files/upload-options';
 import { SyncContactsDto } from './dto/sync-contacts.dto';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { ChangeCiroIdDto } from './dto/change-ciro-id.dto';
@@ -146,6 +148,7 @@ export class UsersController {
     @UploadedFile() file?: Express.Multer.File,
   ) {
     if (!file) throw new BadRequestException('No file provided');
+    await requireRealPicture(file);
     const user = await this.usersService.setAvatar(
       req.user.userId,
       file.filename,
@@ -247,5 +250,17 @@ export class UsersController {
       message: `Found ${registeredContacts.length} registered contact(s).`,
       data: registeredContacts,
     };
+  }
+
+  /**
+   * Deletes the numbers of the caller's address book: they turned contact
+   * sync off. From then on nobody counts as their contact, so everything they
+   * show only to contacts is hidden.
+   */
+  @UseGuards(JwtAuthGuard)
+  @Delete('me/contacts')
+  async deleteContacts(@Request() req: AuthedRequest) {
+    await this.usersService.deleteContacts(req.user.userId);
+    return { message: 'Contacts deleted.', data: null };
   }
 }

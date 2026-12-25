@@ -3,7 +3,7 @@ import type { MulterOptions } from '@nestjs/platform-express/multer/interfaces/m
 import { diskStorage } from 'multer';
 import { mkdirSync } from 'fs';
 import { unlink } from 'fs/promises';
-import { basename, join } from 'path';
+import { basename, resolve } from 'path';
 import { randomUUID } from 'crypto';
 
 /** Disk folder for avatars, inside the statically served `./uploads`. */
@@ -55,20 +55,28 @@ export const avatarUploadOptions: MulterOptions = {
 const logger = new Logger('AvatarStorage');
 
 /**
- * Best-effort delete of an uploaded avatar file, given its public path.
- * Ignores anything that is not under `/uploads/avatars/` (external URLs,
- * empty values), and uses only the base name, so a stored path can never
- * point the delete outside the avatar folder.
+ * Where an uploaded avatar is on disk, given its public path. Null for
+ * anything that is not under `/uploads/avatars/` (external URLs, empty
+ * values). Uses only the base name, so a stored path can never point outside
+ * the avatar folder.
  */
-export async function removeAvatarFile(publicPath: string): Promise<void> {
-  if (!publicPath?.startsWith(AVATAR_PUBLIC_PREFIX)) return;
-  const fileName = basename(publicPath);
+export function avatarFilePath(publicPath: string | undefined): string | null {
+  if (!publicPath?.startsWith(AVATAR_PUBLIC_PREFIX)) return null;
+  return resolve(AVATAR_UPLOAD_DIR, basename(publicPath));
+}
+
+/** Best-effort delete of an uploaded avatar file, given its public path. */
+export async function removeAvatarFile(
+  publicPath: string | undefined,
+): Promise<void> {
+  const path = avatarFilePath(publicPath);
+  if (!path) return;
   try {
-    await unlink(join(AVATAR_UPLOAD_DIR, fileName));
+    await unlink(path);
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
       logger.warn(
-        `Could not delete avatar file ${fileName}: ${err instanceof Error ? err.message : String(err)}`,
+        `Could not delete avatar file ${basename(path)}: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }

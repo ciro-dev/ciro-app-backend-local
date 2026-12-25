@@ -6,6 +6,8 @@
  * phase). The shape here is unchanged in spirit from v1 so `ReelsService`
  * and the controllers did not need to change their calling conventions.
  */
+import type { ReportReason } from '../moderation/report-reason';
+import type { Reel } from './schemas/reel.schema';
 
 export interface ReelCreatorRecord {
   id: string;
@@ -132,15 +134,14 @@ export interface FollowedUserDto {
   avatarUrl: string;
 }
 
-/** v4 (FR-069): mirrors `ReelReportReason` schema enum's string values — kept
- * as a plain union here so this abstract-contract file stays free of any
- * Mongoose/schema import (consistent with the rest of the file). */
-export type ReelReportReasonValue =
-  | 'spam'
-  | 'nudity'
-  | 'violence'
-  | 'hate_speech'
-  | 'other';
+/** v4 (FR-069): the values of `ReportReason`, as plain strings. */
+export type ReelReportReasonValue = `${ReportReason}`;
+
+/** A recorded report, with what staff need to know about the reel. */
+export interface ReelReportResult {
+  alreadyReported: boolean;
+  reel: Pick<Reel, 'creatorId' | 'description' | 'videoUrl'>;
+}
 
 /** v4 (FR-071): one entry in a report-hidden reel's audit trail. */
 export interface AdminReportSummary {
@@ -357,12 +358,7 @@ export interface ReelsRepository {
     viewerId: string,
     reason: ReelReportReasonValue,
     customReason: string | undefined,
-  ): Promise<
-    | { reported: true; alreadyReported: boolean }
-    | 'self'
-    | 'rate_limited'
-    | null
-  >;
+  ): Promise<ReelReportResult | 'self' | 'rate_limited' | null>;
 
   /**
    * v4 (FR-075): original reels created by users the viewer follows — NEVER

@@ -1,6 +1,7 @@
 import { unlink } from 'fs/promises';
-import { join } from 'path';
+import { resolve } from 'path';
 import { Types } from 'mongoose';
+import { STATUS_UPLOAD_DIR } from './status-media';
 import { StatusRepository } from './status.repository';
 
 jest.mock('fs/promises', () => ({ unlink: jest.fn() }));
@@ -43,7 +44,7 @@ describe('StatusRepository deleteAllOfUser (account deletion)', () => {
 
     expect(model.find).toHaveBeenCalledWith({ authorId: userId });
     expect(calls).toEqual([
-      `unlink ${join('./uploads/status', 'photo.jpg')}`,
+      `unlink ${resolve(STATUS_UPLOAD_DIR, 'photo.jpg')}`,
       'deleteOne',
       'deleteOne',
     ]);

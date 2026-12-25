@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
+import { blockedEitherWay } from './blocks';
 import { DELETED_USER_NAME, deletedPhoneNumber } from './deleted-user';
 import { User, UserDocument, UserRole } from './schemas/user.schema';
 import {
@@ -130,6 +131,72 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .exec();
   }
 
+  /** Whether nobody may use the account any more: it is deleted or banned. */
+  async isClosed(id: string): Promise<boolean> {
+    const closed = await this.userModel
+      .exists({
+        _id: id,
+        $or: [{ deletedAt: { $ne: null } }, { bannedAt: { $ne: null } }],
+      })
+      .exec();
+    return closed !== null;
+  }
+
+  /**
+   * Bans a user for [reason], or ends the ban with null. Returns whether the
+   * user exists. The caller also ends the user's logins.
+   */
+  async setBan(id: string, reason: string | null): Promise<boolean> {
+    const { matchedCount } = await this.userModel
+      .updateOne(
+        { _id: id, deletedAt: null },
+        reason === null
+          ? { $unset: { bannedAt: 1, banReason: 1 } }
+          : {
+              $set: { bannedAt: new Date(), banReason: reason },
+              $unset: { refreshToken: 1 },
+            },
+      )
+      .exec();
+    return matchedCount > 0;
+  }
+
+  /**
+   * Takes away the name, picture and text a person chose for their profile.
+   * Returns the picture, so that the caller can delete the file.
+   */
+  async clearProfile(id: string, name: string): Promise<string | undefined> {
+    const before = await this.userModel
+      .findOneAndUpdate(
+        { _id: id, deletedAt: null },
+        { $set: { name, bio: '', avatarUrl: '' } },
+        { returnDocument: 'before' },
+      )
+      .select('avatarUrl')
+      .lean()
+      .exec();
+    return before?.avatarUrl;
+  }
+
+  /** Whether one of the two has blocked the other, or is banned. */
+  async isBlockedBetween(userA: string, userB: string): Promise<boolean> {
+    const blocked = await this.userModel
+      .exists({
+        $or: [
+          { _id: userA, blockedUsers: userB },
+          { _id: userB, blockedUsers: userA },
+          { _id: { $in: [userA, userB] }, bannedAt: { $exists: true } },
+        ],
+      })
+      .exec();
+    return blocked !== null;
+  }
+
+  /** Everyone [userId] blocked, everyone who blocked them, and the banned. */
+  async findBlockedEitherWay(userId: string): Promise<Set<string>> {
+    return blockedEitherWay(this.userModel, userId);
+  }
+
   /** Removes the user from every other user's block and audience lists. */
   async removeFromOthersLists(id: string): Promise<void> {
     const userId = new Types.ObjectId(id);
@@ -149,8 +216,18 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .exec();
   }
 
+  /** What staff see of the people in a report. */
+  async findForStaff(ids: Types.ObjectId[]) {
+    return this.userModel
+      .find({ _id: { $in: ids } })
+      .select('_id name ciroId bannedAt')
+      .lean()
+      .exec();
+  }
+
   /**
-   * Find all registered users whose phoneNumber is in the provided array.
+   * Find all registered users whose phoneNumber is in the provided array,
+   * without banned ones.
    * SECURITY: Only safe public fields are projected — password, refreshToken,
    * email, fcmToken, and subscription details are never returned.
    */
@@ -158,7 +235,7 @@ export class UsersRepository extends BaseRepository<UserDocument> {
     phoneNumbers: string[],
   ): Promise<Partial<UserDocument>[]> {
     return this.userModel
-      .find({ phoneNumber: { $in: phoneNumbers } })
+      .find({ phoneNumber: { $in: phoneNumbers }, bannedAt: null })
       .select('_id name phoneNumber avatarUrl isOnline updatedAt')
       .lean()
       .exec();
@@ -194,14 +271,11 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .exec();
   }
 
-  /**
-   * `GET /users/ciro-id/:ciroId`: public profile fields only. `blockedUsers`
-   * is for the caller's block check and must not be returned to the client.
-   */
+  /** `GET /users/ciro-id/:ciroId`: public profile fields only. */
   async findByCiroId(ciroId: string) {
     return this.userModel
       .findOne({ ciroId })
-      .select('_id name ciroId avatarUrl bio blockedUsers')
+      .select('_id name ciroId avatarUrl bio')
       .lean()
       .exec();
   }
@@ -333,10 +407,20 @@ export class UsersRepository extends BaseRepository<UserDocument> {
     return this.userModel
       .find({ _id: { $in: ids.map((id) => new Types.ObjectId(id)) } })
       .select(
-        '_id name phoneNumber avatarUrl isOnline location locationUpdatedAt isGhostMode isSharingLocation',
+        '_id name phoneNumber ciroId avatarUrl isOnline location locationUpdatedAt isGhostMode isSharingLocation',
       )
       .lean()
       .exec();
+  }
+
+  /** The phone numbers of the last contact sync of [userId]. */
+  async findSyncedContacts(userId: string): Promise<string[]> {
+    const user = await this.userModel
+      .findById(userId)
+      .select('syncedContacts')
+      .lean()
+      .exec();
+    return user?.syncedContacts ?? [];
   }
 
   /**
@@ -366,8 +450,22 @@ export class UsersRepository extends BaseRepository<UserDocument> {
   }
 
   /**
+   * The people who may see the exact location of [userId], and whose exact
+   * location [userId] may see: mutual contacts, minus everyone in a block with
+   * them. Sharing a chat is not enough, because anyone can open a chat with
+   * anyone.
+   */
+  async findLocationPeerIds(userId: string): Promise<string[]> {
+    const [mutuals, blocked] = await Promise.all([
+      this.findMutualContactIds(userId),
+      this.findBlockedEitherWay(userId),
+    ]);
+    return mutuals.map(String).filter((id) => !blocked.has(id));
+  }
+
+  /**
    * 018-snap-map-realtime: `allowedUserIds` scopes results to the caller's
-   * authorized set (SC-001/008) — never return strangers regardless of
+   * location peers (SC-001/008) — never return strangers regardless of
    * distance. Ghost-mode users and locations stale beyond the 24h freshness
    * window (R5) are excluded.
    */
@@ -402,7 +500,7 @@ export class UsersRepository extends BaseRepository<UserDocument> {
         },
       })
       .select(
-        '_id name phoneNumber avatarUrl location isOnline locationUpdatedAt',
+        '_id name phoneNumber ciroId avatarUrl location isOnline locationUpdatedAt',
       )
       .lean()
       .exec();

@@ -32,6 +32,6 @@ postman
 *.md
 Dockerfile*
 docker-compose*.yml
-deploy.yml
+deploy
 ecs-task-definition.json
 index.html

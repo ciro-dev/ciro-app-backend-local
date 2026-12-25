@@ -295,6 +295,7 @@ describe('TranslationManagerService', () => {
       onTranslationUnavailable: jest.fn(),
       onCreditsLow: jest.fn(),
       onCreditsExhausted: jest.fn(),
+      onTranslatedRooms: jest.fn(),
     };
     service.setEventHandler(eventHandler);
 
@@ -354,6 +355,31 @@ describe('TranslationManagerService', () => {
         'speakerA',
       );
       expect(translationStateService.releaseOwnership).toHaveBeenCalled();
+    });
+
+    it('tells the speaker as long as their voice is translated', async () => {
+      const onTranslatedRooms = jest.fn();
+      service.setEventHandler({
+        onTranslationUnavailable: jest.fn(),
+        onCreditsLow: jest.fn(),
+        onCreditsExhausted: jest.fn(),
+        onTranslatedRooms,
+      });
+
+      await service.subscribe('room1', 'speakerA', 'listener1', 'es');
+      await service.subscribe('room1', 'speakerA', 'listener2', 'fr');
+      expect(onTranslatedRooms.mock.calls).toEqual([['speakerA', ['room1']]]);
+      expect(service.translatedRooms('speakerA')).toEqual(['room1']);
+      expect(service.translatedRooms('listener1')).toEqual([]);
+
+      await service.unsubscribe('room1', 'speakerA', 'listener1');
+      await service.unsubscribe('room1', 'speakerA', 'listener2');
+      // The voice still goes to the engine until the grace time is over.
+      expect(onTranslatedRooms).toHaveBeenCalledTimes(1);
+
+      await jest.advanceTimersByTimeAsync(config.idleGraceMs);
+      expect(onTranslatedRooms).toHaveBeenLastCalledWith('speakerA', []);
+      expect(service.translatedRooms('speakerA')).toEqual([]);
     });
 
     it('cancels the pending teardown if a listener re-subscribes within the grace window', async () => {
@@ -454,6 +480,7 @@ describe('TranslationManagerService', () => {
         onTranslationUnavailable: jest.fn(),
         onCreditsLow: jest.fn(),
         onCreditsExhausted: jest.fn(),
+        onTranslatedRooms: jest.fn(),
       };
       service.setEventHandler(eventHandler);
 
@@ -474,6 +501,7 @@ describe('TranslationManagerService', () => {
         onTranslationUnavailable: jest.fn(),
         onCreditsLow: jest.fn(),
         onCreditsExhausted: jest.fn(),
+        onTranslatedRooms: jest.fn(),
       };
       service.setEventHandler(eventHandler);
 

@@ -12,17 +12,22 @@ interface FakeUser {
   syncedContacts?: string[];
   privacy?: Record<string, PrivacyAudience>;
   notificationSettings?: Record<string, boolean>;
+  blockedUsers?: Types.ObjectId[];
+  bannedAt?: Date;
 }
 
 /**
  * A tiny in-memory stand-in for the User model: supports the filters the
  * reader uses (`_id: { $in }`, `syncedContacts: phone`,
- * `phoneNumber: { $in }`) and the `.select().lean().exec()` chain.
+ * `phoneNumber: { $in }`, `blockedUsers: id`, `bannedAt: { $exists }`) and
+ * the `.select().lean().exec()` chain.
  */
 interface FakeFilter {
   _id?: { $in?: Types.ObjectId[] };
   syncedContacts?: unknown;
   phoneNumber?: { $in?: string[] };
+  blockedUsers?: Types.ObjectId;
+  bannedAt?: { $exists: true };
 }
 
 function fakeUserModel(users: FakeUser[]) {
@@ -39,6 +44,11 @@ function fakeUserModel(users: FakeUser[]) {
     ) {
       return false;
     }
+    const blocked = filter.blockedUsers;
+    if (blocked && !(u.blockedUsers ?? []).some((id) => id.equals(blocked))) {
+      return false;
+    }
+    if (filter.bannedAt && !u.bannedAt) return false;
     const phones = filter.phoneNumber?.$in;
     if (phones && !(u.phoneNumber && phones.includes(u.phoneNumber))) {
       return false;
@@ -95,6 +105,19 @@ describe('UserSettingsReader', () => {
     notificationSettings: { messages: false },
   };
 
+  // Both share everything with everyone, but one blocked the other.
+  const blocked: FakeUser = {
+    _id: newId(),
+    phoneNumber: '+966500000006',
+    privacy: open.privacy,
+  };
+  const blocker: FakeUser = {
+    _id: newId(),
+    phoneNumber: '+966500000007',
+    privacy: open.privacy,
+    blockedUsers: [blocked._id],
+  };
+
   const model = fakeUserModel([
     viewer,
     stranger,
@@ -102,6 +125,8 @@ describe('UserSettingsReader', () => {
     notFriend,
     open,
     closed,
+    blocked,
+    blocker,
   ]);
   const reader = new UserSettingsReader(model as never);
   const id = (u: FakeUser) => u._id.toString();
@@ -155,6 +180,46 @@ describe('UserSettingsReader', () => {
         lastSeen: false,
         status: false,
       });
+    });
+  });
+
+  describe('after a block', () => {
+    const nothing = {
+      profilePhoto: false,
+      about: false,
+      lastSeen: false,
+      status: false,
+    };
+
+    it.each([
+      ['the blocked person', blocked, blocker],
+      ['the person who blocked', blocker, blocked],
+    ])('%s sees nothing of the other', async (_who, viewing, owner) => {
+      const asViewer = await reader.visibilityFor(id(viewing), [
+        id(owner),
+        id(open),
+      ]);
+      expect(asViewer.get(id(owner))).toEqual(nothing);
+      expect(asViewer.get(id(open))).toEqual(FULLY_VISIBLE);
+
+      const toViewers = await reader.visibilityToViewers(id(owner), [
+        id(viewing),
+        id(viewer),
+      ]);
+      expect(toViewers.get(id(viewing))).toEqual(nothing);
+      expect(toViewers.get(id(viewer))).toEqual(FULLY_VISIBLE);
+    });
+
+    it('blockedEitherWay names both sides, and nobody for a bad id', async () => {
+      await expect(reader.blockedEitherWay(id(blocker))).resolves.toEqual(
+        new Set([id(blocked)]),
+      );
+      await expect(reader.blockedEitherWay(id(blocked))).resolves.toEqual(
+        new Set([id(blocker)]),
+      );
+      await expect(reader.blockedEitherWay('not-an-id')).resolves.toEqual(
+        new Set(),
+      );
     });
   });
 

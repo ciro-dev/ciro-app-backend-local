@@ -7,7 +7,7 @@ import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import { Test, TestingModule } from '@nestjs/testing';
 import mongoose, { Model } from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import type { MongoMemoryReplSet } from 'mongodb-memory-server';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { ReelsModule } from '../src/modules/reels/reels.module';
@@ -23,36 +23,33 @@ import { REELS_MODERATION_QUEUE } from '../src/modules/reels/reels-moderation.pr
 import {
   NotificationEvent,
   NotificationEventDocument,
+  NotificationEventType,
 } from '../src/modules/reels/schemas/notification-event.schema';
 import {
   Follow,
   FollowDocument,
 } from '../src/modules/reels/schemas/follow.schema';
+import { startReplSet, TEST_JWT_SECRET } from './helpers/replset';
 
-/** A minimal, real, parseable WAV buffer — lets FR-060a's server-side
- * duration check run against a genuine container without needing ffmpeg in
- * the test environment. Attached with a `.wav` filename (`music-metadata`
- * dispatches by extension) but `contentType: 'video/mp4'` so Multer's
- * declared-mimetype `fileFilter` accepts it as a video upload. */
+/** One MP4 box: its size, its type, its content. */
+function mp4Box(type: string, content: Buffer): Buffer {
+  const header = Buffer.alloc(8);
+  header.writeUInt32BE(8 + content.length, 0);
+  header.write(type, 4, 'latin1');
+  return Buffer.concat([header, content]);
+}
+
+/** The smallest MP4 that passes FR-060a's server-side checks: a file type box
+ * and a movie header with the duration, no pictures. ffmpeg cannot remux it,
+ * so the upload keeps the original file. */
 function makeTestVideoBuffer(durationSeconds: number): Buffer {
-  const sampleRate = 8000;
-  const blockAlign = 2; // mono, 16-bit
-  const dataSize = Math.round(durationSeconds * sampleRate) * blockAlign;
-  const buffer = Buffer.alloc(44 + dataSize);
-  buffer.write('RIFF', 0);
-  buffer.writeUInt32LE(36 + dataSize, 4);
-  buffer.write('WAVE', 8);
-  buffer.write('fmt ', 12);
-  buffer.writeUInt32LE(16, 16);
-  buffer.writeUInt16LE(1, 20);
-  buffer.writeUInt16LE(1, 22);
-  buffer.writeUInt32LE(sampleRate, 24);
-  buffer.writeUInt32LE(sampleRate * blockAlign, 28);
-  buffer.writeUInt16LE(blockAlign, 32);
-  buffer.writeUInt16LE(16, 34);
-  buffer.write('data', 36);
-  buffer.writeUInt32LE(dataSize, 40);
-  return buffer;
+  const movieHeader = Buffer.alloc(100);
+  movieHeader.writeUInt32BE(1000, 12); // units per second
+  movieHeader.writeUInt32BE(Math.round(durationSeconds * 1000), 16);
+  return Buffer.concat([
+    mp4Box('ftyp', Buffer.from('isom\0\0\x02\0isommp42', 'latin1')),
+    mp4Box('moov', mp4Box('mvhd', movieHeader)),
+  ]);
 }
 
 interface FeedBody {
@@ -112,7 +109,7 @@ interface ShareBody {
  * real schemas, and real seeded data.
  */
 describe('Reels module (e2e)', () => {
-  let mongod: MongoMemoryServer;
+  let mongod: MongoMemoryReplSet;
   let app: INestApplication<App>;
   let jwtService: JwtService;
   let userModel: Model<UserDocument>;
@@ -143,12 +140,16 @@ describe('Reels module (e2e)', () => {
   }
 
   beforeAll(async () => {
-    mongod = await MongoMemoryServer.create();
+    mongod = await startReplSet();
     const uri = mongod.getUri();
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [
-        ConfigModule.forRoot({ isGlobal: true }),
+        ConfigModule.forRoot({
+          isGlobal: true,
+          ignoreEnvFile: true,
+          load: [() => ({ JWT_SECRET: TEST_JWT_SECRET })],
+        }),
         MongooseModule.forRoot(uri),
         // v3: ReelsModule registers a BullMQ queue (reels-moderation) — a
         // root connection registration is required somewhere in the module
@@ -170,7 +171,7 @@ describe('Reels module (e2e)', () => {
         JwtModule.registerAsync({
           imports: [ConfigModule],
           useFactory: (configService: ConfigService) => ({
-            secret: configService.get<string>('JWT_SECRET') || 'default-secret',
+            secret: configService.getOrThrow<string>('JWT_SECRET'),
             signOptions: { expiresIn: '15m' },
           }),
           inject: [ConfigService],
@@ -184,7 +185,7 @@ describe('Reels module (e2e)', () => {
     app.useGlobalPipes(
       new ValidationPipe({ whitelist: true, transform: true }),
     );
-    await app.init();
+    await app.listen(0, '127.0.0.1');
     // ReelsSeedService.onModuleInit() has now run — the demo catalog exists.
 
     jwtService = moduleFixture.get(JwtService);
@@ -507,12 +508,29 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${token}`)
         .expect(404);
 
+      // Nor can one of the two reach the other. The creator is the blocked one.
+      const creatorToken = await tokenFor(creatorId);
+      const act = (path: string, as: string, body: object = {}) =>
+        request(app.getHttpServer())
+          .post(path)
+          .set('Authorization', `Bearer ${as}`)
+          .send(body);
+      const [reel] = (before.body as FeedBody).items;
+      for (const action of ['like', 'comments', 'repost']) {
+        await act(`/api/reels/${reel.id}/${action}`, token, {
+          text: 'hello',
+        }).expect(404);
+      }
+      await act(`/api/users/${creatorId}/follow`, token).expect(404);
+      await act(`/api/users/${viewerId}/follow`, creatorToken).expect(404);
+
       // Unblock restores visibility.
       const unblock = await request(app.getHttpServer())
         .post(`/api/users/${creatorId}/block`)
         .set('Authorization', `Bearer ${token}`)
         .expect(201);
       expect((unblock.body as BlockBody).blocked).toBe(false);
+      await act(`/api/reels/${reel.id}/like`, token).expect(201);
     });
 
     it('rejects blocking yourself with 400', async () => {
@@ -1393,7 +1411,7 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${uploaderToken}`)
         .field('description', 'hello world #v3test feat. @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'clean.wav',
+          filename: 'clean.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1429,7 +1447,7 @@ describe('Reels module (e2e)', () => {
       // see reels-db.repository.ts's `toObjectId()` — so this follows suit).
       const mentionEvents = await notificationEventModel
         .find({
-          type: 'reelMention',
+          type: NotificationEventType.REEL_MENTION,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: lina!._id,
         })
@@ -1500,7 +1518,7 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${uploaderToken}`)
         .field('description', 'flagged upload nsfw-test feat. @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'clean3.wav',
+          filename: 'clean3.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1524,7 +1542,7 @@ describe('Reels module (e2e)', () => {
       const lina = await userModel.findOne({ ciroId: 'lina_k' }).exec();
       const mentionEvents = await notificationEventModel
         .find({
-          type: 'reelMention',
+          type: NotificationEventType.REEL_MENTION,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: lina!._id,
         })
@@ -1533,7 +1551,7 @@ describe('Reels module (e2e)', () => {
 
       const rejectionEvents = await notificationEventModel
         .find({
-          type: 'reelRejected',
+          type: NotificationEventType.REEL_REJECTED,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: new mongoose.Types.ObjectId(uploaderId),
         })
@@ -1542,15 +1560,16 @@ describe('Reels module (e2e)', () => {
       expect(rejectionEvents[0].actorId).toBeFalsy();
     });
 
-    it('rejects an over-60-second upload with 400 and creates no reel', async () => {
+    // The content check takes only videos under 60 seconds.
+    it('rejects an upload of 60 seconds with 400 and creates no reel', async () => {
       const uploaderToken = await tokenFor('000000000000000000000014');
       const before = await reelModel.countDocuments().exec();
 
       await request(app.getHttpServer())
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
-        .attach('video', makeTestVideoBuffer(90), {
-          filename: 'too-long.wav',
+        .attach('video', makeTestVideoBuffer(60), {
+          filename: 'too-long.mp4',
           contentType: 'video/mp4',
         })
         .expect(400);
@@ -1578,7 +1597,7 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${uploaderToken}`)
         .field('description', 'shout out @lina_k')
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'clean2.wav',
+          filename: 'clean2.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1595,7 +1614,7 @@ describe('Reels module (e2e)', () => {
 
       const mentionEvents = await notificationEventModel
         .find({
-          type: 'reelMention',
+          type: NotificationEventType.REEL_MENTION,
           reelId: new mongoose.Types.ObjectId(reelId),
           recipientId: lina!._id,
         })
@@ -1618,7 +1637,7 @@ describe('Reels module (e2e)', () => {
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'to-delete.wav',
+          filename: 'to-delete.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);
@@ -1653,7 +1672,7 @@ describe('Reels module (e2e)', () => {
         .post('/api/reels')
         .set('Authorization', `Bearer ${uploaderToken}`)
         .attach('video', makeTestVideoBuffer(2), {
-          filename: 'not-yours.wav',
+          filename: 'not-yours.mp4',
           contentType: 'video/mp4',
         })
         .expect(201);

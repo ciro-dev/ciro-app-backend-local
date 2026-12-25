@@ -3,6 +3,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { SMS_SENDER } from './sms-sender.port';
 import { NoopSmsSender } from './noop-sms-sender';
 import { TaqnyatSmsSender } from './taqnyat-sms-sender';
+import { SmsLimits } from './sms-limits.service';
 
 /**
  * Picks the sender from `SMS_PROVIDER`. Not global: modules that send SMS
@@ -17,6 +18,7 @@ import { TaqnyatSmsSender } from './taqnyat-sms-sender';
   providers: [
     NoopSmsSender,
     TaqnyatSmsSender,
+    SmsLimits,
     {
       provide: SMS_SENDER,
       inject: [ConfigService, NoopSmsSender, TaqnyatSmsSender],
@@ -40,6 +42,6 @@ import { TaqnyatSmsSender } from './taqnyat-sms-sender';
       },
     },
   ],
-  exports: [SMS_SENDER],
+  exports: [SMS_SENDER, SmsLimits],
 })
 export class SmsModule {}

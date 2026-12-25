@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Controller,
   Get,
   HttpCode,
@@ -15,18 +14,19 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname, join } from 'path';
-import { existsSync, mkdirSync } from 'fs';
-import { randomUUID } from 'crypto';
+import { existsSync } from 'fs';
 import type { Response } from 'express';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import {
+  requireRealPicture,
+  uploadOptions,
+} from '../../common/files/upload-options';
 import { StatusService } from './status.service';
 import { CreateStatusDto } from './dto/create-status.dto';
 import { ReactStatusDto } from './dto/react-status.dto';
 import { ReplyStatusDto } from './dto/reply-status.dto';
 import type { AuthedRequest } from '../../common/types/authed-request';
-import { STATUS_UPLOAD_DIR } from './status-media';
+import { STATUS_UPLOAD_DIR, statusFilePath } from './status-media';
 
 @UseGuards(JwtAuthGuard)
 @Controller('status')
@@ -45,29 +45,14 @@ export class StatusController {
 
   @Post('upload')
   @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: (_req, _file, cb) => {
-          mkdirSync(STATUS_UPLOAD_DIR, { recursive: true });
-          cb(null, STATUS_UPLOAD_DIR);
-        },
-        filename: (_req, file, cb) => {
-          cb(null, `${randomUUID()}${extname(file.originalname)}`);
-        },
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        folder: STATUS_UPLOAD_DIR,
+        types: /^(image|audio|video)\/.+$/,
+        maxBytes: 20 * 1024 * 1024, // 20 MB hard cap
       }),
-      limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB hard cap
-      fileFilter: (_req, file, cb) => {
-        const allowed = /^(image|audio|video)\/.+$/;
-        if (allowed.test(file.mimetype)) {
-          cb(null, true);
-        } else {
-          cb(
-            new BadRequestException(`Unsupported file type: ${file.mimetype}`),
-            false,
-          );
-        }
-      },
-    }),
+    ),
   )
   async uploadStatus(
     @Request() req: AuthedRequest,
@@ -75,6 +60,7 @@ export class StatusController {
     @Res({ passthrough: true }) res: Response,
     @UploadedFile() file?: Express.Multer.File,
   ) {
+    if (file) await requireRealPicture(file);
     const { status, isNew } = await this.statusService.createStatus(
       req.user.userId,
       dto,
@@ -114,11 +100,14 @@ export class StatusController {
     return this.statusService.reply(id, req.user.userId, dto);
   }
 
+  /**
+   * The file comes from the stored status. The name in the address is only
+   * there for the app's cache and is never used: it could hold `../`.
+   */
   @Get('media/:statusId/:filename')
   async getMedia(
     @Request() req: AuthedRequest,
     @Param('statusId') statusId: string,
-    @Param('filename') filename: string,
     @Res() res: Response,
   ) {
     const status = await this.statusService.getStatusForMediaAccess(
@@ -126,8 +115,8 @@ export class StatusController {
       req.user.userId,
     );
 
-    const filePath = join(process.cwd(), 'uploads', 'status', filename);
-    if (!existsSync(filePath)) throw new NotFoundException();
+    const filePath = statusFilePath(status.mediaUrl);
+    if (!filePath || !existsSync(filePath)) throw new NotFoundException();
 
     res.set({
       'Content-Type': status.mimeType || 'application/octet-stream',

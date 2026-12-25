@@ -8,6 +8,7 @@ import {
   User,
   UserDocument,
 } from '../schemas/user.schema';
+import { blockedEitherWay } from '../blocks';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   DEFAULT_PRIVACY,
@@ -32,6 +33,14 @@ export const FULLY_VISIBLE: ProfileVisibility = {
   status: true,
 };
 
+/** Between two people when one of them blocked the other. */
+const NOTHING_VISIBLE: ProfileVisibility = {
+  profilePhoto: false,
+  about: false,
+  lastSeen: false,
+  status: false,
+};
+
 /** A push kind, matching a switch in `notificationSettings`. */
 export type PushCategory = keyof NotificationSettings;
 
@@ -50,7 +59,8 @@ const PRIVACY_FIELDS: PrivacyField[] = [
  * "contacts" means the viewer's phone number is in the owner's synced
  * address book (`syncedContacts`), like WhatsApp's "My contacts". An owner
  * always sees their own profile. Unknown owners (deleted accounts, bad ids)
- * are treated with the default settings.
+ * are treated with the default settings. When one person blocked the other,
+ * neither sees anything of the other, whatever the settings say.
  *
  * Reads the `User` model directly so any module can use it without
  * importing UsersModule (and its dependencies).
@@ -65,7 +75,7 @@ export class UserSettingsReader {
 
   /**
    * What [viewerId] may see of each owner in [ownerIds]. Every requested id
-   * is in the result. Two or three indexed queries, whatever the count.
+   * is in the result. At most five indexed queries, whatever the count.
    */
   async visibilityFor(
     viewerId: string,
@@ -79,11 +89,16 @@ export class UserSettingsReader {
       if (id === viewerId) result.set(id, FULLY_VISIBLE);
     if (others.length === 0) return result;
 
-    const privacyById = await this.privacyOf(others);
-    const needsContactCheck = others.filter((id) =>
-      PRIVACY_FIELDS.some(
-        (f) => privacyById.get(id)![f] === PrivacyAudience.CONTACTS,
-      ),
+    const [privacyById, blocked] = await Promise.all([
+      this.privacyOf(others),
+      this.blockedEitherWay(viewerId),
+    ]);
+    const needsContactCheck = others.filter(
+      (id) =>
+        !blocked.has(id) &&
+        PRIVACY_FIELDS.some(
+          (f) => privacyById.get(id)![f] === PrivacyAudience.CONTACTS,
+        ),
     );
     const contactOf = await this.ownersWithViewerAsContact(
       viewerId,
@@ -91,6 +106,10 @@ export class UserSettingsReader {
     );
 
     for (const id of others) {
+      if (blocked.has(id)) {
+        result.set(id, NOTHING_VISIBLE);
+        continue;
+      }
       const privacy = privacyById.get(id)!;
       const isContact = contactOf.has(id);
       const allowed = (f: PrivacyField) =>
@@ -154,7 +173,11 @@ export class UserSettingsReader {
       if (id === ownerId) result.set(id, FULLY_VISIBLE);
     if (others.length === 0) return result;
 
-    const privacy = (await this.privacyOf([ownerId])).get(ownerId)!;
+    const [privacyById, blocked] = await Promise.all([
+      this.privacyOf([ownerId]),
+      this.blockedEitherWay(ownerId),
+    ]);
+    const privacy = privacyById.get(ownerId)!;
     const contacts = PRIVACY_FIELDS.some(
       (f) => privacy[f] === PrivacyAudience.CONTACTS,
     )
@@ -162,6 +185,10 @@ export class UserSettingsReader {
       : new Set<string>();
 
     for (const id of others) {
+      if (blocked.has(id)) {
+        result.set(id, NOTHING_VISIBLE);
+        continue;
+      }
       const allowed = (f: PrivacyField) =>
         privacy[f] === PrivacyAudience.EVERYONE ||
         (privacy[f] === PrivacyAudience.CONTACTS && contacts.has(id));
@@ -173,6 +200,12 @@ export class UserSettingsReader {
       });
     }
     return result;
+  }
+
+  /** Everyone [userId] blocked and everyone who blocked them. */
+  async blockedEitherWay(userId: string): Promise<Set<string>> {
+    if (!Types.ObjectId.isValid(userId)) return new Set();
+    return blockedEitherWay(this.userModel, userId);
   }
 
   /** Each owner's saved choice for one privacy field (default if unset). */

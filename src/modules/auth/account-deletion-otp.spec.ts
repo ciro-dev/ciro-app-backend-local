@@ -6,12 +6,13 @@ import {
   HttpException,
   NotFoundException,
 } from '@nestjs/common';
-import { AuthService } from './auth.service';
+import { AuthService, loginOtpKey } from './auth.service';
 import { UsersService } from '../users/users.service';
 import { AuthSessionsRepository } from './auth-sessions.repository';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
 
 const NUMBER = '+966500000001';
 const KEY = 'account-deletion-otp:u1';
@@ -25,7 +26,7 @@ describe('AuthService account deletion', () => {
   let sms: { send: jest.Mock };
   let sessions: Record<string, jest.Mock>;
   let tokens: Record<string, jest.Mock>;
-  let ws: { disconnectSession: jest.Mock };
+  let ws: { disconnectSession: jest.Mock; disconnectUser: jest.Mock };
 
   const phone = { userId: 'u1', sessionId: 's1', deviceType: 'phone' as const };
   const watch = { userId: 'u1', sessionId: 'w1', deviceType: 'watch' as const };
@@ -44,10 +45,10 @@ describe('AuthService account deletion', () => {
       del: jest.fn((key: string) =>
         Promise.resolve(stored.delete(key) ? 1 : 0),
       ),
-      // Only countOtpAttempt uses MULTI: SET NX, then INCR.
+      // Only countOtpAttempt uses MULTI: SET NX, then INCRBY.
       multi: jest.fn(() => ({
         set: () => ({
-          incr: (key: string) => ({
+          incrby: (key: string) => ({
             exec: () => {
               const count = Number(stored.get(key) ?? 0) + 1;
               stored.set(key, count);
@@ -69,7 +70,7 @@ describe('AuthService account deletion', () => {
       deleteByUserAndPlatform: jest.fn().mockResolvedValue(undefined),
       deleteAllTokensForUser: jest.fn().mockResolvedValue(undefined),
     };
-    ws = { disconnectSession: jest.fn() };
+    ws = { disconnectSession: jest.fn(), disconnectUser: jest.fn() };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -79,6 +80,10 @@ describe('AuthService account deletion', () => {
         { provide: ConfigService, useValue: { get: jest.fn() } },
         { provide: 'REDIS_CLIENT', useValue: redis },
         { provide: SMS_SENDER, useValue: sms },
+        {
+          provide: SmsLimits,
+          useValue: { reserve: () => Promise.resolve(jest.fn()) },
+        },
         { provide: AuthSessionsRepository, useValue: sessions },
         { provide: DeviceTokensRepository, useValue: tokens },
         { provide: WsSessionsService, useValue: ws },
@@ -130,12 +135,13 @@ describe('AuthService account deletion', () => {
     });
 
     it('does not accept a login code of the same number', async () => {
-      stored.set(NUMBER, '123456');
+      const loginKey = loginOtpKey(NUMBER);
+      stored.set(loginKey, '123456');
 
       await expect(
         service.useAccountDeletionOtp(phone, '123456'),
       ).rejects.toBeInstanceOf(BadRequestException);
-      expect(stored.get(NUMBER)).toBe('123456');
+      expect(stored.get(loginKey)).toBe('123456');
     });
 
     it('answers 429 after 5 tries, also for the right code, and a new code does not reset the count', async () => {
@@ -181,6 +187,7 @@ describe('AuthService account deletion', () => {
       ['s2', 'account_deleted'],
       ['w1', 'account_deleted'],
     ]);
+    expect(ws.disconnectUser).toHaveBeenCalledWith('u1', 'account_deleted');
     expect(tokens.deleteAllTokensForUser).toHaveBeenCalledWith('u1');
   });
 });

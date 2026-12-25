@@ -1,8 +1,8 @@
 import { IsNotEmpty, IsString, Length } from 'class-validator';
+import { IsInternationalPhoneNumber } from '../../../common/decorators/is-phone-number.decorator';
 
 export class VerifyOtpDto {
-  @IsNotEmpty()
-  @IsString()
+  @IsInternationalPhoneNumber()
   phoneNumber: string;
 
   @IsNotEmpty()

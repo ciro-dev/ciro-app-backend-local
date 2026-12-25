@@ -12,7 +12,9 @@ import { PrivacyAudience } from '../users/schemas/user.schema';
 export interface MapUserDto {
   _id: string;
   name: string;
-  phoneNumber: string;
+  ciroId?: string;
+  /** Only for the viewer's location peers, never for strangers on Explore. */
+  phoneNumber?: string;
   avatarUrl?: string;
   isOnline: boolean;
   location: { type: 'Point'; coordinates: [number, number] };
@@ -26,6 +28,7 @@ export interface MapUserDto {
 interface MapUserSource {
   _id: { toString(): string };
   name: string;
+  ciroId?: string;
   phoneNumber: string;
   avatarUrl?: string;
   isOnline?: boolean;
@@ -81,45 +84,13 @@ export class MapService {
     return this.usersService.updateLocation(userId, lng, lat);
   }
 
-  /**
-   * Users authorized to see/be-seen by `userId`: shared chat-room
-   * participants ∪ mutual contacts, minus blocked (both directions) and
-   * self. Symmetric relation — also answers "who can see `userId`"
-   * (data-model.md "Authorization derivation"; FR-010/014/015).
-   */
-  async authorizedObserverIds(userId: string): Promise<Set<string>> {
-    const [shared, mutuals, blockedByMe, blockedMe] = await Promise.all([
-      this.mapRepository.getSharedRoomParticipantIds(userId),
-      this.usersService.findMutualContactIds(userId),
-      this.usersService.getBlockedUserIds(userId),
-      this.mapRepository.getUsersWhoBlocked(userId),
-    ]);
-
-    const excluded = new Set<string>([
-      ...blockedByMe,
-      ...blockedMe.map((id) => id.toString()),
-      userId,
-    ]);
-
-    const result = new Set<string>();
-    for (const id of shared) {
-      if (!excluded.has(id)) result.add(id);
-    }
-    for (const id of mutuals.map((m) => m.toString())) {
-      if (!excluded.has(id)) result.add(id);
-    }
-    return result;
-  }
-
-  /** Full authorized set (non-distance-limited) for the "All Locations" filter (FR-018). */
+  /** All location peers (non-distance-limited) for the "All Locations" filter (FR-018). */
   async getVisibleUsers(viewerId: string): Promise<MapUserDto[]> {
-    const authorizedIds = Array.from(
-      await this.authorizedObserverIds(viewerId),
-    );
-    if (!authorizedIds.length) return [];
+    const peerIds = await this.usersService.findLocationPeerIds(viewerId);
+    if (!peerIds.length) return [];
 
     const [users, sharedGroupIdsByMember, statusAuthorIds] = await Promise.all([
-      this.usersService.findManyByIds(authorizedIds),
+      this.usersService.findManyByIds(peerIds),
       this.mapRepository.getSharedGroupIdsByMember(viewerId),
       this.mapRepository.getActiveShowOnMapAuthorIds(),
     ]);
@@ -149,7 +120,7 @@ export class MapService {
     lat: number,
     maxDistanceKm: number,
   ): Promise<MapUserDto[]> {
-    const authorizedIds = Array.from(await this.authorizedObserverIds(userId));
+    const peerIds = await this.usersService.findLocationPeerIds(userId);
     const sharedGroupIdsByMember =
       await this.mapRepository.getSharedGroupIdsByMember(userId);
     const users = await this.usersService.getNearbyUsers(
@@ -157,7 +128,7 @@ export class MapService {
       lng,
       lat,
       maxDistanceKm,
-      authorizedIds,
+      peerIds,
     );
     const visibility = await this.visibilityFor(userId, users);
     return users.map((u: MapUserSource) =>
@@ -172,23 +143,31 @@ export class MapService {
   }
 
   /**
-   * Explore tab (FR-001a/b): users with an active SHOW_ON_MAP status. For
-   * non-contacts, coordinates are coarsened server-side — precise live
-   * coordinates are reserved for the Following (authorized) path.
+   * Explore tab (FR-001a/b): users with an active SHOW_ON_MAP status, without
+   * the ones in Ghost Mode or in a block with the viewer. A stranger gets
+   * coarse coordinates and no phone number: the exact ones are only for
+   * location peers.
    */
   async getExploreUsers(viewerId: string): Promise<MapUserDto[]> {
-    const [authorIds, authorizedIds] = await Promise.all([
+    const [authorIds, peerIds, blocked] = await Promise.all([
       this.mapRepository.getActiveShowOnMapAuthorIds(),
-      this.authorizedObserverIds(viewerId),
+      this.usersService.findLocationPeerIds(viewerId),
+      this.usersService.findBlockedEitherWay(viewerId),
     ]);
-    const candidateIds = authorIds.filter((id) => id !== viewerId);
+    const candidateIds = authorIds.filter(
+      (id) => id !== viewerId && !blocked.has(id),
+    );
     if (!candidateIds.length) return [];
 
     const users = await this.usersService.findManyByIds(candidateIds);
     const sharedGroupIdsByMember =
       await this.mapRepository.getSharedGroupIdsByMember(viewerId);
 
-    const located = users.filter((u: MapUserSource) => u.location?.coordinates);
+    const peers = new Set(peerIds);
+
+    const located = users.filter(
+      (u: MapUserSource) => u.isGhostMode !== true && u.location?.coordinates,
+    );
     const [visibility, statusAudience] = await Promise.all([
       this.visibilityFor(viewerId, located),
       this.settingsReader && located.length
@@ -209,13 +188,12 @@ export class MapService {
         )
         .map((u: MapUserSource) => {
           const id = u._id.toString();
-          const isAuthorized = authorizedIds.has(id);
           // Every candidate here came from getActiveShowOnMapAuthorIds(), so
           // by construction all of them currently have an active status.
           return this.toMapUserDto(
             u,
             sharedGroupIdsByMember,
-            !isAuthorized,
+            !peers.has(id),
             true,
             {
               ...(visibility.get(id) ?? FULLY_VISIBLE),
@@ -243,35 +221,35 @@ export class MapService {
     }));
   }
 
-  /** FR-012: toggling Ghost Mode propagates to authorized observers in near-real-time. */
+  /** FR-012: toggling Ghost Mode reaches the user's location peers in near-real-time. */
   async setGhostMode(userId: string, enabled: boolean) {
     await this.usersService.setGhostMode(userId, enabled);
 
-    const roomIds = this.chatGateway.getUserRoomIds(userId);
+    const peerIds = await this.usersService.findLocationPeerIds(userId);
     if (enabled) {
       // Same race as Stop Sharing: drop any update enqueued moments ago but
       // not yet flushed, so it can't resurrect the marker right after this.
       this.chatGateway.cancelPendingLocationUpdates(userId);
-      for (const roomId of roomIds) {
-        this.chatGateway.server.to(roomId).emit('locationHidden', { userId });
+      for (const peerId of peerIds) {
+        this.chatGateway.emitToUser(peerId, 'locationHidden', { userId });
       }
     } else {
       const user = await this.usersService.findById(userId);
       if (user?.location?.coordinates && user.locationUpdatedAt) {
         const [longitude, latitude] = user.location.coordinates;
-        // Whole-room emit: online only if "last seen" is shown to everyone.
-        const lastSeenPublic = this.settingsReader
-          ? (await this.settingsReader.audienceOf(userId, 'lastSeen')) ===
-            PrivacyAudience.EVERYONE
+        // Peers are contacts, so only a "last seen: nobody" setting hides it.
+        const showsLastSeen = this.settingsReader
+          ? (await this.settingsReader.audienceOf(userId, 'lastSeen')) !==
+            PrivacyAudience.NOBODY
           : true;
-        for (const roomId of roomIds) {
-          this.chatGateway.server.to(roomId).emit('locationUpdate', {
+        for (const peerId of peerIds) {
+          this.chatGateway.emitToUser(peerId, 'locationUpdate', {
             updates: [
               {
                 userId,
                 longitude,
                 latitude,
-                isOnline: lastSeenPublic && user.isOnline === true,
+                isOnline: showsLastSeen && user.isOnline === true,
                 lastUpdatedAt: user.locationUpdatedAt.toISOString(),
               },
             ],
@@ -290,28 +268,28 @@ export class MapService {
   private toMapUserDto(
     user: MapUserSource,
     sharedGroupIdsByMember: Map<string, string[]>,
-    forceCoarse = false,
+    isStranger: boolean,
     hasActiveStatus = false,
     visibility: ProfileVisibility = FULLY_VISIBLE,
   ): MapUserDto {
     const id = user._id.toString();
     // Callers pass only users with coordinates.
     const [lng, lat] = user.location!.coordinates!;
-    const isCoarse = forceCoarse === true;
     hasActiveStatus = hasActiveStatus && visibility.status;
     return {
       _id: id,
       name: user.name,
-      phoneNumber: user.phoneNumber,
+      ciroId: user.ciroId,
+      ...(isStranger ? {} : { phoneNumber: user.phoneNumber }),
       avatarUrl: visibility.profilePhoto ? user.avatarUrl : '',
       isOnline: visibility.lastSeen && user.isOnline === true,
       location: {
         type: 'Point',
-        coordinates: isCoarse ? [coarsen(lng), coarsen(lat)] : [lng, lat],
+        coordinates: isStranger ? [coarsen(lng), coarsen(lat)] : [lng, lat],
       },
       locationUpdatedAt: isoString(user.locationUpdatedAt),
       sharedGroupIds: sharedGroupIdsByMember.get(id) ?? [],
-      ...(isCoarse ? { isCoarse: true } : {}),
+      ...(isStranger ? { isCoarse: true } : {}),
       ...(hasActiveStatus ? { hasActiveStatus: true } : {}),
     };
   }

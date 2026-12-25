@@ -128,7 +128,7 @@ Translation minutes are digital credits, so an iPhone must sell them through App
 1. **Signature.** Apple's library checks the chain to Apple Root CA - G3 (embedded, fingerprint tested), revocation online, the bundle ID and the environment. A refused signature answers 400; a check that may pass later answers 503.
 2. **Account token.** An unknown or missing token answers 422, with an alert in production and a warning elsewhere. Another user's token answers 403.
 3. **Environment:**
-   - a production server takes Production money, and Sandbox money only from users in `APPLE_SANDBOX_USER_IDS`;
+   - a production server takes Production money, and Sandbox money only from users in `APPLE_SANDBOX_USER_IDS` and from the account of `REVIEW_PHONE_NUMBER`;
    - other servers take Sandbox only.
 4. **Kind of purchase.** Only one `Consumable` (`quantity` 1) is accepted. Anything else answers 422, with an alert.
 5. **Repeats.** A transaction already saved is credited again only when its payment is still open, and gets the same answer as before. A partial unique index on `providerTransactionId` (Apple only) lets one payment carry it.
@@ -179,7 +179,7 @@ A problem that a retry cannot fix answers 200, so Apple stops sending it. Any ot
 | `PAYMENT_PROVIDER_TRANSLATION_MINUTES_IOS` | `apple` sells minutes on iPhone |
 | `APPLE_BUNDLE_ID` | The app's bundle ID. Required when Apple is selected. |
 | `APPLE_APP_APPLE_ID` | The app's numeric Apple ID. Required in production. |
-| `APPLE_SANDBOX_USER_IDS` | User IDs, separated by commas, that may buy with sandbox money on production, such as App Review's demo account |
+| `APPLE_SANDBOX_USER_IDS` | User IDs, separated by commas, that may buy with sandbox money on production, such as a tester's |
 
 They are in `.env.example`, in the Joi validation in `app.module.ts` and in `deploy.yml`. The App Store Server API and its In-App Purchase key are not used.
 
@@ -222,7 +222,7 @@ They are in `.env.example`, in the Joi validation in `app.module.ts` and in `dep
   - set the notification URL (version 2), production and sandbox;
   - note the app's Apple ID.
 - [ ] **Packages:** set `appleProductId` on each one with Postman.
-- [ ] **Sandbox list:** put the App Review demo account's user ID in `APPLE_SANDBOX_USER_IDS`.
+- [ ] **App Review:** set `REVIEW_PHONE_NUMBER` and `REVIEW_LOGIN_CODE` (`DEPLOYMENT.md`, Store review). That account may buy with sandbox money. Its user ID is not needed in `APPLE_SANDBOX_USER_IDS`.
 - [ ] **Super admin role:** grant it on staging and on production.
 - [ ] **Sandbox tests on a real iPhone:**
   - a purchase adds the minutes once;

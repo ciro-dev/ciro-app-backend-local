@@ -11,21 +11,29 @@ import { DeviceTokensRepository } from './device-tokens.repository';
 
 /** APNs provider tokens may be reused for up to an hour; refresh well before that. */
 export const APNS_JWT_MAX_AGE_MS = 50 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = 10_000;
+/** Without an answer in this time, a push is sent once more on a new connection. */
+const REQUEST_TIMEOUT_MS = 4_000;
+/**
+ * How long Apple may hold a call for an iPhone that it cannot reach. Apple
+ * asks for a few seconds at most, so that no phone rings for an old call.
+ */
+const CALL_EXPIRY_SECONDS = 10;
 
 export type ApnsResult = 'sent' | 'unregistered' | 'disabled' | 'failed';
 
 /**
- * 026 (research R9, contracts/push-notifications.md): sends **background**
- * refresh pushes straight to the watch app over APNs (Node `http2`, ES256
- * provider token signed with `JwtService`; no new npm dependency). Visible
- * alerts are not sent here: watchOS mirrors the iPhone's notification.
- * Disabled with one warning when the `APNS_*` env is unset, like
- * `FIREBASE_SERVICE_ACCOUNT`.
+ * Sends the pushes that must not go through Firebase straight to Apple (Node
+ * `http2`, an ES256 provider token signed here, no npm dependency):
+ *
+ * - calls, which wake a closed iPhone app (PushKit);
+ * - background refreshes of the watch app (026, research R9). Visible alerts
+ *   are not sent there: watchOS mirrors the iPhone's notification.
+ *
+ * Each part is off, with a warning at start, when its settings are missing.
  */
 @Injectable()
-export class ApnsWatchClient implements OnModuleInit, OnModuleDestroy {
-  private readonly logger = new Logger(ApnsWatchClient.name);
+export class ApnsClient implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(ApnsClient.name);
   private session?: http2.ClientHttp2Session;
   private cachedJwt?: { token: string; issuedAt: number };
 
@@ -35,7 +43,12 @@ export class ApnsWatchClient implements OnModuleInit, OnModuleDestroy {
   ) {}
 
   onModuleInit(): void {
-    if (!this.isEnabled()) {
+    if (!this.canRingPhones()) {
+      this.logger.warn(
+        'APNS_* or APPLE_BUNDLE_ID not set — iPhones do not ring while the app is closed',
+      );
+    }
+    if (!this.canReachWatch()) {
       this.logger.warn('APNS_* not set — watch background pushes disabled');
     }
   }
@@ -45,12 +58,19 @@ export class ApnsWatchClient implements OnModuleInit, OnModuleDestroy {
     this.session = undefined;
   }
 
-  isEnabled(): boolean {
+  canRingPhones(): boolean {
+    return this.hasKey() && Boolean(this.config.get('APPLE_BUNDLE_ID'));
+  }
+
+  canReachWatch(): boolean {
+    return this.hasKey() && Boolean(this.config.get('APNS_WATCH_TOPIC'));
+  }
+
+  private hasKey(): boolean {
     return Boolean(
       this.config.get('APNS_KEY_ID') &&
       this.config.get('APNS_TEAM_ID') &&
-      this.config.get('APNS_PRIVATE_KEY') &&
-      this.config.get('APNS_WATCH_TOPIC'),
+      this.config.get('APNS_PRIVATE_KEY'),
     );
   }
 
@@ -102,25 +122,64 @@ export class ApnsWatchClient implements OnModuleInit, OnModuleDestroy {
     return session;
   }
 
-  /**
-   * Sends one background push. `410` or `400 BadDeviceToken` deletes the
-   * token row. Never throws.
-   */
+  private dropConnection(): void {
+    this.session?.destroy();
+    this.session = undefined;
+  }
+
+  /** Makes the watch app refresh its data. Shows nothing. Never throws. */
   async sendBackground(
     deviceToken: string,
     payload: Record<string, unknown>,
   ): Promise<ApnsResult> {
-    if (!this.isEnabled()) return 'disabled';
-    let status = 0;
-    let body = '';
+    if (!this.canReachWatch()) return 'disabled';
+    return this.send(deviceToken, payload, {
+      'apns-topic': this.config.get<string>('APNS_WATCH_TOPIC'),
+      'apns-push-type': 'background',
+      'apns-priority': '5',
+    });
+  }
+
+  /**
+   * Starts the iPhone app, also when it is closed, to show an incoming call.
+   * [deviceToken] is the phone's PushKit token. Never throws.
+   *
+   * Only for a call that starts now. iOS closes the app, and in the end stops
+   * these pushes, when one arrives and the app shows no new call.
+   */
+  async sendCall(
+    deviceToken: string,
+    payload: Record<string, unknown>,
+  ): Promise<ApnsResult> {
+    if (!this.canRingPhones()) return 'disabled';
+    const expiresAt = Math.floor(Date.now() / 1000) + CALL_EXPIRY_SECONDS;
+    return this.send(deviceToken, payload, {
+      'apns-topic': `${this.config.get<string>('APPLE_BUNDLE_ID')}.voip`,
+      'apns-push-type': 'voip',
+      'apns-priority': '10',
+      'apns-expiration': String(expiresAt),
+    });
+  }
+
+  /** `410` or `400 BadDeviceToken` deletes the token row. */
+  private async send(
+    deviceToken: string,
+    payload: Record<string, unknown>,
+    headers: http2.OutgoingHttpHeaders,
+  ): Promise<ApnsResult> {
+    let answer: { status: number; body: string };
     try {
-      ({ status, body } = await this.request(deviceToken, payload));
+      answer = await this.request(deviceToken, payload, headers).catch(() => {
+        // The connection may have died while nobody used it.
+        this.dropConnection();
+        return this.request(deviceToken, payload, headers);
+      });
     } catch (err) {
       this.logger.warn(`APNs request failed: ${(err as Error).message}`);
-      this.session?.destroy();
-      this.session = undefined;
+      this.dropConnection();
       return 'failed';
     }
+    const { status, body } = answer;
     if (status === 200) return 'sent';
     let reason = '';
     try {
@@ -139,16 +198,16 @@ export class ApnsWatchClient implements OnModuleInit, OnModuleDestroy {
   private request(
     deviceToken: string,
     payload: Record<string, unknown>,
+    headers: http2.OutgoingHttpHeaders,
   ): Promise<{ status: number; body: string }> {
     return new Promise((resolve, reject) => {
       const req = this.connection().request({
         ':method': 'POST',
-        ':path': `/3/device/${deviceToken}`,
+        // The app chose the token, so it must not become another path.
+        ':path': `/3/device/${encodeURIComponent(deviceToken)}`,
         authorization: `bearer ${this.providerToken()}`,
-        'apns-topic': this.config.get<string>('APNS_WATCH_TOPIC'),
-        'apns-push-type': 'background',
-        'apns-priority': '5',
         'content-type': 'application/json',
+        ...headers,
       });
       let status = 0;
       let body = '';
@@ -156,12 +215,16 @@ export class ApnsWatchClient implements OnModuleInit, OnModuleDestroy {
       req.setTimeout(REQUEST_TIMEOUT_MS, () =>
         req.close(http2.constants.NGHTTP2_CANCEL),
       );
-      req.on('response', (headers) => {
-        status = Number(headers[':status']);
+      req.on('response', (answer) => {
+        status = Number(answer[':status']);
       });
       req.on('data', (chunk: string) => (body += chunk));
-      req.on('end', () => resolve({ status, body }));
+      req.on('end', () => {
+        if (status) resolve({ status, body });
+      });
       req.on('error', reject);
+      // After a timeout there is a `close`, but no `error`.
+      req.on('close', () => reject(new Error('no answer')));
       req.end(JSON.stringify(payload));
     });
   }

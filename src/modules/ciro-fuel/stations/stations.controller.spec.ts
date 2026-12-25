@@ -42,6 +42,7 @@ describe('StationsController', () => {
         { provide: StationsService, useValue: stationsService },
         // AdminKeyGuard on the write routes is instantiated with the module.
         { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: 'REDIS_CLIENT', useValue: {} },
       ],
     }).compile();
 

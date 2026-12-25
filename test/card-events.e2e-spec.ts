@@ -14,6 +14,7 @@ import { FamilyModule } from '../src/modules/family/family.module';
 import { AllowanceModule } from '../src/modules/allowance/allowance.module';
 import { ChatGateway } from '../src/modules/chat/chat.gateway';
 import { PushService } from '../src/modules/notifications/push.service';
+import { CardAuthorizationService } from '../src/modules/cards/card-authorization.service';
 import { CardEventsService } from '../src/modules/cards/card-events.service';
 import { LedgerHealthService } from '../src/modules/wallet/ledger-health.service';
 import { WalletService } from '../src/modules/wallet/wallet.service';
@@ -64,6 +65,8 @@ describe('Card events (e2e)', () => {
     });
     wallet = t.app.get(WalletService);
     events = t.app.get(CardEventsService);
+    // These tests are about the rules, not about speed on a busy computer.
+    t.app.get(CardAuthorizationService).budgetMs = 20_000;
     cardModel = t.app.get(getModelToken(Card.name));
     txnModel = t.app.get(getModelToken(CardTransaction.name));
     jest

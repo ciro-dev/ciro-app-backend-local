@@ -13,8 +13,6 @@ import { AuthService } from './auth.service';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
-import { RegisterDto } from './dto/register.dto';
-import { LoginDto } from './dto/login.dto';
 import { RegisterDeviceTokenDto } from './dto/register-device-token.dto';
 import { CreateDeviceSessionDto } from './dto/create-device-session.dto';
 import { LogoutDto } from './dto/logout.dto';
@@ -25,6 +23,18 @@ import {
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 import type { AuthedRequest } from '../../common/types/authed-request';
+
+/**
+ * Limits per IP address, for the routes that need no login. Many people can
+ * share one address (mobile networks, offices), so these are wide. The strict
+ * limits are per phone number: SmsLimits for codes that are sent, AuthService
+ * for codes that are tried.
+ */
+const HOUR = 60 * 60_000;
+const perAddress = (limit: number, ttl: number) => ({
+  // After a minute the window is checked again, instead of a full new window.
+  default: { limit, ttl, blockDuration: 60_000 },
+});
 
 /**
  * 10 requests a minute per user and route: limits SMS cost and code guessing.
@@ -47,29 +57,24 @@ export class AuthController {
     private readonly deviceTokensRepository: DeviceTokensRepository,
   ) {}
 
-  @Post('register')
-  async register(@Body() registerDto: RegisterDto) {
-    return this.authService.register(registerDto);
-  }
-
-  @HttpCode(HttpStatus.OK)
-  @Post('login')
-  async login(@Body() loginDto: LoginDto) {
-    return this.authService.login(loginDto);
-  }
-
+  @UseGuards(ThrottlerGuard)
+  @Throttle(perAddress(30, HOUR))
   @HttpCode(HttpStatus.OK)
   @Post('send-otp')
   async sendOtp(@Body() sendOtpDto: SendOtpDto) {
     return this.authService.sendOtp(sendOtpDto);
   }
 
+  @UseGuards(ThrottlerGuard)
+  @Throttle(perAddress(60, HOUR))
   @HttpCode(HttpStatus.OK)
   @Post('verify-otp')
   async verifyOtp(@Body() verifyOtpDto: VerifyOtpDto) {
     return this.authService.verifyOtp(verifyOtpDto);
   }
 
+  @UseGuards(ThrottlerGuard)
+  @Throttle(perAddress(100, 60_000))
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
   async refresh(@Body() refreshTokenDto: RefreshTokenDto) {
@@ -80,12 +85,17 @@ export class AuthController {
    * POST /auth/logout: signs this phone out. Authenticated by the phone's
    * refresh token, not the access token, so it works after the access token
    * has expired. The other phones and the watch stay signed in. Pass
-   * `deviceToken` to stop pushes to this phone. Idempotent: 204.
+   * `deviceToken` to stop pushes to this phone, and on an iPhone `voipToken`
+   * to stop calls. Idempotent: 204.
    */
   @HttpCode(HttpStatus.NO_CONTENT)
   @Post('logout')
   async logout(@Body() dto: LogoutDto) {
-    await this.authService.logout(dto.refreshToken, dto.deviceToken);
+    await this.authService.logout(
+      dto.refreshToken,
+      dto.deviceToken,
+      dto.voipToken,
+    );
   }
 
   /** Texts a code to the new number. See AuthService.sendPhoneChangeOtp. */
@@ -117,6 +127,7 @@ export class AuthController {
       dto.newPhoneNumber,
       dto.code,
       dto.deviceToken,
+      dto.voipToken,
     );
   }
 

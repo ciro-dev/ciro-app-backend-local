@@ -128,6 +128,8 @@ export interface TranslationManagerEventHandler {
   ): void;
   onCreditsLow(listenerId: string, event: CreditsLowEvent): void;
   onCreditsExhausted(listenerId: string, event: CreditsExhaustedEvent): void;
+  /** The calls in which the voice of `speakerId` is translated are now `roomIds`. */
+  onTranslatedRooms(speakerId: string, roomIds: string[]): void;
 }
 
 /**
@@ -164,6 +166,8 @@ export class TranslationManagerService implements OnModuleDestroy {
 
   /** Leaves every call when the server stops. */
   async onModuleDestroy(): Promise<void> {
+    // Every app loses its socket now, and hears the new state when it is back.
+    this.eventHandler = undefined;
     await Promise.allSettled(
       [...this.pipelines.values()].map((p) => this.teardownPipeline(p)),
     );
@@ -454,6 +458,23 @@ export class TranslationManagerService implements OnModuleDestroy {
     for (const pipeline of pipelines) this.scheduleTeardownIfIdle(pipeline);
   }
 
+  /** The calls in which the voice of `speakerId` goes to the translation engine. */
+  translatedRooms(speakerId: string): string[] {
+    const pipelines = [...this.pipelines.values()];
+    return [
+      ...new Set(
+        pipelines.filter((p) => p.speakerId === speakerId).map((p) => p.roomId),
+      ),
+    ];
+  }
+
+  private tellSpeaker(speakerId: string): void {
+    this.eventHandler?.onTranslatedRooms(
+      speakerId,
+      this.translatedRooms(speakerId),
+    );
+  }
+
   private pipelinesOf(roomId: string, speakerId: string): ActivePipeline[] {
     return [...this.pipelines.values()].filter(
       (p) => p.roomId === roomId && p.speakerId === speakerId,
@@ -667,6 +688,7 @@ export class TranslationManagerService implements OnModuleDestroy {
     };
     ref.current = pipeline;
     this.pipelines.set(key, pipeline);
+    this.tellSpeaker(speakerId);
     return pipeline;
   }
 
@@ -871,6 +893,7 @@ export class TranslationManagerService implements OnModuleDestroy {
     const { key, roomId, speakerId } = pipeline;
     if (this.pipelines.get(key) !== pipeline) return;
     this.pipelines.delete(key);
+    this.tellSpeaker(speakerId);
     clearTimeout(pipeline.graceTimer);
     pipeline.graceTimer = undefined;
 

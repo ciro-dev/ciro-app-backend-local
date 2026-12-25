@@ -51,8 +51,8 @@ export class PrivacySettings {
 /**
  * Server-side push switches (notification screen in the app). "Vibrate" is
  * a device setting and is not stored here. `PushService` checks them before
- * a visible phone push (`UserSettingsReader.pushEnabled`); `calls` has no
- * push to gate yet (calls ring over the socket).
+ * a visible phone push (`UserSettingsReader.pushEnabled`). With `calls` off, a
+ * call rings only while the app is open (`CallPushService`).
  */
 @Schema({ _id: false })
 export class NotificationSettings {
@@ -151,7 +151,12 @@ export class User {
   @Prop({ required: false }) // fallback
   email?: string;
 
-  @Prop({ required: false }) // fallback
+  /**
+   * Left over from password logins, which are gone (login is by SMS code).
+   * Nothing writes or reads it. `select: false` keeps an old value out of
+   * every response until `src/scripts/remove-passwords.ts` has removed it.
+   */
+  @Prop({ required: false, select: false })
   password?: string;
 
   @Prop({ default: false })
@@ -189,10 +194,8 @@ export class User {
   @Prop({ default: false })
   isGhostMode: boolean;
 
-  // 018-snap-map-realtime: distinct from `location` existing at all — a user
-  // who shared once and then explicitly stopped still has `location` set
-  // (last known position) but must not reappear in Following-tab queries
-  // until they start sharing again.
+  // 018-snap-map-realtime: false once the user stopped. `location` is deleted
+  // then too.
   @Prop({ default: false })
   isSharingLocation: boolean;
 
@@ -221,11 +224,22 @@ export class User {
   // user as gone.
   @Prop({ type: Date, required: false })
   deletedAt?: Date;
+
+  // Set while staff keep this person out (`ModerationService.ban`): no login,
+  // and nobody else sees them (`users/blocks.ts`).
+  @Prop({ type: Date, required: false })
+  bannedAt?: Date;
+
+  /** For staff. The person never sees it. */
+  @Prop({ type: String, required: false })
+  banReason?: string;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
 
 UserSchema.index({ syncedContacts: 1 });
+// Read with every block lookup (users/blocks.ts); nearly always empty.
+UserSchema.index({ bannedAt: 1 }, { sparse: true });
 // 021-reels-video-feed (v2): reverse-block lookup (FR-052/053) — "who has
 // blocked me" is `{ blockedUsers: myId }`, serviced by this multikey index.
 UserSchema.index({ blockedUsers: 1 });

@@ -1,18 +1,20 @@
-import * as admin from 'firebase-admin';
+import { Logger } from '@nestjs/common';
 import { PushService, stringifyData } from './push.service';
 import type { DeviceTokensRepository } from './device-tokens.repository';
 
-jest.mock('firebase-admin', () => {
-  const send = jest.fn().mockResolvedValue('id');
-  return { apps: [{}], messaging: () => ({ send }), __send: send };
-});
+const mockSend = jest.fn().mockResolvedValue('id');
+jest.mock('firebase-admin/app', () => ({ getApps: () => [{}] }));
+jest.mock('firebase-admin/messaging', () => ({
+  getMessaging: () => ({ send: mockSend }),
+}));
 
 describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => {
-  const send = (admin as unknown as { __send: jest.Mock }).__send;
+  const send = mockSend;
   const repo = {
     getTokens: jest.fn().mockResolvedValue([
       { token: 'android-1', platform: 'fcm', locale: 'en' },
       { token: 'iphone-1', platform: 'apns', locale: 'ar' },
+      { token: 'iphone-1-calls', platform: 'apns-voip', locale: 'ar' },
       { token: 'watch-1', platform: 'apns-watch', locale: 'ar' },
     ]),
   } as unknown as DeviceTokensRepository;
@@ -20,7 +22,7 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
 
   beforeEach(() => send.mockClear());
 
-  it('renders per token locale, sends string-only data and the FCM shape; skips watch tokens', async () => {
+  it('renders per token locale, sends string-only data and the FCM shape; skips tokens that are not from Firebase', async () => {
     await service.sendToUser(
       'u1',
       {
@@ -178,7 +180,10 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
             aps: { contentAvailable: true, sound: 'default', threadId: 'r1' },
           },
         },
-        android: { priority: 'high' },
+        android: {
+          priority: 'high',
+          notification: { channelId: 'ciro_chat_messages' },
+        },
       });
     });
 
@@ -213,6 +218,31 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
         two.notifyOfflineUser('u1', { content: 'hi', roomId: 'r1' }),
       ).resolves.toBeUndefined();
       expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      ['messaging/registration-token-not-registered', true],
+      ['messaging/internal-error', false],
+    ])('after %s forgets the token: %s', async (code, forgets) => {
+      const warn = jest.spyOn(Logger.prototype, 'warn').mockImplementation();
+      const deleteToken = jest.fn().mockResolvedValue(undefined);
+      send.mockRejectedValueOnce(
+        Object.assign(new Error('Requested entity was not found.'), { code }),
+      );
+      const push = new PushService({
+        getTokens: jest
+          .fn()
+          .mockResolvedValue([{ token: 'secret-token', platform: 'fcm' }]),
+        deleteToken,
+      } as unknown as DeviceTokensRepository);
+
+      await push.notifyOfflineUser('u1', { content: 'hi', roomId: 'r1' });
+
+      const lines = JSON.stringify(warn.mock.calls);
+      warn.mockRestore();
+      expect(deleteToken.mock.calls).toEqual(forgets ? [['secret-token']] : []);
+      expect(lines).toContain('Requested entity was not found.');
+      expect(lines).not.toContain('secret-token');
     });
 
     it('leaves clientMessageId out when it is unknown (FCM data is strings only)', async () => {
@@ -305,7 +335,11 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
       });
       expect(send).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledWith(
-        expect.objectContaining({ token: 'phone-1' }),
+        expect.objectContaining({
+          token: 'phone-1',
+          notification: { title: 'A', body: 'loved your status' },
+          data: { type: 'statusReaction', statusId: 's1' },
+        }),
       );
     });
   });

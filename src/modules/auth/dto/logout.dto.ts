@@ -11,4 +11,10 @@ export class LogoutDto {
   @IsNotEmpty()
   @IsString()
   deviceToken?: string;
+
+  /** This iPhone's call token (`apns-voip`), so that it stops ringing too. */
+  @IsOptional()
+  @IsNotEmpty()
+  @IsString()
+  voipToken?: string;
 }

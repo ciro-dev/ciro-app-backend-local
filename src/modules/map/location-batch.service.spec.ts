@@ -34,32 +34,32 @@ describe('LocationBatchService (FR-006a / SC-012)', () => {
     const flushHandler = jest.fn();
     service.onFlush(flushHandler);
 
-    service.enqueue('room-1', 'user-1', item('user-1', { longitude: 1 }));
-    service.enqueue('room-1', 'user-1', item('user-1', { longitude: 2 }));
-    service.enqueue('room-1', 'user-1', item('user-1', { longitude: 3 }));
+    service.enqueue('peer-1', 'user-1', item('user-1', { longitude: 1 }));
+    service.enqueue('peer-1', 'user-1', item('user-1', { longitude: 2 }));
+    service.enqueue('peer-1', 'user-1', item('user-1', { longitude: 3 }));
 
     jest.advanceTimersByTime(5000);
 
     expect(flushHandler).toHaveBeenCalledTimes(1);
-    const [roomId, updates] = flushHandler.mock.calls[0];
-    expect(roomId).toBe('room-1');
+    const [receiverId, updates] = flushHandler.mock.calls[0];
+    expect(receiverId).toBe('peer-1');
     expect(updates).toHaveLength(1);
     expect(updates[0].longitude).toBe(3);
   });
 
-  it('emits one batch frame per room per flush, not per shareLocation event', () => {
+  it('emits one batch frame per receiver per flush, not per shareLocation event', () => {
     const flushHandler = jest.fn();
     service.onFlush(flushHandler);
 
-    service.enqueue('room-1', 'user-1', item('user-1'));
-    service.enqueue('room-1', 'user-2', item('user-2'));
-    service.enqueue('room-2', 'user-3', item('user-3'));
+    service.enqueue('peer-1', 'user-1', item('user-1'));
+    service.enqueue('peer-1', 'user-2', item('user-2'));
+    service.enqueue('peer-2', 'user-3', item('user-3'));
 
     jest.advanceTimersByTime(5000);
 
     expect(flushHandler).toHaveBeenCalledTimes(2);
-    const room1Call = flushHandler.mock.calls.find((c) => c[0] === 'room-1');
-    expect(room1Call[1]).toHaveLength(2);
+    const peer1Call = flushHandler.mock.calls.find((c) => c[0] === 'peer-1');
+    expect(peer1Call[1]).toHaveLength(2);
   });
 
   it('does not flush empty buckets', () => {
@@ -75,7 +75,7 @@ describe('LocationBatchService (FR-006a / SC-012)', () => {
     const flushHandler = jest.fn();
     service.onFlush(flushHandler);
 
-    service.enqueue('room-1', 'user-1', item('user-1'));
+    service.enqueue('peer-1', 'user-1', item('user-1'));
     jest.advanceTimersByTime(5000);
     expect(flushHandler).toHaveBeenCalledTimes(1);
 
@@ -87,8 +87,8 @@ describe('LocationBatchService (FR-006a / SC-012)', () => {
     const flushHandler = jest.fn();
     service.onFlush(flushHandler);
 
-    service.enqueue('room-1', 'user-1', item('user-1'));
-    service.enqueue('room-1', 'user-2', item('user-2'));
+    service.enqueue('peer-1', 'user-1', item('user-1'));
+    service.enqueue('peer-1', 'user-2', item('user-2'));
     service.cancel('user-1'); // e.g. stopSharingLocation arriving before the next flush tick
 
     jest.advanceTimersByTime(5000);
@@ -99,12 +99,12 @@ describe('LocationBatchService (FR-006a / SC-012)', () => {
     expect(updates[0].userId).toBe('user-2');
   });
 
-  it('cancel() removes the pending update across every room the user is in', () => {
+  it('cancel() removes the pending update for every receiver', () => {
     const flushHandler = jest.fn();
     service.onFlush(flushHandler);
 
-    service.enqueue('room-1', 'user-1', item('user-1'));
-    service.enqueue('room-2', 'user-1', item('user-1'));
+    service.enqueue('peer-1', 'user-1', item('user-1'));
+    service.enqueue('peer-2', 'user-1', item('user-1'));
     service.cancel('user-1');
 
     jest.advanceTimersByTime(5000);

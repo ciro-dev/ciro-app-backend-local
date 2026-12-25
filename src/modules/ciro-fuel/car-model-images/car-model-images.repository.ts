@@ -3,7 +3,6 @@ import { InjectModel } from '@nestjs/mongoose';
 import { Model } from 'mongoose';
 import {
   CarModelImage,
-  CarModelImageDocument,
   CarModelImageLean,
 } from './schemas/car-model-image.schema';
 
@@ -12,7 +11,7 @@ import {
 export class CarModelImagesRepository {
   constructor(
     @InjectModel(CarModelImage.name)
-    private readonly carModelImagesModel: Model<CarModelImageDocument>,
+    private readonly carModelImagesModel: Model<CarModelImage>,
   ) {}
 
   findByBrandAndModel(

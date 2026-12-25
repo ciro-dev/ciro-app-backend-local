@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { User, UserDocument } from '../users/schemas/user.schema';
 import {
   ChatRoom,
   ChatRoomDocument,
@@ -16,46 +15,11 @@ import {
 @Injectable()
 export class MapRepository {
   constructor(
-    @InjectModel(User.name) private readonly userModel: Model<UserDocument>,
     @InjectModel(ChatRoom.name)
     private readonly chatRoomModel: Model<ChatRoomDocument>,
     @InjectModel(Status.name)
     private readonly statusModel: Model<StatusDocument>,
   ) {}
-
-  /**
-   * Users who share at least one chat room (PRIVATE or GROUP) with `userId`.
-   * Excludes `userId` itself. The relation is symmetric, so this also
-   * answers "who can see `userId` via shared rooms".
-   */
-  async getSharedRoomParticipantIds(userId: string): Promise<string[]> {
-    const objectId = new Types.ObjectId(userId);
-    const rooms = await this.chatRoomModel
-      .find({ participants: objectId })
-      .select('participants')
-      .lean()
-      .exec();
-
-    const ids = new Set<string>();
-    for (const room of rooms) {
-      for (const participant of room.participants) {
-        const id = participant.toString();
-        if (id !== userId) ids.add(id);
-      }
-    }
-    return Array.from(ids);
-  }
-
-  /** Users who have `userId` in their own `blockedUsers` list. */
-  async getUsersWhoBlocked(userId: string): Promise<string[]> {
-    const objectId = new Types.ObjectId(userId);
-    const blockers = await this.userModel
-      .find({ blockedUsers: objectId })
-      .select('_id')
-      .lean()
-      .exec();
-    return blockers.map((u) => u._id.toString());
-  }
 
   /** The caller's GROUP chat rooms, for the map group filter (FR-017/023). */
   async getGroupRoomsForUser(userId: string) {

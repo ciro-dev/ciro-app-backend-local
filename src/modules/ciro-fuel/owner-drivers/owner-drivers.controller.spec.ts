@@ -61,6 +61,7 @@ describe('OwnerDriversController', () => {
         { provide: OwnerDriversService, useValue: ownerDriversService },
         // AdminKeyGuard on the admin routes is instantiated with the module.
         { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: 'REDIS_CLIENT', useValue: {} },
       ],
     }).compile();
 

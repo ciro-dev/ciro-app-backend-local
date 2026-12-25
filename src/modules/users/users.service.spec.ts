@@ -7,6 +7,7 @@ import {
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types, type ClientSession } from 'mongoose';
 import { UsersService, profileCompletionPercentage } from './users.service';
+import { PhoneLookupLimit } from './phone-lookup-limit.service';
 import { UsersRepository } from './users.repository';
 import {
   PrivacyAudience,
@@ -35,6 +36,7 @@ describe('UsersService', () => {
   let service: UsersService;
   let usersRepository: jest.Mocked<Partial<UsersRepository>>;
   let subscriptions: { getBalance: jest.Mock; grant: jest.Mock };
+  let phoneLookups: { count: jest.Mock };
 
   beforeEach(async () => {
     usersRepository = {
@@ -42,11 +44,11 @@ describe('UsersService', () => {
       createWith: jest.fn(),
       updateOne: jest.fn(),
       findByPhoneNumbers: jest.fn(),
-      findMutualContactIds: jest.fn(),
       findById: jest.fn(),
       findProfileById: jest.fn(),
       updateProfile: jest.fn(),
       findByCiroId: jest.fn(),
+      isBlockedBetween: jest.fn().mockResolvedValue(false),
       changeCiroId: jest.fn(),
       replaceAvatarUrl: jest.fn(),
       findSettings: jest.fn(),
@@ -54,7 +56,9 @@ describe('UsersService', () => {
       updatePhoneNumber: jest.fn(),
       findManyByIds: jest.fn(),
       getNearbyUsers: jest.fn(),
+      findSyncedContacts: jest.fn().mockResolvedValue([]),
     };
+    phoneLookups = { count: jest.fn().mockResolvedValue(undefined) };
     subscriptions = {
       grant: jest.fn().mockResolvedValue({ balanceUnits: 3600 }),
       getBalance: jest.fn().mockResolvedValue({
@@ -71,6 +75,7 @@ describe('UsersService', () => {
         UsersService,
         { provide: UsersRepository, useValue: usersRepository },
         { provide: SubscriptionsService, useValue: subscriptions },
+        { provide: PhoneLookupLimit, useValue: phoneLookups },
       ],
     }).compile();
 
@@ -171,6 +176,21 @@ describe('UsersService', () => {
         phoneNumbers,
       );
       expect(result).toBe(matched);
+    });
+
+    it('counts only the numbers that were not in the last sync', async () => {
+      (usersRepository.findSyncedContacts as jest.Mock).mockResolvedValue([
+        '+1111111111',
+      ]);
+      phoneLookups.count.mockRejectedValue(new Error('too many'));
+
+      await expect(
+        service.syncContacts('u1', ['+1111111111', '+2222222222']),
+      ).rejects.toThrow('too many');
+
+      expect(phoneLookups.count).toHaveBeenCalledWith('u1', 1);
+      expect(usersRepository.updateOne).not.toHaveBeenCalled();
+      expect(usersRepository.findByPhoneNumbers).not.toHaveBeenCalled();
     });
   });
 
@@ -301,15 +321,18 @@ describe('UsersService', () => {
       });
     });
 
-    it("rejects another user's uploaded avatar, which a later upload would delete", async () => {
+    it.each([
+      // A later upload would delete it.
+      ["another user's uploaded avatar", '/uploads/avatars/theirs.jpg'],
+      // It would see who opens the picture.
+      ['a picture on another website', 'https://evil.example.test/me.jpg'],
+    ])('rejects %s', async (_name, avatarUrl) => {
       (usersRepository.findProfileById as jest.Mock).mockResolvedValue({
         avatarUrl: '/uploads/avatars/mine.jpg',
       });
 
       await expect(
-        service.updateMe(new Types.ObjectId().toString(), {
-          avatarUrl: '/uploads/avatars/theirs.jpg',
-        }),
+        service.updateMe(new Types.ObjectId().toString(), { avatarUrl }),
       ).rejects.toBeInstanceOf(BadRequestException);
       expect(usersRepository.updateProfile).not.toHaveBeenCalled();
     });
@@ -457,15 +480,11 @@ describe('UsersService', () => {
       bio: 'Hi',
     };
 
-    it('finds the user in any letter case, without the block list', async () => {
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: [new Types.ObjectId()],
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: [],
-      });
+    beforeEach(() => {
+      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue(profile);
+    });
 
+    it('finds the user in any letter case', async () => {
       await expect(
         service.getByCiroId(viewerId.toString(), 'Alice'),
       ).resolves.toEqual(profile);
@@ -482,14 +501,6 @@ describe('UsersService', () => {
 
     it('opens a QR code only for the user it was made for, not the next owner of the ciroId', async () => {
       const previousOwnerId = new Types.ObjectId().toString();
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: [],
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: [],
-      });
-
       await expect(
         service.getByCiroId(
           viewerId.toString(),
@@ -506,21 +517,16 @@ describe('UsersService', () => {
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it.each([
-      ['the found user blocked the viewer', [viewerId], []],
-      ['the viewer blocked the found user', [], [ownerId]],
-    ])('throws NotFoundException when %s', async (_, byOwner, byViewer) => {
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: byOwner,
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: byViewer,
-      });
+    it('throws NotFoundException after a block or a ban', async () => {
+      (usersRepository.isBlockedBetween as jest.Mock).mockResolvedValue(true);
 
       await expect(
         service.getByCiroId(viewerId.toString(), 'alice'),
       ).rejects.toBeInstanceOf(NotFoundException);
+      expect(usersRepository.isBlockedBetween).toHaveBeenCalledWith(
+        viewerId.toString(),
+        ownerId.toString(),
+      );
     });
 
     it('hides the photo and bio the user does not show to the viewer', async () => {
@@ -533,15 +539,9 @@ describe('UsersService', () => {
       const withPrivacy = new UsersService(
         usersRepository as unknown as UsersRepository,
         subscriptions as unknown as SubscriptionsService,
+        phoneLookups as unknown as PhoneLookupLimit,
         { visibilityOf } as unknown as UserSettingsReader,
       );
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: [],
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: [],
-      });
 
       await expect(
         withPrivacy.getByCiroId(viewerId.toString(), 'alice'),
@@ -769,21 +769,6 @@ describe('UsersService', () => {
     });
   });
 
-  describe('findMutualContactIds', () => {
-    it('delegates to the repository', async () => {
-      const userId = new Types.ObjectId().toString();
-      const mutualIds = [new Types.ObjectId(), new Types.ObjectId()];
-      (usersRepository.findMutualContactIds as jest.Mock).mockResolvedValue(
-        mutualIds,
-      );
-
-      const result = await service.findMutualContactIds(userId);
-
-      expect(usersRepository.findMutualContactIds).toHaveBeenCalledWith(userId);
-      expect(result).toBe(mutualIds);
-    });
-  });
-
   describe('updateLocation (018-snap-map-realtime, FR-003b)', () => {
     it('persists coordinates with a server-assigned locationUpdatedAt and returns it', async () => {
       const userId = new Types.ObjectId().toString();
@@ -802,6 +787,18 @@ describe('UsersService', () => {
       );
       expect(result).toBeInstanceOf(Date);
     });
+  });
+
+  it('deletes the last position when the user stops sharing', async () => {
+    const userId = new Types.ObjectId().toString();
+    await service.stopSharingLocation(userId);
+    expect(usersRepository.updateOne).toHaveBeenCalledWith(
+      { _id: userId },
+      {
+        $set: { isSharingLocation: false },
+        $unset: { location: 1, locationUpdatedAt: 1 },
+      },
+    );
   });
 
   describe('Ghost Mode (FR-011/013)', () => {

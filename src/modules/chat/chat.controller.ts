@@ -16,18 +16,22 @@ import {
   Delete,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { diskStorage } from 'multer';
-import { extname } from 'path';
-import { randomUUID } from 'crypto';
+import {
+  requireRealPicture,
+  uploadOptions,
+} from '../../common/files/upload-options';
 import { ChatService } from './chat.service';
 import { ChatGateway } from './chat.gateway';
+import { CHAT_UPLOAD_DIR } from './chat-media';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import {
   CreateGroupDto,
   AddParticipantsDto,
   RemoveParticipantDto,
+  UpdateGroupDto,
 } from './dto/group.dto';
 import { ResolvePrivateChatDto } from './dto/resolve-private-chat.dto';
+import { DeclineCallDto } from './dto/decline-call.dto';
 import { MarkDeliveredHttpDto } from './dto/mark-delivered-http.dto';
 import { SyncStatusesDto } from './dto/sync-statuses.dto';
 import type { AuthedRequest } from '../../common/types/authed-request';
@@ -129,6 +133,22 @@ export class ChatController {
     return { chatRoomId: dto.chatRoomId, clientMessageIds: ids };
   }
 
+  /**
+   * POST /chat/calls/decline
+   *
+   * The same as the `rejectCall` socket event, for a phone where somebody
+   * declines while the app is closed. A call that no longer rings is no error.
+   */
+  @Post('calls/decline')
+  @HttpCode(HttpStatus.OK)
+  declineCall(
+    @Request() req: { user: { userId: string } },
+    @Body() dto: DeclineCallDto,
+  ) {
+    const declined = this.chatGateway.declineCall(req.user.userId, dto.callId);
+    return { declined };
+  }
+
   /** Statuses of the caller's messages; messages in other rooms are left out. */
   @Post('messages/sync-statuses')
   @HttpCode(HttpStatus.OK)
@@ -144,6 +164,8 @@ export class ChatController {
    *
    * Accepts a single file (image, audio, document) via multipart/form-data.
    * The file is saved to /uploads on disk and served as a static asset.
+   * Web pages (HTML, SVG, XML) are refused, and unknown types are stored as
+   * `.bin`: see upload-options.ts.
    *
    * Flutter flow:
    *   1. Call this endpoint FIRST to get a fileUrl.
@@ -154,32 +176,20 @@ export class ChatController {
   @Post('upload')
   @HttpCode(HttpStatus.CREATED)
   @UseInterceptors(
-    FileInterceptor('file', {
-      storage: diskStorage({
-        destination: './uploads',
-        filename: (_req, file, cb) => {
-          const uniqueName = `${randomUUID()}${extname(file.originalname)}`;
-          cb(null, uniqueName);
-        },
+    FileInterceptor(
+      'file',
+      uploadOptions({
+        folder: CHAT_UPLOAD_DIR,
+        // Images, audio, video, pdf, office docs, plain text
+        types:
+          /^(image|audio|video)\/.+$|application\/(pdf|msword|vnd\.openxmlformats|octet-stream)|text\/.+/,
+        maxBytes: 20 * 1024 * 1024, // 20 MB hard cap
       }),
-      limits: { fileSize: 20 * 1024 * 1024 }, // 20 MB hard cap
-      fileFilter: (_req, file, cb) => {
-        // Allow: images, audio, video, pdf, office docs, plain text
-        const allowed =
-          /^(image|audio|video)\/.+$|application\/(pdf|msword|vnd\.openxmlformats|octet-stream)|text\/.+/;
-        if (allowed.test(file.mimetype)) {
-          cb(null, true);
-        } else {
-          cb(
-            new BadRequestException(`Unsupported file type: ${file.mimetype}`),
-            false,
-          );
-        }
-      },
-    }),
+    ),
   )
-  uploadFile(@UploadedFile() file: Express.Multer.File) {
+  async uploadFile(@UploadedFile() file: Express.Multer.File) {
     if (!file) throw new BadRequestException('No file provided');
+    await requireRealPicture(file);
     return {
       fileUrl: `/uploads/${file.filename}`,
       fileName: file.originalname,
@@ -213,6 +223,11 @@ export class ChatController {
   @Get('block-list')
   async getBlockList(@Request() req: AuthedRequest) {
     return this.chatService.getBlockList(req.user.userId);
+  }
+
+  @Get('blocked-people')
+  getBlockedPeople(@Request() req: AuthedRequest) {
+    return this.chatService.getBlockedPeople(req.user.userId);
   }
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -264,15 +279,17 @@ export class ChatController {
     @Param('roomId') roomId: string,
     @Body() dto: AddParticipantsDto,
   ) {
-    const { phoneNumber } = req.user;
-    const updated = await this.chatService.addParticipants(
+    const { userId, phoneNumber } = req.user;
+    const { room, addedIds } = await this.chatService.addParticipants(
       phoneNumber,
+      userId,
       roomId,
       dto,
     );
+    await this.chatGateway.broadcastNewChatRoom(addedIds, roomId, { room });
     return {
       message: `${dto.phoneNumbersToAdd.length} participant(s) added.`,
-      data: updated,
+      data: room,
     };
   }
 
@@ -288,14 +305,15 @@ export class ChatController {
     @Body() dto: RemoveParticipantDto,
   ) {
     const { phoneNumber } = req.user;
-    const updated = await this.chatService.removeParticipant(
+    const { room, removedUserId } = await this.chatService.removeParticipant(
       phoneNumber,
       roomId,
       dto,
     );
+    await this.chatGateway.removeFromRoom(removedUserId, roomId);
     return {
       message: `${dto.phoneNumberToRemove} has been removed from the group.`,
-      data: updated,
+      data: room,
     };
   }
 
@@ -311,7 +329,13 @@ export class ChatController {
     @Param('roomId') roomId: string,
   ) {
     const { userId, phoneNumber } = req.user;
-    return this.chatService.leaveGroup(phoneNumber, userId, roomId);
+    const result = await this.chatService.leaveGroup(
+      phoneNumber,
+      userId,
+      roomId,
+    );
+    await this.chatGateway.removeFromRoom(userId, roomId);
+    return result;
   }
 
   /**
@@ -324,7 +348,7 @@ export class ChatController {
   async updateGroup(
     @Request() req: AuthedRequest,
     @Param('roomId') roomId: string,
-    @Body() dto: { name?: string; avatarUrl?: string },
+    @Body() dto: UpdateGroupDto,
   ) {
     const { phoneNumber } = req.user;
     const updated = await this.chatService.updateGroup(

@@ -46,3 +46,6 @@ export const ChatRoomSchema = SchemaFactory.createForClass(ChatRoom);
 
 // Index to efficiently find all rooms for a given participant
 ChatRoomSchema.index({ participants: 1, updatedAt: -1 });
+
+// Before a file is deleted: does a group use it as its picture?
+ChatRoomSchema.index({ avatarUrl: 1 }, { sparse: true });

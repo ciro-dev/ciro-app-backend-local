@@ -32,14 +32,26 @@ export class WsSessionsService {
    * happened, and the handshake refuses the session's tokens from now on.
    */
   disconnectSession(sessionId: string, reason: string): void {
+    this.disconnectRoom(wsSessionRoom(sessionId), reason);
+  }
+
+  /**
+   * The same for every socket of a user. A token from before sessions existed
+   * names no session, so `disconnectSession` does not reach its sockets.
+   */
+  disconnectUser(userId: string, reason: string): void {
+    // ChatGateway puts every socket in its user's room.
+    this.disconnectRoom(`user:${userId}`, reason);
+  }
+
+  private disconnectRoom(room: string, reason: string): void {
     if (!this.server) return; // No gateway in this process (some tests).
     try {
-      const room = wsSessionRoom(sessionId);
       this.server.to(room).emit(WS_SESSION_REVOKED_EVENT, { reason });
       this.server.in(room).disconnectSockets(true);
     } catch (err) {
       this.logger.warn(
-        `disconnectSession(${sessionId}) failed: ${(err as Error).message}`,
+        `Could not disconnect ${room}: ${(err as Error).message}`,
       );
     }
   }

@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Car, CarDocument, CarLean } from './schemas/car.schema';
+import { Car, CarLean } from './schemas/car.schema';
 import { ClientSession, Model, Types } from 'mongoose';
 import { CreateCarDto } from './dto/create-car.dto';
 import { UpdateCarDto } from './dto/update-car.dto';
@@ -23,7 +23,7 @@ type WithImage<T> = T & { image?: string };
 @Injectable()
 export class CarsRepository {
   constructor(
-    @InjectModel(Car.name) private readonly carsModel: Model<CarDocument>,
+    @InjectModel(Car.name) private readonly carsModel: Model<Car>,
     @InjectModel(PaymentVerification.name)
     private readonly verificationsModel: Model<PaymentVerificationDocument>,
   ) {}
@@ -80,7 +80,7 @@ export class CarsRepository {
     ownerId: string,
     query: CursorQuery,
   ): Promise<Page<CarLean>> {
-    return paginate<CarDocument, CarLean>(
+    return paginate<Car, CarLean>(
       this.carsModel,
       { owner: new Types.ObjectId(ownerId), deletedAt: null },
       query,
@@ -101,7 +101,7 @@ export class CarsRepository {
     driverId: string,
     query: CursorQuery,
   ): Promise<Page<CarLean>> {
-    return paginate<CarDocument, CarLean>(
+    return paginate<Car, CarLean>(
       this.carsModel,
       { drivers: new Types.ObjectId(driverId), deletedAt: null },
       query,

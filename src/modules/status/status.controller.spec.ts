@@ -1,8 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { HttpStatus, NotFoundException } from '@nestjs/common';
+import { mkdirSync, rmSync, writeFileSync } from 'fs';
+import { resolve } from 'path';
 import { StatusController } from './status.controller';
 import { StatusService } from './status.service';
 import { StatusContentType, StatusPrivacy } from './schemas/status.schema';
+import { STATUS_UPLOAD_DIR } from './status-media';
 
 describe('StatusController', () => {
   let controller: StatusController;
@@ -111,10 +114,10 @@ describe('StatusController', () => {
       const res = mockResponse();
       const dto = {
         clientStatusId: 'client-2',
-        contentType: StatusContentType.IMAGE,
+        contentType: StatusContentType.VIDEO,
         privacy: StatusPrivacy.PUBLIC,
       } as any;
-      const file = { filename: 'a.jpg' } as any;
+      const file = { filename: 'a.mp4', mimetype: 'video/mp4' } as any;
 
       await controller.uploadStatus(req, dto, res, file);
 
@@ -184,13 +187,54 @@ describe('StatusController', () => {
       );
       const res = { set: jest.fn(), sendFile: jest.fn() } as any;
 
-      await expect(
-        controller.getMedia(req, 'status-1', 'missing.jpg', res),
-      ).rejects.toThrow(NotFoundException);
+      await expect(controller.getMedia(req, 'status-1', res)).rejects.toThrow(
+        NotFoundException,
+      );
       expect(statusService.getStatusForMediaAccess).toHaveBeenCalledWith(
         'status-1',
         'user-1',
       );
+    });
+
+    describe('with a stored file', () => {
+      const path = resolve(STATUS_UPLOAD_DIR, 's7-test.png');
+      const res = () => ({ set: jest.fn(), sendFile: jest.fn() }) as any;
+
+      beforeEach(() => {
+        mkdirSync(STATUS_UPLOAD_DIR, { recursive: true });
+        writeFileSync(path, 'picture');
+      });
+
+      afterEach(() => rmSync(path, { force: true }));
+
+      it('sends the file named in the stored status', async () => {
+        (statusService.getStatusForMediaAccess as jest.Mock).mockResolvedValue({
+          mediaUrl: '/status/media/status-1/s7-test.png',
+          mimeType: 'image/png',
+        });
+        const response = res();
+
+        await controller.getMedia(req, 'status-1', response);
+
+        expect(response.sendFile).toHaveBeenCalledWith(path);
+      });
+
+      it.each([
+        undefined,
+        '/status/media/status-1/..',
+        '/status/media/status-1/missing.png',
+        '/status/media/status-1/../../../package.json',
+      ])('answers 404 for a stored address of %s', async (mediaUrl) => {
+        (statusService.getStatusForMediaAccess as jest.Mock).mockResolvedValue({
+          mediaUrl,
+        });
+        const response = res();
+
+        await expect(
+          controller.getMedia(req, 'status-1', response),
+        ).rejects.toThrow(NotFoundException);
+        expect(response.sendFile).not.toHaveBeenCalled();
+      });
     });
   });
 });

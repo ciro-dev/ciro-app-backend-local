@@ -135,6 +135,10 @@ MessageSchema.index({ chatRoomId: 1 });
 // Compound index for efficient room message pagination queries
 MessageSchema.index({ chatRoomId: 1, _id: -1 });
 
+// Before a file is deleted: does another message use it?
+MessageSchema.index({ fileUrl: 1 }, { sparse: true });
+MessageSchema.index({ 'metadata.thumbnailUrl': 1 }, { sparse: true });
+
 // Cleans up status-reply messages in alignment with their source status's
 // 24h expiry (research.md §2). Partial index: only documents with statusRef.
 MessageSchema.index(

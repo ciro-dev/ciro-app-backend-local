@@ -58,7 +58,7 @@ describe.each(['/payments/webhook/edfapay', '/ciro-fuel-payment/webhook'])(
         ],
       }).compile();
       app = appOf(moduleRef);
-      await app.init();
+      await app.listen(0, '127.0.0.1');
     });
 
     beforeEach(() => {
@@ -137,7 +137,7 @@ describe('Apple notification at /payments/webhook/apple', () => {
       ],
     }).compile();
     app = appOf(moduleRef);
-    await app.init();
+    await app.listen(0, '127.0.0.1');
   });
 
   beforeEach(() => {

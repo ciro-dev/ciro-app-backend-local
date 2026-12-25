@@ -1,4 +1,5 @@
 import type { ConfigService } from '@nestjs/config';
+import { readReviewLogin } from '../../../config/review-login';
 
 export const APPLE_CONFIG = Symbol('APPLE_CONFIG');
 
@@ -16,6 +17,11 @@ export interface AppleConfig {
    * the demo account given to App Review.
    */
   sandboxUserIds: ReadonlySet<string>;
+  /**
+   * The number App Review logs in with. It may buy with sandbox money too: a
+   * reviewer who deletes the account gets another user ID at the next login.
+   */
+  reviewPhoneNumber?: string;
   /** True on a production server. */
   production: boolean;
   /** Settings that could not be read, for the startup error. */
@@ -63,6 +69,7 @@ export function readAppleConfig(config: ConfigService): AppleConfig {
     bundleId: text('APPLE_BUNDLE_ID') || undefined,
     appAppleId,
     sandboxUserIds,
+    reviewPhoneNumber: readReviewLogin(config)?.phoneNumber,
     production: config.get<string>('NODE_ENV') === 'production',
     problems,
   };

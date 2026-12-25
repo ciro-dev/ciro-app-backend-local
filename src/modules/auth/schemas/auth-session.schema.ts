@@ -8,7 +8,9 @@ export type SessionRevokedReason =
   // The user changed their phone number on another phone.
   | 'phone_changed'
   // The user deleted their account.
-  | 'account_deleted';
+  | 'account_deleted'
+  // Staff banned the user.
+  | 'banned';
 
 export type SessionDeviceType = 'watch' | 'phone';
 
@@ -53,6 +55,7 @@ export class AuthSession {
       'unlinked',
       'phone_changed',
       'account_deleted',
+      'banned',
     ],
   })
   revokedReason?: SessionRevokedReason;
