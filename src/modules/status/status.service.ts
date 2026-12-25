@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -78,6 +79,11 @@ export class StatusService {
       dto.clientStatusId,
     );
     if (existing) {
+      // A repeated request of the author. The id comes from the app, so never
+      // answer with the status of another person who used the same one.
+      if (authorIdOf(existing) !== userId) {
+        throw new ConflictException('This clientStatusId is already used');
+      }
       await existing.populate('authorId', 'name avatarUrl');
       return { status: this.toStatusJson(existing, userId), isNew: false };
     }
@@ -184,14 +190,15 @@ export class StatusService {
    * viewers' Explore tab, the same way live location works for Following —
    * without this, the pin only shows up after the viewer leaves and reopens
    * Explore (the next full REST refresh). Broadcast server-wide (Explore has
-   * no contact-gating, unlike Following's room-based fan-out) with coarse
-   * coordinates always, since a single broadcast can't apply per-viewer
-   * coarsening like the REST endpoint does — the client backfills via its
-   * own next Explore reload if it turns out the viewer is a contact.
+   * no contact-gating, unlike Following), except to people in a block with
+   * the author. It reaches strangers, so always coarse coordinates and never
+   * the phone number, since a single broadcast can't differ per viewer like
+   * the REST endpoint does — the client backfills via its own next Explore
+   * reload if it turns out the viewer is a contact.
    */
   private async broadcastExploreStatusAdded(authorId: string): Promise<void> {
     const author = await this.usersRepository.findById(authorId);
-    if (!author?.location?.coordinates) return;
+    if (!author?.location?.coordinates || author.isGhostMode) return;
     const [lng, lat] = author.location.coordinates;
 
     // A server-wide emit reaches people the author never chose, so the photo
@@ -212,21 +219,26 @@ export class StatusService {
         ) ?? FULLY_VISIBLE;
     }
 
-    this.chatGateway.server.emit('exploreStatusAdded', {
-      _id: authorId,
-      name: author.name,
-      phoneNumber: author.phoneNumber,
-      avatarUrl: visibility.profilePhoto ? author.avatarUrl : '',
-      isOnline: visibility.lastSeen && author.isOnline === true,
-      location: {
-        type: 'Point',
-        coordinates: [coarsen(lng), coarsen(lat)],
-      },
-      locationUpdatedAt: (author.locationUpdatedAt ?? new Date()).toISOString(),
-      sharedGroupIds: [],
-      isCoarse: true,
-      hasActiveStatus: true,
-    });
+    const blocked = await this.usersRepository.findBlockedEitherWay(authorId);
+    this.chatGateway.server
+      .except([...blocked].map((id) => `user:${id}`))
+      .emit('exploreStatusAdded', {
+        _id: authorId,
+        name: author.name,
+        ciroId: author.ciroId,
+        avatarUrl: visibility.profilePhoto ? author.avatarUrl : '',
+        isOnline: visibility.lastSeen && author.isOnline === true,
+        location: {
+          type: 'Point',
+          coordinates: [coarsen(lng), coarsen(lat)],
+        },
+        locationUpdatedAt: (
+          author.locationUpdatedAt ?? new Date()
+        ).toISOString(),
+        sharedGroupIds: [],
+        isCoarse: true,
+        hasActiveStatus: true,
+      });
   }
 
   async getFeed(userId: string): Promise<Record<string, unknown>[]> {

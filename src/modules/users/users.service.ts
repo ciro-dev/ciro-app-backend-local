@@ -501,8 +501,12 @@ export class UsersService {
     );
   }
 
-  async findMutualContactIds(userId: string) {
-    return this.usersRepository.findMutualContactIds(userId);
+  async findLocationPeerIds(userId: string): Promise<string[]> {
+    return this.usersRepository.findLocationPeerIds(userId);
+  }
+
+  async findBlockedEitherWay(userId: string): Promise<Set<string>> {
+    return this.usersRepository.findBlockedEitherWay(userId);
   }
 
   async updateOnlineStatus(userId: string, isOnline: boolean): Promise<void> {

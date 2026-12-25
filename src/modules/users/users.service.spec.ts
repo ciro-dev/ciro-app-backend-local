@@ -42,7 +42,6 @@ describe('UsersService', () => {
       createWith: jest.fn(),
       updateOne: jest.fn(),
       findByPhoneNumbers: jest.fn(),
-      findMutualContactIds: jest.fn(),
       findById: jest.fn(),
       findProfileById: jest.fn(),
       updateProfile: jest.fn(),
@@ -769,21 +768,6 @@ describe('UsersService', () => {
       await expect(
         service.changePhoneNumber(new Types.ObjectId().toString(), '+1'),
       ).rejects.toBeInstanceOf(NotFoundException);
-    });
-  });
-
-  describe('findMutualContactIds', () => {
-    it('delegates to the repository', async () => {
-      const userId = new Types.ObjectId().toString();
-      const mutualIds = [new Types.ObjectId(), new Types.ObjectId()];
-      (usersRepository.findMutualContactIds as jest.Mock).mockResolvedValue(
-        mutualIds,
-      );
-
-      const result = await service.findMutualContactIds(userId);
-
-      expect(usersRepository.findMutualContactIds).toHaveBeenCalledWith(userId);
-      expect(result).toBe(mutualIds);
     });
   });
 

@@ -50,7 +50,7 @@ export class MapController {
     return { users };
   }
 
-  /** Full authorized set (non-distance-limited) — "All Locations" filter (FR-018). */
+  /** All location peers (non-distance-limited) — "All Locations" filter (FR-018). */
   @Get('visible')
   async getVisibleUsers(@Request() req: AuthedRequest) {
     const { userId } = req.user;

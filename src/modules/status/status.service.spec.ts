@@ -1,6 +1,7 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
@@ -18,7 +19,9 @@ describe('StatusService', () => {
   let statusRepository: jest.Mocked<Partial<StatusRepository>>;
   let usersRepository: jest.Mocked<Partial<UsersRepository>>;
   let chatService: jest.Mocked<Partial<ChatService>>;
-  let chatGateway: { server: { to: jest.Mock; emit: jest.Mock } };
+  let chatGateway: {
+    server: { to: jest.Mock; except: jest.Mock; emit: jest.Mock };
+  };
 
   const authorId = new Types.ObjectId();
   const otherUserId = new Types.ObjectId();
@@ -52,6 +55,7 @@ describe('StatusService', () => {
     };
     usersRepository = {
       findMutualContactIds: jest.fn().mockResolvedValue([]),
+      findBlockedEitherWay: jest.fn().mockResolvedValue(new Set()),
       updateOne: jest.fn(),
       findById: jest.fn(),
       find: jest.fn(),
@@ -61,7 +65,11 @@ describe('StatusService', () => {
       saveMessage: jest.fn(),
     };
     chatGateway = {
-      server: { to: jest.fn().mockReturnThis(), emit: jest.fn() },
+      server: {
+        to: jest.fn().mockReturnThis(),
+        except: jest.fn().mockReturnThis(),
+        emit: jest.fn(),
+      },
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -99,6 +107,22 @@ describe('StatusService', () => {
 
       expect(result.isNew).toBe(false);
       expect(result.status.id).toBe(existing._id.toString());
+      expect(statusRepository.create).not.toHaveBeenCalled();
+    });
+
+    it('refuses a clientStatusId of another person, without showing their status', async () => {
+      (statusRepository.findByClientStatusId as jest.Mock).mockResolvedValue(
+        buildStatusDoc({ authorId: otherUserId }),
+      );
+
+      await expect(
+        service.createStatus(authorId.toString(), {
+          clientStatusId: 'client-1',
+          contentType: StatusContentType.TEXT,
+          textContent: 'hello',
+          privacy: StatusPrivacy.PUBLIC,
+        } as any),
+      ).rejects.toThrow(ConflictException);
       expect(statusRepository.create).not.toHaveBeenCalled();
     });
 
@@ -638,7 +662,7 @@ describe('StatusService', () => {
     });
 
     describe('Explore broadcast of a "Show on Map" status', () => {
-      const postOnMap = async () => {
+      const postOnMap = async (author: Record<string, unknown> = {}) => {
         (statusRepository.findByClientStatusId as jest.Mock).mockResolvedValue(
           null,
         );
@@ -647,9 +671,11 @@ describe('StatusService', () => {
         );
         (usersRepository.findById as jest.Mock).mockResolvedValue({
           name: 'Author',
+          phoneNumber: '+966500000001',
           avatarUrl: 'author.png',
           isOnline: true,
           location: { coordinates: [31.2, 30.05] },
+          ...author,
         });
         reader.visibilityToViewers.mockResolvedValue(new Map());
         // The default privacy, as everyone (not a contact) sees it.
@@ -678,6 +704,24 @@ describe('StatusService', () => {
         );
       });
 
+      it('is skipped in Ghost Mode', async () => {
+        await postOnMap({ isGhostMode: true });
+        expect(chatGateway.server.emit).not.toHaveBeenCalledWith(
+          'exploreStatusAdded',
+          expect.anything(),
+        );
+      });
+
+      it('does not reach people in a block with the author', async () => {
+        (usersRepository.findBlockedEitherWay as jest.Mock).mockResolvedValue(
+          new Set(['blocked-1']),
+        );
+        await postOnMap();
+        expect(chatGateway.server.except).toHaveBeenCalledWith([
+          'user:blocked-1',
+        ]);
+      });
+
       it('carries only what the author shows to everyone', async () => {
         await postOnMap();
         expect(reader.audienceOf).toHaveBeenCalledWith(
@@ -691,6 +735,10 @@ describe('StatusService', () => {
             isOnline: false,
             hasActiveStatus: true,
           }),
+        );
+        expect(chatGateway.server.emit).not.toHaveBeenCalledWith(
+          'exploreStatusAdded',
+          expect.objectContaining({ phoneNumber: expect.anything() }),
         );
       });
     });

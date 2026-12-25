@@ -191,26 +191,25 @@ export class ChatGateway
   }
 
   /**
-   * `isOnline` for a location update that goes to whole rooms: true only
-   * when [userId] shows last seen to everyone (a room broadcast cannot be
-   * filtered per viewer).
+   * `isOnline` for a location update of [userId]. It goes only to contacts, so
+   * only a "last seen: nobody" setting hides it.
    */
-  private async publicIsOnline(userId: string): Promise<boolean> {
+  private async isOnlineForContacts(userId: string): Promise<boolean> {
     if (!this.settingsReader) return true;
     try {
       return (
-        (await this.settingsReader.audienceOf(userId, 'lastSeen')) ===
-        PrivacyAudience.EVERYONE
+        (await this.settingsReader.audienceOf(userId, 'lastSeen')) !==
+        PrivacyAudience.NOBODY
       );
     } catch {
       return false;
     }
   }
 
-  /** 018-snap-map-realtime (FR-006a): batched fan-out reuses the room channels presence already targets. */
+  /** 018-snap-map-realtime (FR-006a): one batch per location peer. */
   onModuleInit() {
-    this.locationBatchService.onFlush((roomId, updates) => {
-      this.server.to(roomId).emit('locationUpdate', { updates });
+    this.locationBatchService.onFlush((peerId, updates) => {
+      this.emitToUser(peerId, 'locationUpdate', { updates });
     });
   }
 
@@ -372,11 +371,6 @@ export class ChatGateway
     if (!timer) return;
     clearTimeout(timer);
     this.callGraceTimers.delete(userId);
-  }
-
-  /** Public accessor so MapService/MapGateway-adjacent code can target the same room channels presence uses. */
-  getUserRoomIds(userId: string): string[] {
-    return this.userRoomIds.get(userId) ?? [];
   }
 
   /** Public accessor so MapService can drop `userId`'s not-yet-flushed batch
@@ -719,7 +713,7 @@ export class ChatGateway
 
   /**
    * 018-snap-map-realtime (FR-006/FR-006a): persists immediately, then
-   * enqueues into the batch accumulator for authorized room channels — the
+   * enqueues into the batch accumulator for each location peer — the
    * gateway does NOT re-emit each event instantly (thundering-herd guard,
    * SC-012). Ghost-mode users persist but are never enqueued for fan-out.
    */
@@ -743,11 +737,11 @@ export class ChatGateway
     const isGhost = await this.usersService.isGhostMode(userId);
     if (isGhost) return;
 
-    const roomIds = this.userRoomIds.get(userId) ?? [];
-    // Whole-room fan-out: online only if shown to everyone ("last seen").
-    const isOnline = roomIds.length ? await this.publicIsOnline(userId) : true;
-    for (const roomId of roomIds) {
-      this.locationBatchService.enqueue(roomId, userId, {
+    const peerIds = await this.usersService.findLocationPeerIds(userId);
+    if (!peerIds.length) return;
+    const isOnline = await this.isOnlineForContacts(userId);
+    for (const peerId of peerIds) {
+      this.locationBatchService.enqueue(peerId, userId, {
         userId,
         longitude,
         latitude,
@@ -771,13 +765,13 @@ export class ChatGateway
     if (!client.user) return;
     const userId = client.user.userId;
     await this.usersService.setSharingLocation(userId, false);
+    const peerIds = await this.usersService.findLocationPeerIds(userId);
     // Drop any update enqueued moments ago but not yet flushed — otherwise
     // it flushes right after this and resurrects the marker we just hid.
     this.locationBatchService.cancel(userId);
 
-    const roomIds = this.userRoomIds.get(userId) ?? [];
-    for (const roomId of roomIds) {
-      this.server.to(roomId).emit('locationHidden', { userId });
+    for (const peerId of peerIds) {
+      this.emitToUser(peerId, 'locationHidden', { userId });
     }
   }
 

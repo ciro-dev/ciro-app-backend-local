@@ -11,8 +11,8 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
 
   beforeEach(() => {
     usersService = {
-      findMutualContactIds: jest.fn().mockResolvedValue([]),
-      getBlockedUserIds: jest.fn().mockResolvedValue([]),
+      findLocationPeerIds: jest.fn().mockResolvedValue([]),
+      findBlockedEitherWay: jest.fn().mockResolvedValue(new Set()),
       findManyByIds: jest.fn().mockResolvedValue([]),
       getNearbyUsers: jest.fn().mockResolvedValue([]),
       setGhostMode: jest.fn().mockResolvedValue(undefined),
@@ -20,16 +20,13 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
       findById: jest.fn().mockResolvedValue(null),
     };
     mapRepository = {
-      getSharedRoomParticipantIds: jest.fn().mockResolvedValue([]),
-      getUsersWhoBlocked: jest.fn().mockResolvedValue([]),
       getSharedGroupIdsByMember: jest.fn().mockResolvedValue(new Map()),
       getActiveShowOnMapAuthorIds: jest.fn().mockResolvedValue([]),
       getGroupRoomsForUser: jest.fn().mockResolvedValue([]),
     };
     chatGateway = {
-      getUserRoomIds: jest.fn().mockReturnValue([]),
       cancelPendingLocationUpdates: jest.fn(),
-      server: { to: jest.fn().mockReturnThis(), emit: jest.fn() } as any,
+      emitToUser: jest.fn(),
     };
 
     mapService = new MapService(
@@ -39,72 +36,16 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
     );
   });
 
-  describe('authorizedObserverIds', () => {
-    it('includes shared-room participants and mutual contacts', async () => {
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue(['contact-1']);
-      (usersService.findMutualContactIds as jest.Mock).mockResolvedValue([
-        { toString: () => 'contact-2' },
-      ]);
-
-      const result = await mapService.authorizedObserverIds('viewer');
-
-      expect(result.has('contact-1')).toBe(true);
-      expect(result.has('contact-2')).toBe(true);
-    });
-
-    it('excludes users blocked by the viewer', async () => {
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue(['blocked-user', 'ok-user']);
-      (usersService.getBlockedUserIds as jest.Mock).mockResolvedValue([
-        'blocked-user',
-      ]);
-
-      const result = await mapService.authorizedObserverIds('viewer');
-
-      expect(result.has('blocked-user')).toBe(false);
-      expect(result.has('ok-user')).toBe(true);
-    });
-
-    it('excludes users who blocked the viewer', async () => {
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue(['blocker', 'ok-user']);
-      (mapRepository.getUsersWhoBlocked as jest.Mock).mockResolvedValue([
-        'blocker',
-      ]);
-
-      const result = await mapService.authorizedObserverIds('viewer');
-
-      expect(result.has('blocker')).toBe(false);
-      expect(result.has('ok-user')).toBe(true);
-    });
-
-    it('never includes the viewer themself', async () => {
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue(['viewer']);
-
-      const result = await mapService.authorizedObserverIds('viewer');
-
-      expect(result.has('viewer')).toBe(false);
-    });
-  });
-
   describe('getVisibleUsers (SC-001/008)', () => {
     it('returns nothing for a non-contact (unauthorized) target', async () => {
-      // No shared rooms, no mutual contacts => empty authorized set.
+      // No mutual contacts => no location peers.
       const result = await mapService.getVisibleUsers('viewer');
       expect(result).toEqual([]);
       expect(usersService.findManyByIds).not.toHaveBeenCalled();
     });
 
     it('excludes ghost-mode users, users with no location, and users who stopped sharing', async () => {
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue([
+      (usersService.findLocationPeerIds as jest.Mock).mockResolvedValue([
         'ghost-user',
         'no-location-user',
         'stopped-sharing-user',
@@ -147,11 +88,11 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
     });
   });
 
-  describe('getNearbyUsers (SC-001/006) — scoped to the authorized set', () => {
-    it('passes only the viewer-authorized ids through to the geospatial query', async () => {
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue(['contact-1']);
+  describe('getNearbyUsers (SC-001/006) — scoped to the location peers', () => {
+    it("passes only the viewer's location peers through to the geospatial query", async () => {
+      (usersService.findLocationPeerIds as jest.Mock).mockResolvedValue([
+        'contact-1',
+      ]);
 
       await mapService.getNearbyUsers('viewer', 31.2, 30.05, 10);
 
@@ -164,7 +105,7 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
       );
     });
 
-    it('queries with an empty authorized set when the viewer has no contacts (never returns strangers)', async () => {
+    it('queries with an empty list when the viewer has no contacts (never returns strangers)', async () => {
       await mapService.getNearbyUsers('viewer', 31.2, 30.05, 10);
 
       expect(usersService.getNearbyUsers).toHaveBeenCalledWith(
@@ -178,17 +119,18 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
   });
 
   describe('getExploreUsers — coarse location for non-contacts (FR-001b)', () => {
-    it('returns precise coordinates for an authorized contact', async () => {
+    it('returns precise coordinates and the phone number of a location peer', async () => {
       (
         mapRepository.getActiveShowOnMapAuthorIds as jest.Mock
       ).mockResolvedValue(['author-1']);
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue(['author-1']);
+      (usersService.findLocationPeerIds as jest.Mock).mockResolvedValue([
+        'author-1',
+      ]);
       (usersService.findManyByIds as jest.Mock).mockResolvedValue([
         {
           _id: 'author-1',
           name: 'Author',
+          phoneNumber: '+966500000001',
           isOnline: true,
           location: { coordinates: [31.219734, 30.062612] },
           locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
@@ -199,17 +141,19 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
 
       expect(result[0].isCoarse).toBeUndefined();
       expect(result[0].location.coordinates).toEqual([31.219734, 30.062612]);
+      expect(result[0].phoneNumber).toBe('+966500000001');
     });
 
-    it('truncates coordinates to ~2 decimal places for a non-contact', async () => {
+    it('gives a stranger coordinates of ~2 decimal places and no phone number', async () => {
       (
         mapRepository.getActiveShowOnMapAuthorIds as jest.Mock
       ).mockResolvedValue(['stranger-1']);
-      // Not in the viewer's authorized set (no shared rooms / mutuals).
       (usersService.findManyByIds as jest.Mock).mockResolvedValue([
         {
           _id: 'stranger-1',
           name: 'Stranger',
+          ciroId: 'stranger.1',
+          phoneNumber: '+966500000002',
           isOnline: false,
           location: { coordinates: [31.219734, 30.062612] },
           locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
@@ -220,24 +164,52 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
 
       expect(result[0].isCoarse).toBe(true);
       expect(result[0].location.coordinates).toEqual([31.21, 30.06]);
+      expect(result[0]).not.toHaveProperty('phoneNumber');
+      expect(result[0].ciroId).toBe('stranger.1');
+    });
+
+    it('leaves out people in a block with the viewer and people in Ghost Mode', async () => {
+      (
+        mapRepository.getActiveShowOnMapAuthorIds as jest.Mock
+      ).mockResolvedValue(['blocked-1', 'ghost-1', 'open-1']);
+      (usersService.findBlockedEitherWay as jest.Mock).mockResolvedValue(
+        new Set(['blocked-1']),
+      );
+      (usersService.findManyByIds as jest.Mock).mockImplementation(
+        (ids: string[]) =>
+          Promise.resolve(
+            ids.map((_id) => ({
+              _id,
+              isGhostMode: _id === 'ghost-1',
+              location: { coordinates: [31.2, 30.05] },
+              locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
+            })),
+          ),
+      );
+
+      const result = await mapService.getExploreUsers('viewer');
+
+      expect(result.map((u) => u._id)).toEqual(['open-1']);
     });
   });
 
   describe('setGhostMode (FR-011/012)', () => {
-    it('emits locationHidden to every room the user shares', async () => {
-      (chatGateway.getUserRoomIds as jest.Mock).mockReturnValue([
-        'room-1',
-        'room-2',
+    it('emits locationHidden to every location peer', async () => {
+      (usersService.findLocationPeerIds as jest.Mock).mockResolvedValue([
+        'peer-1',
+        'peer-2',
       ]);
 
       await mapService.setGhostMode('user-1', true);
 
       expect(usersService.setGhostMode).toHaveBeenCalledWith('user-1', true);
-      expect(chatGateway.server!.to).toHaveBeenCalledWith('room-1');
-      expect(chatGateway.server!.to).toHaveBeenCalledWith('room-2');
-      expect(chatGateway.server!.emit).toHaveBeenCalledWith('locationHidden', {
-        userId: 'user-1',
-      });
+      for (const peer of ['peer-1', 'peer-2']) {
+        expect(chatGateway.emitToUser).toHaveBeenCalledWith(
+          peer,
+          'locationHidden',
+          { userId: 'user-1' },
+        );
+      }
     });
 
     it('cancels any not-yet-flushed batch entry when enabling Ghost Mode', async () => {
@@ -249,7 +221,9 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
     });
 
     it('re-broadcasts the last known location when disabling Ghost Mode', async () => {
-      (chatGateway.getUserRoomIds as jest.Mock).mockReturnValue(['room-1']);
+      (usersService.findLocationPeerIds as jest.Mock).mockResolvedValue([
+        'peer-1',
+      ]);
       (usersService.findById as jest.Mock).mockResolvedValue({
         location: { coordinates: [31.2, 30.05] },
         locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
@@ -258,11 +232,10 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
 
       await mapService.setGhostMode('user-1', false);
 
-      expect(chatGateway.server!.emit).toHaveBeenCalledWith(
+      expect(chatGateway.emitToUser).toHaveBeenCalledWith(
+        'peer-1',
         'locationUpdate',
-        expect.objectContaining({
-          updates: [expect.objectContaining({ userId: 'user-1' })],
-        }),
+        { updates: [expect.objectContaining({ userId: 'user-1' })] },
       );
     });
   });
@@ -301,9 +274,9 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
     });
 
     it('hides the avatar, online state and status ring the owner hides', async () => {
-      (
-        mapRepository.getSharedRoomParticipantIds as jest.Mock
-      ).mockResolvedValue(['private-user']);
+      (usersService.findLocationPeerIds as jest.Mock).mockResolvedValue([
+        'private-user',
+      ]);
       (
         mapRepository.getActiveShowOnMapAuthorIds as jest.Mock
       ).mockResolvedValue(['private-user']);
@@ -371,21 +344,31 @@ describe('MapService (FR-010/014/015, FR-001b — SC-001/008)', () => {
       expect(result[0]).toMatchObject({ avatarUrl: '', hasActiveStatus: true });
     });
 
-    it('sends isOnline false on the ghost-mode re-broadcast unless last seen is public', async () => {
-      (chatGateway.getUserRoomIds as jest.Mock).mockReturnValue(['room-1']);
-      (usersService.findById as jest.Mock).mockResolvedValue({
-        location: { coordinates: [31.2, 30.05] },
-        locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
-        isOnline: true,
-      });
-      reader.audienceOf.mockResolvedValue('contacts');
+    it.each([
+      ['contacts', true],
+      ['nobody', false],
+    ])(
+      'sends the online state on the ghost-mode re-broadcast when last seen is for %s: %s',
+      async (audience, isOnline) => {
+        (usersService.findLocationPeerIds as jest.Mock).mockResolvedValue([
+          'peer-1',
+        ]);
+        (usersService.findById as jest.Mock).mockResolvedValue({
+          location: { coordinates: [31.2, 30.05] },
+          locationUpdatedAt: new Date('2026-06-21T00:00:00.000Z'),
+          isOnline: true,
+        });
+        reader.audienceOf.mockResolvedValue(audience);
 
-      await mapService.setGhostMode('user-1', false);
+        await mapService.setGhostMode('user-1', false);
 
-      expect(reader.audienceOf).toHaveBeenCalledWith('user-1', 'lastSeen');
-      expect(chatGateway.server!.emit).toHaveBeenCalledWith('locationUpdate', {
-        updates: [expect.objectContaining({ isOnline: false })],
-      });
-    });
+        expect(reader.audienceOf).toHaveBeenCalledWith('user-1', 'lastSeen');
+        expect(chatGateway.emitToUser).toHaveBeenCalledWith(
+          'peer-1',
+          'locationUpdate',
+          { updates: [expect.objectContaining({ isOnline })] },
+        );
+      },
+    );
   });
 });

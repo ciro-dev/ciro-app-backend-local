@@ -352,7 +352,7 @@ export class UsersRepository extends BaseRepository<UserDocument> {
     return this.userModel
       .find({ _id: { $in: ids.map((id) => new Types.ObjectId(id)) } })
       .select(
-        '_id name phoneNumber avatarUrl isOnline location locationUpdatedAt isGhostMode isSharingLocation',
+        '_id name phoneNumber ciroId avatarUrl isOnline location locationUpdatedAt isGhostMode isSharingLocation',
       )
       .lean()
       .exec();
@@ -385,8 +385,22 @@ export class UsersRepository extends BaseRepository<UserDocument> {
   }
 
   /**
+   * The people who may see the exact location of [userId], and whose exact
+   * location [userId] may see: mutual contacts, minus everyone in a block with
+   * them. Sharing a chat is not enough, because anyone can open a chat with
+   * anyone.
+   */
+  async findLocationPeerIds(userId: string): Promise<string[]> {
+    const [mutuals, blocked] = await Promise.all([
+      this.findMutualContactIds(userId),
+      this.findBlockedEitherWay(userId),
+    ]);
+    return mutuals.map(String).filter((id) => !blocked.has(id));
+  }
+
+  /**
    * 018-snap-map-realtime: `allowedUserIds` scopes results to the caller's
-   * authorized set (SC-001/008) — never return strangers regardless of
+   * location peers (SC-001/008) — never return strangers regardless of
    * distance. Ghost-mode users and locations stale beyond the 24h freshness
    * window (R5) are excluded.
    */
@@ -421,7 +435,7 @@ export class UsersRepository extends BaseRepository<UserDocument> {
         },
       })
       .select(
-        '_id name phoneNumber avatarUrl location isOnline locationUpdatedAt',
+        '_id name phoneNumber ciroId avatarUrl location isOnline locationUpdatedAt',
       )
       .lean()
       .exec();

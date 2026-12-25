@@ -1127,6 +1127,9 @@ describe('ChatGateway', () => {
                 .fn()
                 .mockResolvedValue(new Date('2026-06-21T00:00:00.000Z')),
               isGhostMode: jest.fn().mockResolvedValue(false),
+              findLocationPeerIds: jest
+                .fn()
+                .mockResolvedValue(['peer-1', 'peer-2']),
             },
           },
           { provide: ConfigService, useValue: { get: jest.fn() } },
@@ -1158,13 +1161,11 @@ describe('ChatGateway', () => {
 
       (chatService.getUserRoomsForSocket as jest.Mock).mockResolvedValue([
         { _id: 'room-1' },
-        { _id: 'room-2' },
       ]);
-      // Populates the private userRoomIds cache that handleShareLocation fans out to.
       await gateway.handleConnection(mockSocket);
     });
 
-    it('persists immediately and enqueues into the batch for every joined room', async () => {
+    it('persists immediately and enqueues into the batch for every location peer', async () => {
       await gateway.handleShareLocation(mockSocket, {
         longitude: 31.22,
         latitude: 30.05,
@@ -1177,7 +1178,7 @@ describe('ChatGateway', () => {
       );
       expect(locationBatchService.enqueue).toHaveBeenCalledTimes(2);
       expect(locationBatchService.enqueue).toHaveBeenCalledWith(
-        'room-1',
+        'peer-1',
         'user-123',
         expect.objectContaining({
           userId: 'user-123',
@@ -1223,6 +1224,9 @@ describe('ChatGateway', () => {
             useValue: {
               updateOnlineStatus: jest.fn().mockResolvedValue(undefined),
               setSharingLocation: jest.fn().mockResolvedValue(undefined),
+              findLocationPeerIds: jest
+                .fn()
+                .mockResolvedValue(['peer-1', 'peer-2']),
             },
           },
           { provide: ConfigService, useValue: { get: jest.fn() } },
@@ -1254,22 +1258,23 @@ describe('ChatGateway', () => {
 
       (chatService.getUserRoomsForSocket as jest.Mock).mockResolvedValue([
         { _id: 'room-1' },
-        { _id: 'room-2' },
       ]);
       await gateway.handleConnection(mockSocket);
       mockServer.to.mockClear();
       mockServer.emit.mockClear();
     });
 
-    it('persists the stopped state and broadcasts locationHidden to every joined room', async () => {
+    it('persists the stopped state and sends locationHidden to every location peer', async () => {
       await gateway.handleStopSharingLocation(mockSocket);
 
       expect(usersServiceInstance.setSharingLocation).toHaveBeenCalledWith(
         'user-123',
         false,
       );
-      expect(mockServer.to).toHaveBeenCalledWith('room-1');
-      expect(mockServer.to).toHaveBeenCalledWith('room-2');
+      expect(mockServer.to.mock.calls).toEqual([
+        ['user:peer-1'],
+        ['user:peer-2'],
+      ]);
       expect(mockServer.emit).toHaveBeenCalledWith('locationHidden', {
         userId: 'user-123',
       });
