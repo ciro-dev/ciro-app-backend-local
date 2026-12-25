@@ -42,7 +42,7 @@ export interface BootOptions extends Pick<
   override?: (builder: TestingModuleBuilder) => TestingModuleBuilder;
 }
 
-export const TEST_JWT_SECRET = 'e2e-secret';
+export const TEST_JWT_SECRET = 'e2e-secret-of-at-least-32-characters';
 export const TEST_ADMIN_KEY = 'e2e-admin-key';
 
 export async function startReplSet(): Promise<MongoMemoryReplSet> {

@@ -26,6 +26,9 @@ services:
     volumes:
       # Bind existing server uploads directory so old and new files persist
       - /var/www/html/ciro-chat-backend/uploads:/app/uploads
+      # Status media and payment photos. A Docker volume and not a folder in
+      # /var/www/html, where the web server could give them to anyone.
+      - ciro_private_uploads:/app/private-uploads
     healthcheck:
       test: ['CMD', 'curl', '-f', 'http://localhost:3000/health']
       interval: 30s
@@ -129,6 +132,7 @@ volumes:
   ciro_mongodb_data:
   ciro_mongo_keyfile:
   ciro_redis_data:
+  ciro_private_uploads:
 
 networks:
   chat-net:

@@ -37,7 +37,7 @@ COPY package*.json ./
 COPY --from=dependencies /app/node_modules ./node_modules
 COPY --from=builder /app/dist ./dist
 
-RUN mkdir -p uploads
+RUN mkdir -p uploads private-uploads
 
 # Running as root for now — the bind-mounted host `uploads` directory's
 # ownership doesn't match the `node` user's UID inside the container, which

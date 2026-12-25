@@ -199,6 +199,22 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
     }
   }
 
+  /** Whether a message that is not deleted still uses this file. */
+  async isFileInUse(fileUrl: string): Promise<boolean> {
+    const user = await this.messageModel
+      .exists({
+        $or: [{ fileUrl }, { 'metadata.thumbnailUrl': fileUrl }],
+        isDeleted: false,
+      })
+      .exec();
+    return user !== null;
+  }
+
+  /**
+   * Empties a message of [requesterId] that is not older than
+   * [windowMinutes]. Returns the message as it was before, so that the caller
+   * can delete its files, or null when it may not be deleted.
+   */
   async softDelete(
     clientMessageId: string,
     requesterId: string,
@@ -213,8 +229,11 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
           createdAt: { $gte: cutoff },
           isDeleted: false,
         },
-        { $set: { isDeleted: true, content: '' } },
-        { returnDocument: 'after' },
+        {
+          $set: { isDeleted: true, content: '', waveformSamples: [] },
+          $unset: { fileUrl: 1, metadata: 1 },
+        },
+        { returnDocument: 'before' },
       )
       .exec();
   }

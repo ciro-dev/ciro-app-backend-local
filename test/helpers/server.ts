@@ -7,7 +7,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { configureApp } from '../../src/configure-app';
-import { startReplSet, TEST_ADMIN_KEY } from './replset';
+import { startReplSet, TEST_ADMIN_KEY, TEST_JWT_SECRET } from './replset';
 
 export interface TestServer {
   app: NestExpressApplication;
@@ -25,7 +25,7 @@ export function productionEnv(): Record<string, string> {
   });
   return {
     NODE_ENV: 'production',
-    JWT_SECRET: 'server-test-secret-0123456789-abcdef',
+    JWT_SECRET: TEST_JWT_SECRET,
     ADMIN_API_KEY: TEST_ADMIN_KEY,
     LIVEKIT_API_KEY: 'key',
     LIVEKIT_API_SECRET: 'secret',

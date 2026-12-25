@@ -4,6 +4,7 @@ import { Status, StatusSchema } from './schemas/status.schema';
 import { StatusController } from './status.controller';
 import { StatusService } from './status.service';
 import { StatusRepository } from './status.repository';
+import { StatusFilesCleanupService } from './status-files-cleanup.service';
 import { ChatModule } from '../chat/chat.module';
 import { UsersModule } from '../users/users.module';
 import { NotificationsModule } from '../notifications/notifications.module';
@@ -16,7 +17,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
     NotificationsModule,
   ],
   controllers: [StatusController],
-  providers: [StatusService, StatusRepository],
+  providers: [StatusService, StatusRepository, StatusFilesCleanupService],
   // Account deletion removes a user's statuses through the repository.
   exports: [StatusService, StatusRepository],
 })

@@ -4,7 +4,6 @@ import { JwtService } from '@nestjs/jwt';
 import { ChatService } from './chat.service';
 import { UsersService } from '../users/users.service';
 import { ConfigService } from '@nestjs/config';
-import { MessagesRepository } from './messages.repository';
 import { PushService } from '../notifications/push.service';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { StatusService } from '../status/status.service';
@@ -46,7 +45,7 @@ describe('ChatGateway', () => {
     in: jest.fn(() => ({ fetchSockets, socketsLeave })),
   } as any;
 
-  const softDelete = jest.fn();
+  const deleteForEveryone = jest.fn();
 
   /** In-memory stand-in for the Redis socket sets (presence.service.ts). */
   function makePresence() {
@@ -107,6 +106,7 @@ describe('ChatGateway', () => {
       saveMessage: jest.fn().mockResolvedValue({ _id: 'msg-123' }),
       getUserRoomsForSocket: jest.fn().mockResolvedValue([]),
       isBlockedBetween: jest.fn().mockResolvedValue(false),
+      deleteForEveryone,
     };
     statusService = {
       createStatus: jest.fn(),
@@ -134,7 +134,6 @@ describe('ChatGateway', () => {
           },
         },
         { provide: ConfigService, useValue: { get: configGet } },
-        { provide: MessagesRepository, useValue: { softDelete } },
         { provide: PushService, useValue: { notifyOfflineUser } },
         {
           provide: ChatRoomsRepository,
@@ -985,26 +984,20 @@ describe('ChatGateway', () => {
 
   describe('handleDeleteForEveryone', () => {
     beforeEach(() => {
-      softDelete.mockReset();
+      deleteForEveryone.mockReset();
       mockServer.to.mockClear();
       mockServer.emit.mockClear();
       mockSocket.emit.mockClear();
     });
 
     it('broadcasts messageDeleted to the room stored on the message, not the payload', async () => {
-      softDelete.mockResolvedValue({
-        chatRoomId: { toString: () => 'room-db' },
-      });
+      deleteForEveryone.mockResolvedValue({ chatRoomId: 'room-db' });
 
       await gateway.handleDeleteForEveryone(mockSocket, {
         clientMessageId: 'c1',
       });
 
-      expect(softDelete).toHaveBeenCalledWith(
-        'c1',
-        'user-123',
-        CHAT_CONFIG.DELETE_WINDOW_MINUTES,
-      );
+      expect(deleteForEveryone).toHaveBeenCalledWith('user-123', 'c1');
       expect(mockServer.to).toHaveBeenCalledWith('room-db');
       expect(mockServer.emit).toHaveBeenCalledWith('messageDeleted', {
         clientMessageId: 'c1',
@@ -1013,9 +1006,7 @@ describe('ChatGateway', () => {
     });
 
     it('ignores a chatRoomId sent by the client', async () => {
-      softDelete.mockResolvedValue({
-        chatRoomId: { toString: () => 'room-db' },
-      });
+      deleteForEveryone.mockResolvedValue({ chatRoomId: 'room-db' });
 
       await gateway.handleDeleteForEveryone(mockSocket, {
         clientMessageId: 'c1',
@@ -1027,7 +1018,7 @@ describe('ChatGateway', () => {
     });
 
     it('emits messageDeleteFailed to the sender when the delete is not allowed', async () => {
-      softDelete.mockResolvedValue(null);
+      deleteForEveryone.mockResolvedValue(null);
 
       await gateway.handleDeleteForEveryone(mockSocket, {
         clientMessageId: 'c1',
@@ -1040,8 +1031,8 @@ describe('ChatGateway', () => {
       });
     });
 
-    it('emits messageDeleteFailed when the repository throws', async () => {
-      softDelete.mockRejectedValue(new Error('db down'));
+    it('emits messageDeleteFailed when the delete throws', async () => {
+      deleteForEveryone.mockRejectedValue(new Error('db down'));
 
       await gateway.handleDeleteForEveryone(mockSocket, {
         clientMessageId: 'c1',
@@ -1139,7 +1130,6 @@ describe('ChatGateway', () => {
             },
           },
           { provide: ConfigService, useValue: { get: jest.fn() } },
-          { provide: MessagesRepository, useValue: { softDelete: jest.fn() } },
           {
             provide: PushService,
             useValue: {
@@ -1236,7 +1226,6 @@ describe('ChatGateway', () => {
             },
           },
           { provide: ConfigService, useValue: { get: jest.fn() } },
-          { provide: MessagesRepository, useValue: { softDelete: jest.fn() } },
           {
             provide: PushService,
             useValue: {

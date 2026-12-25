@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   BadRequestException,
 } from '@nestjs/common';
+import { unlink } from 'fs/promises';
 import { Types } from 'mongoose';
 import { ChatRoomDocument, ChatRoomType } from './schemas/chat-room.schema';
 import { MessageDocument, MessageType } from './schemas/message.schema';
@@ -13,6 +14,8 @@ import {
   AddParticipantsDto,
   RemoveParticipantDto,
 } from './dto/group.dto';
+import { CHAT_CONFIG } from './chat.config';
+import { chatFilePath } from './chat-media';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { MessagesRepository } from './messages.repository';
 import { UsersRepository } from '../users/users.repository';
@@ -653,16 +656,37 @@ export class ChatService {
     return this.messagesRepository.findByClientMessageId(clientMessageId);
   }
 
-  /** Soft-deletes a message: sets isDeleted=true and clears content. */
-  async softDeleteMessage(
-    clientMessageId: string,
+  /**
+   * "Delete for everyone": empties the message and deletes its files. Only
+   * the sender may do it, and only for a while (CHAT_CONFIG). Returns the
+   * room of the message, or null when it may not be deleted.
+   */
+  async deleteForEveryone(
     requesterId: string,
-    windowMinutes: number,
-  ): Promise<void> {
-    await this.messagesRepository.softDelete(
+    clientMessageId: string,
+  ): Promise<{ chatRoomId: string } | null> {
+    const message = await this.messagesRepository.softDelete(
       clientMessageId,
       requesterId,
-      windowMinutes,
+      CHAT_CONFIG.DELETE_WINDOW_MINUTES,
     );
+    if (!message) return null;
+
+    await this.removeFile(message.fileUrl);
+    await this.removeFile(message.metadata?.thumbnailUrl);
+    return { chatRoomId: message.chatRoomId.toString() };
+  }
+
+  /**
+   * Deletes a file of a deleted message, unless another message or a group
+   * picture uses it. The app names the file, so without this check anyone
+   * could delete another person's file with a message of their own.
+   */
+  private async removeFile(fileUrl: string | undefined): Promise<void> {
+    const path = chatFilePath(fileUrl);
+    if (!fileUrl || !path) return;
+    if (await this.messagesRepository.isFileInUse(fileUrl)) return;
+    if (await this.chatRoomsRepository.isAvatarInUse(fileUrl)) return;
+    await unlink(path).catch(() => undefined);
   }
 }

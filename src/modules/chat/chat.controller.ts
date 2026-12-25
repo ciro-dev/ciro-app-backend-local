@@ -21,6 +21,7 @@ import { extname } from 'path';
 import { randomUUID } from 'crypto';
 import { ChatService } from './chat.service';
 import { ChatGateway } from './chat.gateway';
+import { CHAT_UPLOAD_DIR } from './chat-media';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import {
   CreateGroupDto,
@@ -156,7 +157,7 @@ export class ChatController {
   @UseInterceptors(
     FileInterceptor('file', {
       storage: diskStorage({
-        destination: './uploads',
+        destination: CHAT_UPLOAD_DIR,
         filename: (_req, file, cb) => {
           const uniqueName = `${randomUUID()}${extname(file.originalname)}`;
           cb(null, uniqueName);

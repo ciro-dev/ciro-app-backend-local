@@ -36,7 +36,6 @@ import { UsersService } from '../users/users.service';
 import { RequestCallDto } from './dto/request-call.dto';
 import { AcceptCallDto } from './dto/accept-call.dto';
 import { RejectCallDto } from './dto/reject-call.dto';
-import { MessagesRepository } from './messages.repository';
 import type { MessageDocument } from './schemas/message.schema';
 import { CHAT_CONFIG } from './chat.config';
 import { PushService } from '../notifications/push.service';
@@ -123,7 +122,6 @@ export class ChatGateway
     private chatService: ChatService,
     private usersService: UsersService,
     private configService: ConfigService,
-    private messagesRepository: MessagesRepository,
     private pushService: PushService,
     private chatRoomsRepository: ChatRoomsRepository,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
@@ -874,10 +872,9 @@ export class ChatGateway
     if (!client.user) return;
 
     try {
-      const deleted = await this.messagesRepository.softDelete(
-        payload.clientMessageId,
+      const deleted = await this.chatService.deleteForEveryone(
         client.user.userId,
-        CHAT_CONFIG.DELETE_WINDOW_MINUTES,
+        payload.clientMessageId,
       );
 
       if (!deleted) {
@@ -892,7 +889,7 @@ export class ChatGateway
 
       // Route by the room stored on the message: the client may not send
       // chatRoomId, and must not be trusted to name the room.
-      const chatRoomId = deleted.chatRoomId.toString();
+      const { chatRoomId } = deleted;
       this.server.to(chatRoomId).emit('messageDeleted', {
         clientMessageId: payload.clientMessageId,
         chatRoomId,
