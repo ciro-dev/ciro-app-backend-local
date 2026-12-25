@@ -148,6 +148,60 @@ describe('ChatService', () => {
     });
   });
 
+  describe('saveMessage access', () => {
+    const roomId = mockRoom._id.toHexString();
+    const payload = {
+      chatRoomId: roomId,
+      content: 'Hi',
+      clientMessageId: 'client-msg-3',
+    };
+
+    beforeEach(() => {
+      chatRoomsRepository.findById.mockResolvedValue(mockRoom);
+    });
+
+    it('refuses a sender who is not in the room, and stores nothing', async () => {
+      await expect(
+        service.saveMessage(new Types.ObjectId().toHexString(), payload),
+      ).rejects.toThrow(ForbiddenException);
+      expect(messagesRepository.create).not.toHaveBeenCalled();
+      expect(messagesRepository.findByClientMessageId).not.toHaveBeenCalled();
+    });
+
+    it('returns the saved message when the sender retries', async () => {
+      messagesRepository.findByClientMessageId.mockResolvedValue(mockMessage);
+
+      await expect(
+        service.saveMessage(mockRoom.participants[0].toHexString(), payload),
+      ).resolves.toEqual({ message: mockMessage, isNew: false });
+    });
+
+    it("refuses another member's message id", async () => {
+      messagesRepository.findByClientMessageId.mockResolvedValue(mockMessage);
+
+      await expect(
+        service.saveMessage(mockRoom.participants[1].toHexString(), payload),
+      ).rejects.toThrow(ForbiddenException);
+    });
+  });
+
+  it('leaveGroup refuses someone who is not in the group, and writes nothing', async () => {
+    chatRoomsRepository.findById.mockResolvedValue({
+      ...mockRoom,
+      type: 'GROUP',
+      admins: ['+966500000001'],
+    });
+
+    await expect(
+      service.leaveGroup(
+        '+966500000009',
+        new Types.ObjectId().toHexString(),
+        mockRoom._id.toHexString(),
+      ),
+    ).rejects.toThrow(ForbiddenException);
+    expect(messagesRepository.create).not.toHaveBeenCalled();
+  });
+
   describe('receipts', () => {
     const roomId = mockRoom._id.toHexString();
     const readerId = mockRoom.participants[1].toHexString();

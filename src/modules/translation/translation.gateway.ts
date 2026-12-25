@@ -149,27 +149,6 @@ export class TranslationGateway
     client.translationSubscriptions.clear();
   }
 
-  /** FR-019: a listener may only subscribe to translation for calls/rooms they belong to. */
-  private async assertRoomMember(
-    userId: string,
-    roomId: string,
-  ): Promise<boolean> {
-    // 1-to-1 calls use a LiveKit room named `call_<callerId>_<receiverId>`
-    // (chat.gateway.ts handleAcceptCall), not a ChatRoom _id.
-    const callRoom = /^call_([a-f0-9]{24})_([a-f0-9]{24})$/i.exec(roomId);
-    if (callRoom) {
-      return callRoom[1] === userId || callRoom[2] === userId;
-    }
-
-    if (!/^[a-f0-9]{24}$/i.test(roomId)) return false;
-
-    const room = await this.chatRoomsRepository.findOne({
-      _id: roomId,
-      participants: userId,
-    });
-    return room !== null;
-  }
-
   private subscriptionKey(roomId: string, speakerId: string): string {
     return `${roomId}:${speakerId}`;
   }
@@ -247,7 +226,12 @@ export class TranslationGateway
       return;
     }
 
-    const isMember = await this.assertRoomMember(client.user.userId, roomId);
+    // FR-019: a listener may only subscribe to translation for calls/rooms
+    // they belong to.
+    const isMember = await this.chatRoomsRepository.isRoomMember(
+      client.user.userId,
+      roomId,
+    );
     if (!isMember) {
       client.emit('translation:denied', {
         roomId,

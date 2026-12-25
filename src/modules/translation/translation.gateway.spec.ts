@@ -28,7 +28,7 @@ describe('TranslationGateway', () => {
 
   beforeEach(async () => {
     jwtService = { verifyAsync: jest.fn() };
-    chatRoomsRepository = { findOne: jest.fn() };
+    chatRoomsRepository = { isRoomMember: jest.fn() };
     translationManagerService = {
       setEventHandler: jest.fn(),
       subscribe: jest.fn(),
@@ -109,57 +109,7 @@ describe('TranslationGateway', () => {
     });
   });
 
-  describe('assertRoomMember via handleSubscribe (call rooms)', () => {
-    const caller = '6b2937560cb8b870a43d0984';
-    const receiver = '6b1ec3af7ab2730241797ef3';
-    const callRoomId = `call_${caller}_${receiver}`;
-
-    it('lets a party of a 1-to-1 call room subscribe without a ChatRoom lookup', async () => {
-      (translationManagerService.subscribe as jest.Mock).mockResolvedValue({
-        status: 'subscribed',
-        targetLanguage: 'es',
-        remainingSeconds: 90,
-      });
-      const socket = {
-        id: 'sock-5',
-        user: { userId: receiver, phoneNumber: '+1' },
-        emit: jest.fn(),
-      } as unknown as AuthenticatedSocket;
-
-      await gateway.handleSubscribe(socket, {
-        roomId: callRoomId,
-        speakerId: caller,
-        targetLanguage: 'es',
-      });
-
-      expect(chatRoomsRepository.findOne).not.toHaveBeenCalled();
-      expect(translationManagerService.subscribe).toHaveBeenCalled();
-    });
-
-    it('denies a user who is not one of the two ids in the call room name', async () => {
-      const socket = {
-        id: 'sock-6',
-        user: { userId: '6b0000000000000000000001', phoneNumber: '+1' },
-        emit: jest.fn(),
-      } as unknown as AuthenticatedSocket;
-
-      await gateway.handleSubscribe(socket, {
-        roomId: callRoomId,
-        speakerId: caller,
-        targetLanguage: 'es',
-      });
-
-      expect(socket.emit).toHaveBeenCalledWith('translation:denied', {
-        roomId: callRoomId,
-        speakerId: caller,
-        reason: 'not_a_participant',
-      });
-      expect(translationManagerService.subscribe).not.toHaveBeenCalled();
-    });
-  });
-
   describe('handleSubscribe', () => {
-    // A ChatRoom ObjectId: ids that are neither this nor a call room are denied.
     const payload = {
       roomId: '6b29375600000000000000aa',
       speakerId: 'speaker-1',
@@ -186,14 +136,14 @@ describe('TranslationGateway', () => {
     });
 
     it('denies a socket whose user is not a participant of the room (FR-019)', async () => {
-      (chatRoomsRepository.findOne as jest.Mock).mockResolvedValue(null);
+      (chatRoomsRepository.isRoomMember as jest.Mock).mockResolvedValue(false);
 
       await gateway.handleSubscribe(mockSocket, payload);
 
-      expect(chatRoomsRepository.findOne).toHaveBeenCalledWith({
-        _id: payload.roomId,
-        participants: 'listener-1',
-      });
+      expect(chatRoomsRepository.isRoomMember).toHaveBeenCalledWith(
+        'listener-1',
+        payload.roomId,
+      );
 
       expect(mockSocket.emit).toHaveBeenCalledWith('translation:denied', {
         roomId: payload.roomId,
@@ -204,9 +154,7 @@ describe('TranslationGateway', () => {
     });
 
     it('emits translation:subscribed with the manager result for an authorized member', async () => {
-      (chatRoomsRepository.findOne as jest.Mock).mockResolvedValue({
-        _id: payload.roomId,
-      });
+      (chatRoomsRepository.isRoomMember as jest.Mock).mockResolvedValue(true);
       (translationManagerService.subscribe as jest.Mock).mockResolvedValue({
         status: 'subscribed',
         targetLanguage: 'es',
@@ -233,9 +181,7 @@ describe('TranslationGateway', () => {
     });
 
     it('emits translation:denied with the reason returned by the manager', async () => {
-      (chatRoomsRepository.findOne as jest.Mock).mockResolvedValue({
-        _id: payload.roomId,
-      });
+      (chatRoomsRepository.isRoomMember as jest.Mock).mockResolvedValue(true);
       (translationManagerService.subscribe as jest.Mock).mockResolvedValue({
         status: 'denied',
         reason: 'insufficient_credits',
@@ -251,9 +197,7 @@ describe('TranslationGateway', () => {
     });
 
     it('emits translation_unavailable when the manager cannot open the pipeline', async () => {
-      (chatRoomsRepository.findOne as jest.Mock).mockResolvedValue({
-        _id: payload.roomId,
-      });
+      (chatRoomsRepository.isRoomMember as jest.Mock).mockResolvedValue(true);
       (translationManagerService.subscribe as jest.Mock).mockResolvedValue({
         status: 'unavailable',
         reason: 'service_outage',
@@ -283,7 +227,7 @@ describe('TranslationGateway', () => {
     let unsubscribe: jest.Mock;
 
     beforeEach(() => {
-      (chatRoomsRepository.findOne as jest.Mock).mockResolvedValue({});
+      (chatRoomsRepository.isRoomMember as jest.Mock).mockResolvedValue(true);
       unsubscribe = jest.fn().mockResolvedValue(undefined);
       translationManagerService.unsubscribe = unsubscribe;
       (translationManagerService.subscribe as jest.Mock).mockResolvedValue({

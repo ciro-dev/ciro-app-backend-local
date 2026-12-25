@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { VideoService } from './video.service';
+import { ForbiddenException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { ChatRoomsRepository } from '../chat/chat-rooms.repository';
 
@@ -16,8 +17,10 @@ jest.mock('livekit-server-sdk', () => {
 describe('VideoService', () => {
   let service: VideoService;
   let configService: jest.Mocked<Partial<ConfigService>>;
+  let isRoomMember: jest.Mock;
 
   beforeEach(async () => {
+    isRoomMember = jest.fn().mockResolvedValue(true);
     configService = {
       get: jest.fn().mockImplementation((key: string) => {
         if (key === 'LIVEKIT_API_KEY') return 'api-key';
@@ -32,7 +35,7 @@ describe('VideoService', () => {
         { provide: ConfigService, useValue: configService },
         {
           provide: ChatRoomsRepository,
-          useValue: { findOne: jest.fn().mockResolvedValue({}) },
+          useValue: { isRoomMember },
         },
       ],
     }).compile();
@@ -55,5 +58,17 @@ describe('VideoService', () => {
       expect(configService.get).toHaveBeenCalledWith('LIVEKIT_API_KEY');
       expect(configService.get).toHaveBeenCalledWith('LIVEKIT_API_SECRET');
     });
+
+    it.each(['room-abc', 'call_a_b'])(
+      'refuses someone who is not in %s',
+      async (roomId) => {
+        isRoomMember.mockResolvedValue(false);
+
+        await expect(
+          service.generateRoomToken('user-123', 'John Doe', roomId),
+        ).rejects.toThrow(ForbiddenException);
+        expect(isRoomMember).toHaveBeenCalledWith('user-123', roomId);
+      },
+    );
   });
 });

@@ -43,7 +43,7 @@ describe('ChatGateway', () => {
     to: jest.fn().mockReturnThis(),
     except: jest.fn().mockReturnThis(),
     emit: jest.fn(),
-    in: jest.fn(() => ({ fetchSockets })),
+    in: jest.fn(() => ({ fetchSockets, socketsLeave })),
   } as any;
 
   const softDelete = jest.fn();
@@ -85,6 +85,8 @@ describe('ChatGateway', () => {
   const configGet = jest.fn();
   const notifyOfflineUser = jest.fn();
   const findRoomById = jest.fn();
+  const isRoomMember = jest.fn();
+  const socketsLeave = jest.fn();
 
   beforeEach(async () => {
     updateOnlineStatus = jest.fn().mockResolvedValue(undefined);
@@ -94,6 +96,8 @@ describe('ChatGateway', () => {
     configGet.mockReset();
     notifyOfflineUser.mockReset().mockResolvedValue(undefined);
     findRoomById.mockReset();
+    isRoomMember.mockReset().mockResolvedValue(true);
+    socketsLeave.mockReset();
     jwtService = {
       verifyAsync: jest
         .fn()
@@ -133,7 +137,7 @@ describe('ChatGateway', () => {
         { provide: PushService, useValue: { notifyOfflineUser } },
         {
           provide: ChatRoomsRepository,
-          useValue: { findById: findRoomById, findOne: jest.fn() },
+          useValue: { findById: findRoomById, isRoomMember },
         },
         {
           provide: 'REDIS_CLIENT',
@@ -825,6 +829,119 @@ describe('ChatGateway', () => {
       expect(mockSocket.join).toHaveBeenCalledWith('room-456');
       expect(result).toEqual({ event: 'joinedRoom', data: 'room-456' });
     });
+
+    it('does not join a room the user is not in', async () => {
+      isRoomMember.mockResolvedValue(false);
+      mockSocket.join.mockClear();
+
+      const result = await gateway.handleJoinRoom(mockSocket, 'user:other');
+
+      expect(isRoomMember).toHaveBeenCalledWith('user-123', 'user:other');
+      expect(mockSocket.join).not.toHaveBeenCalled();
+      expect(result).toEqual({ event: 'joinRoomDenied', data: 'user:other' });
+    });
+  });
+
+  describe('events that name a room (S5)', () => {
+    const toOthers = jest.fn();
+
+    beforeEach(() => {
+      toOthers.mockReset();
+      mockSocket.emit.mockClear();
+      mockSocket.to.mockReset().mockReturnValue({ emit: toOthers });
+      mockSocket.rooms = new Set(['test-socket-id', 'room-1']);
+      mockSocket.broadcast = { to: () => ({ emit: toOthers }) };
+      server.to.mockClear();
+      server.emit.mockClear();
+      configGet.mockReturnValue('a-value-of-at-least-32-characters');
+    });
+
+    afterEach(() => {
+      delete mockSocket.rooms;
+      delete mockSocket.broadcast;
+      mockSocket.to.mockReset().mockReturnThis();
+    });
+
+    it('typing reaches only a room the socket is in', () => {
+      gateway.handleTyping(mockSocket, { roomId: 'room-2', isTyping: true });
+      gateway.handleTyping(mockSocket, undefined as never);
+      expect(toOthers).not.toHaveBeenCalled();
+
+      gateway.handleTyping(mockSocket, { roomId: 'room-1', isTyping: true });
+      expect(mockSocket.to).toHaveBeenCalledWith('room-1');
+      expect(toOthers).toHaveBeenCalledWith(
+        'userTyping',
+        expect.objectContaining({ userId: 'user-123' }),
+      );
+    });
+
+    it('a stranger cannot start or enter a group call', async () => {
+      isRoomMember.mockResolvedValue(false);
+
+      await gateway.handleRequestGroupCall(mockSocket, {
+        chatRoomId: 'room-1',
+        isVideo: false,
+      });
+      await gateway.handleAcceptGroupCall(mockSocket, { chatRoomId: 'room-1' });
+
+      expect(mockSocket.emit.mock.calls).toEqual([
+        ['callError', { reason: 'not_a_participant' }],
+        ['callError', { reason: 'not_a_participant' }],
+      ]);
+    });
+
+    it('only someone in the call can say that they record it', async () => {
+      findRoomById.mockResolvedValue({ participants: ['user-123', 'user-9'] });
+      await gateway.handleRequestGroupCall(mockSocket, {
+        chatRoomId: 'room-1',
+        isVideo: false,
+      });
+      server.emit.mockClear();
+      const payload = { chatRoomId: 'room-1', isRecording: true };
+
+      gateway.handleGroupCallRecordingStateChanged(
+        { ...mockSocket, user: { userId: 'user-9', phoneNumber: '+9' } },
+        payload,
+      );
+      expect(server.emit).not.toHaveBeenCalled();
+
+      gateway.handleGroupCallRecordingStateChanged(mockSocket, payload);
+      expect(server.emit).toHaveBeenCalledWith(
+        'groupCallRecordingStateChanged',
+        expect.objectContaining({ recorderId: 'user-123' }),
+      );
+    });
+
+    it('screen sharing needs membership and names the real sharer', async () => {
+      const redisSet = jest.fn().mockResolvedValue('OK');
+      (gateway as unknown as { redis: unknown }).redis = { set: redisSet };
+      const payload = {
+        chatRoomId: 'room-1',
+        userId: 'someone-else',
+        userName: 'Me',
+        isSharing: true,
+        withAudio: false,
+      };
+
+      isRoomMember.mockResolvedValue(false);
+      await gateway.handleScreenShareStateChanged(mockSocket, payload);
+      expect(redisSet).not.toHaveBeenCalled();
+      expect(toOthers).not.toHaveBeenCalled();
+
+      isRoomMember.mockResolvedValue(true);
+      await gateway.handleScreenShareStateChanged(mockSocket, payload);
+      expect(toOthers).toHaveBeenCalledWith(
+        'screenShareStateChanged',
+        expect.objectContaining({ userId: 'user-123' }),
+      );
+    });
+  });
+
+  it('removeFromRoom takes every socket of the user out of the room', async () => {
+    await gateway.removeFromRoom('user-9', 'room-1');
+
+    expect(server.in).toHaveBeenCalledWith('user:user-9');
+    expect(socketsLeave).toHaveBeenCalledWith('room-1');
   });
 
   describe('handleSendMessage', () => {

@@ -10,4 +10,11 @@ export const CHAT_CONFIG = {
    * so a quick reconnect (token refresh, network switch) does not flicker.
    */
   PRESENCE_OFFLINE_GRACE_MS: 5_000,
+  /**
+   * How long a LiveKit token may be used to enter a call. It only has to last
+   * until the app has joined: LiveKit renews it for as long as the person is
+   * connected. A long life would let someone who was removed from a group come
+   * back into its calls with an old token.
+   */
+  CALL_TOKEN_TTL: '10m',
 } as const;

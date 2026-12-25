@@ -110,6 +110,7 @@ export class ChatService {
   ): Promise<{ message: MessageDocument; isNew: boolean }> {
     const room = await this.chatRoomsRepository.findById(payload.chatRoomId);
     if (!room) throw new NotFoundException('Chat room not found');
+    this.assertIsParticipant(room, senderId);
 
     // ── Idempotency guard ────────────────────────────────────────────────────
     // If this clientMessageId already exists in MongoDB the client is retrying
@@ -121,6 +122,9 @@ export class ChatService {
         payload.clientMessageId,
       );
       if (existing) {
+        if (existing.senderId.toString() !== senderId) {
+          throw new ForbiddenException('This message id is already in use.');
+        }
         return { message: existing, isNew: false };
       }
     }
@@ -350,7 +354,7 @@ export class ChatService {
     requesterPhoneNumber: string,
     roomId: string,
     dto: RemoveParticipantDto,
-  ): Promise<ChatRoomDocument> {
+  ): Promise<{ room: ChatRoomDocument; removedUserId: string }> {
     const room = await this.findGroupOrFail(roomId);
     this.assertIsAdmin(room, requesterPhoneNumber);
 
@@ -386,7 +390,7 @@ export class ChatService {
       `${requesterPhoneNumber} removed ${dto.phoneNumberToRemove}`,
     );
 
-    return updated!;
+    return { room: updated!, removedUserId: targetUser._id.toString() };
   }
 
   /**
@@ -399,6 +403,7 @@ export class ChatService {
     roomId: string,
   ): Promise<{ message: string; newAdmin: string | null }> {
     const room = await this.findGroupOrFail(roomId);
+    this.assertIsParticipant(room, requesterUserId);
 
     const isAdmin = room.admins.includes(requesterPhoneNumber);
     const isLastAdmin = isAdmin && room.admins.length === 1;
@@ -578,6 +583,13 @@ export class ChatService {
         'This operation is only valid for group chats.',
       );
     return room;
+  }
+
+  /** Throws 403 if [userId] is not in the room. */
+  private assertIsParticipant(room: ChatRoomDocument, userId: string): void {
+    if (!room.participants.some((p) => p.toString() === userId)) {
+      throw new ForbiddenException('You are not in this chat.');
+    }
   }
 
   /** Throws 403 if the given phoneNumber is not in the room's admins array. */

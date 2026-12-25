@@ -20,7 +20,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { Redis } from 'ioredis';
-import { AccessToken } from 'livekit-server-sdk';
+import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { ChatService } from './chat.service';
 import { SendMessageDto } from './dto/send-message.dto';
 import { MarkReadDto } from './dto/mark-read.dto';
@@ -297,6 +297,26 @@ export class ChatGateway
     this.callGraceTimers.set(userId, timer);
   }
 
+  /** A LiveKit token that lets [identity] into the call in [room]. */
+  private callToken(
+    identity: string,
+    room: string,
+    name?: string,
+  ): Promise<string> {
+    const token = new AccessToken(
+      this.configService.get<string>('LIVEKIT_API_KEY'),
+      this.configService.get<string>('LIVEKIT_API_SECRET'),
+      { identity, name, ttl: CHAT_CONFIG.CALL_TOKEN_TTL },
+    );
+    token.addGrant({
+      roomJoin: true,
+      room,
+      canPublish: true,
+      canSubscribe: true,
+    });
+    return token.toJwt();
+  }
+
   /** Forgets a 1-on-1 call between [a] and [b], with its sockets and timers. */
   private clearCall(a: string, b: string): void {
     for (const id of [a, b]) {
@@ -516,10 +536,13 @@ export class ChatGateway
     @MessageBody('roomId') roomId: string,
   ) {
     if (!client.user) return;
+    const { userId } = client.user;
+    if (!(await this.chatRoomsRepository.isRoomMember(userId, roomId))) {
+      this.logger.warn(`[WS] ${userId} may not join the requested room`);
+      return { event: 'joinRoomDenied', data: roomId };
+    }
     await client.join(roomId);
-    this.logger.log(
-      `User ${client.user.userId} manually joined room ${roomId}`,
-    );
+    this.logger.log(`User ${userId} manually joined room ${roomId}`);
     return { event: 'joinedRoom', data: roomId };
   }
 
@@ -660,6 +683,9 @@ export class ChatGateway
     @MessageBody() payload: { roomId: string; isTyping: boolean },
   ) {
     if (!client.user) return;
+    // The server puts a socket only in the rooms of its user, so this is the
+    // membership check, without a database query for every key press.
+    if (!client.rooms.has(payload?.roomId)) return;
     // Broadcast to everyone in the room EXCEPT the sender
     client.to(payload.roomId).emit('userTyping', {
       chatRoomId: payload.roomId,
@@ -962,30 +988,6 @@ export class ChatGateway
     // Generate a unique room name for the call
     const roomName = `call_${callerDbId}_${receiverDbId}`;
     const livekitUrl = this.configService.get<string>('LIVEKIT_WS_URL');
-    const apiKey = this.configService.get<string>('LIVEKIT_API_KEY');
-    const apiSecret = this.configService.get<string>('LIVEKIT_API_SECRET');
-
-    // Create token for caller
-    const callerToken = new AccessToken(apiKey, apiSecret, {
-      identity: callerDbId,
-    });
-    callerToken.addGrant({
-      roomJoin: true,
-      room: roomName,
-      canPublish: true,
-      canSubscribe: true,
-    });
-
-    // Create token for receiver (the one who accepted)
-    const receiverToken = new AccessToken(apiKey, apiSecret, {
-      identity: receiverDbId,
-    });
-    receiverToken.addGrant({
-      roomJoin: true,
-      room: roomName,
-      canPublish: true,
-      canSubscribe: true,
-    });
 
     if (callerSocketId) {
       // Notify the caller's socket that placed the call (a socket id is also
@@ -994,7 +996,7 @@ export class ChatGateway
         receiverId: receiverDbId,
         roomName,
         livekitUrl,
-        livekitToken: await callerToken.toJwt(),
+        livekitToken: await this.callToken(callerDbId, roomName),
       });
     }
 
@@ -1003,7 +1005,7 @@ export class ChatGateway
       callerId: payload.callerId, // return the original callerId passed
       roomName,
       livekitUrl,
-      livekitToken: await receiverToken.toJwt(),
+      livekitToken: await this.callToken(receiverDbId, roomName),
     });
 
     // The receiver's other devices are still ringing: stop them.
@@ -1097,10 +1099,13 @@ export class ChatGateway
     if (!client.user) return;
     const { chatRoomId, isVideo } = payload;
 
-    const room = await this.chatRoomsRepository.findOne({
-      _id: chatRoomId,
-      participants: client.user.userId,
-    });
+    const isMember = await this.chatRoomsRepository.isRoomMember(
+      client.user.userId,
+      chatRoomId,
+    );
+    const room = isMember
+      ? await this.chatRoomsRepository.findById(chatRoomId)
+      : null;
     if (!room) {
       client.emit('callError', { reason: 'not_a_participant' });
       return;
@@ -1155,19 +1160,11 @@ export class ChatGateway
     // Issue a LiveKit token for the caller so they can join the room immediately.
     // Other participants join via acceptGroupCall — the caller joins right away.
     const livekitUrl = this.configService.get<string>('LIVEKIT_WS_URL');
-    const apiKey = this.configService.get<string>('LIVEKIT_API_KEY');
-    const apiSecret = this.configService.get<string>('LIVEKIT_API_SECRET');
-    const callerToken = new AccessToken(apiKey, apiSecret, {
-      identity: client.user.userId,
-      name: client.user.phoneNumber,
-    });
-    callerToken.addGrant({
-      roomJoin: true,
-      room: chatRoomId,
-      canPublish: true,
-      canSubscribe: true,
-    });
-    const livekitToken = await callerToken.toJwt();
+    const livekitToken = await this.callToken(
+      client.user.userId,
+      chatRoomId,
+      client.user.phoneNumber,
+    );
 
     client.emit('callAccepted', {
       chatRoomId,
@@ -1191,6 +1188,15 @@ export class ChatGateway
     if (!client.user) return;
     const { chatRoomId } = payload;
 
+    const isMember = await this.chatRoomsRepository.isRoomMember(
+      client.user.userId,
+      chatRoomId,
+    );
+    if (!isMember) {
+      client.emit('callError', { reason: 'not_a_participant' });
+      return;
+    }
+
     const callEntry = this.activeGroupCalls.get(chatRoomId);
     if (!callEntry) {
       client.emit('callError', { reason: 'no_active_group_call' });
@@ -1208,19 +1214,11 @@ export class ChatGateway
 
     // Issue a LiveKit token using the chatRoomId as the LiveKit room name
     const livekitUrl = this.configService.get<string>('LIVEKIT_WS_URL');
-    const apiKey = this.configService.get<string>('LIVEKIT_API_KEY');
-    const apiSecret = this.configService.get<string>('LIVEKIT_API_SECRET');
-    const token = new AccessToken(apiKey, apiSecret, {
-      identity: client.user.userId,
-      name: client.user.phoneNumber,
-    });
-    token.addGrant({
-      roomJoin: true,
-      room: chatRoomId,
-      canPublish: true,
-      canSubscribe: true,
-    });
-    const livekitToken = await token.toJwt();
+    const livekitToken = await this.callToken(
+      client.user.userId,
+      chatRoomId,
+      client.user.phoneNumber,
+    );
 
     // T089: include currentRecorders so late joiners can render the REC banner (RD-5)
     client.emit('callAccepted', {
@@ -1279,7 +1277,8 @@ export class ChatGateway
     if (!client.user) return;
     const { chatRoomId, isRecording, hasVideo = false } = payload;
     const callEntry = this.activeGroupCalls.get(chatRoomId);
-    if (!callEntry) return;
+    // Only someone in the call can say that they record it.
+    if (!callEntry?.participants.has(client.user.userId)) return;
 
     // T087: maintain recorders set
     if (isRecording) {
@@ -1355,15 +1354,18 @@ export class ChatGateway
     @MessageBody()
     payload: {
       chatRoomId: string;
-      userId: string;
       userName: string;
       isSharing: boolean;
       withAudio: boolean;
     },
   ) {
     if (!client.user) return;
-    const { chatRoomId, userId, userName, isSharing, withAudio } = payload;
-    if (!chatRoomId || !userId) return;
+    const { chatRoomId, userName, isSharing, withAudio } = payload;
+    // The app also sends a userId. The sharer is always the socket's own user.
+    const { userId } = client.user;
+    if (!(await this.chatRoomsRepository.isRoomMember(userId, chatRoomId))) {
+      return;
+    }
 
     const lockKey = `screenshare:active:${chatRoomId}`;
 
@@ -1444,6 +1446,37 @@ export class ChatGateway
       );
     }
     this.userScreenShares.delete(userId);
+  }
+
+  /**
+   * Takes every open socket of [userId] out of [roomId], on every instance,
+   * and takes them out of its group call. Called when they leave a group or
+   * are removed from it: without this they would keep receiving its live
+   * messages until they reconnect, and hear the call until it ends.
+   */
+  async removeFromRoom(userId: string, roomId: string): Promise<void> {
+    this.server.in(`user:${userId}`).socketsLeave(roomId);
+    const cached = this.userRoomIds.get(userId);
+    if (cached) {
+      this.userRoomIds.set(
+        userId,
+        cached.filter((id) => id !== roomId),
+      );
+    }
+
+    if (!this.activeGroupCalls.get(roomId)?.participants.has(userId)) return;
+    this._handleGroupCallLeave(roomId, userId);
+    try {
+      await new RoomServiceClient(
+        this.configService.getOrThrow<string>('LIVEKIT_WS_URL'),
+        this.configService.get<string>('LIVEKIT_API_KEY'),
+        this.configService.get<string>('LIVEKIT_API_SECRET'),
+      ).removeParticipant(roomId, userId);
+    } catch (err) {
+      this.logger.warn(
+        `[GroupCall] could not disconnect ${userId} from room=${roomId}: ${(err as Error).message}`,
+      );
+    }
   }
 
   /** Broadcasts a room-level update to all connected participants. */

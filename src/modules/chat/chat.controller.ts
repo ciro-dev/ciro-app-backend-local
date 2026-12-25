@@ -288,14 +288,15 @@ export class ChatController {
     @Body() dto: RemoveParticipantDto,
   ) {
     const { phoneNumber } = req.user;
-    const updated = await this.chatService.removeParticipant(
+    const { room, removedUserId } = await this.chatService.removeParticipant(
       phoneNumber,
       roomId,
       dto,
     );
+    await this.chatGateway.removeFromRoom(removedUserId, roomId);
     return {
       message: `${dto.phoneNumberToRemove} has been removed from the group.`,
-      data: updated,
+      data: room,
     };
   }
 
@@ -311,7 +312,13 @@ export class ChatController {
     @Param('roomId') roomId: string,
   ) {
     const { userId, phoneNumber } = req.user;
-    return this.chatService.leaveGroup(phoneNumber, userId, roomId);
+    const result = await this.chatService.leaveGroup(
+      phoneNumber,
+      userId,
+      roomId,
+    );
+    await this.chatGateway.removeFromRoom(userId, roomId);
+    return result;
   }
 
   /**
