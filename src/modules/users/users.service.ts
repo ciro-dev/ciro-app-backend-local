@@ -434,13 +434,13 @@ export class UsersService {
     return locationUpdatedAt;
   }
 
-  /** Stopping sharing keeps the last known `location` (for history/debugging)
-   * but excludes the user from Following-tab queries until they share again. */
-  async setSharingLocation(userId: string, enabled: boolean): Promise<void> {
+  /** The user leaves the map, and their last position is deleted. */
+  async stopSharingLocation(userId: string): Promise<void> {
     await this.usersRepository.updateOne(
       { _id: userId },
       {
-        isSharingLocation: enabled,
+        $set: { isSharingLocation: false },
+        $unset: { location: 1, locationUpdatedAt: 1 },
       },
     );
   }

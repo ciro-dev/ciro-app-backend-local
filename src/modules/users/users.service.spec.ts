@@ -789,6 +789,18 @@ describe('UsersService', () => {
     });
   });
 
+  it('deletes the last position when the user stops sharing', async () => {
+    const userId = new Types.ObjectId().toString();
+    await service.stopSharingLocation(userId);
+    expect(usersRepository.updateOne).toHaveBeenCalledWith(
+      { _id: userId },
+      {
+        $set: { isSharingLocation: false },
+        $unset: { location: 1, locationUpdatedAt: 1 },
+      },
+    );
+  });
+
   describe('Ghost Mode (FR-011/013)', () => {
     it('setGhostMode persists the flag', async () => {
       const userId = new Types.ObjectId().toString();

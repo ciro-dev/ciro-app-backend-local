@@ -194,10 +194,8 @@ export class User {
   @Prop({ default: false })
   isGhostMode: boolean;
 
-  // 018-snap-map-realtime: distinct from `location` existing at all — a user
-  // who shared once and then explicitly stopped still has `location` set
-  // (last known position) but must not reappear in Following-tab queries
-  // until they start sharing again.
+  // 018-snap-map-realtime: false once the user stopped. `location` is deleted
+  // then too.
   @Prop({ default: false })
   isSharingLocation: boolean;
 

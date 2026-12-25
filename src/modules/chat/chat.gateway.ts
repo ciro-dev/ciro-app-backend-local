@@ -883,7 +883,7 @@ export class ChatGateway
   ) {
     if (!client.user) return;
     const userId = client.user.userId;
-    await this.usersService.setSharingLocation(userId, false);
+    await this.usersService.stopSharingLocation(userId);
     const peerIds = await this.usersService.findLocationPeerIds(userId);
     // Drop any update enqueued moments ago but not yet flushed — otherwise
     // it flushes right after this and resurrects the marker we just hid.

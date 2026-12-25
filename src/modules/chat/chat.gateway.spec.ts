@@ -1420,7 +1420,7 @@ describe('ChatGateway', () => {
             provide: UsersService,
             useValue: {
               updateOnlineStatus: jest.fn().mockResolvedValue(undefined),
-              setSharingLocation: jest.fn().mockResolvedValue(undefined),
+              stopSharingLocation: jest.fn().mockResolvedValue(undefined),
               findLocationPeerIds: jest
                 .fn()
                 .mockResolvedValue(['peer-1', 'peer-2']),
@@ -1465,9 +1465,8 @@ describe('ChatGateway', () => {
     it('persists the stopped state and sends locationHidden to every location peer', async () => {
       await gateway.handleStopSharingLocation(mockSocket);
 
-      expect(usersServiceInstance.setSharingLocation).toHaveBeenCalledWith(
+      expect(usersServiceInstance.stopSharingLocation).toHaveBeenCalledWith(
         'user-123',
-        false,
       );
       expect(mockServer.to.mock.calls).toEqual([
         ['user:peer-1'],
