@@ -7,6 +7,7 @@ import {
 import { Test, TestingModule } from '@nestjs/testing';
 import { Types, type ClientSession } from 'mongoose';
 import { UsersService, profileCompletionPercentage } from './users.service';
+import { PhoneLookupLimit } from './phone-lookup-limit.service';
 import { UsersRepository } from './users.repository';
 import {
   PrivacyAudience,
@@ -35,6 +36,7 @@ describe('UsersService', () => {
   let service: UsersService;
   let usersRepository: jest.Mocked<Partial<UsersRepository>>;
   let subscriptions: { getBalance: jest.Mock; grant: jest.Mock };
+  let phoneLookups: { count: jest.Mock };
 
   beforeEach(async () => {
     usersRepository = {
@@ -53,7 +55,9 @@ describe('UsersService', () => {
       updatePhoneNumber: jest.fn(),
       findManyByIds: jest.fn(),
       getNearbyUsers: jest.fn(),
+      findSyncedContacts: jest.fn().mockResolvedValue([]),
     };
+    phoneLookups = { count: jest.fn().mockResolvedValue(undefined) };
     subscriptions = {
       grant: jest.fn().mockResolvedValue({ balanceUnits: 3600 }),
       getBalance: jest.fn().mockResolvedValue({
@@ -70,6 +74,7 @@ describe('UsersService', () => {
         UsersService,
         { provide: UsersRepository, useValue: usersRepository },
         { provide: SubscriptionsService, useValue: subscriptions },
+        { provide: PhoneLookupLimit, useValue: phoneLookups },
       ],
     }).compile();
 
@@ -170,6 +175,21 @@ describe('UsersService', () => {
         phoneNumbers,
       );
       expect(result).toBe(matched);
+    });
+
+    it('counts only the numbers that were not in the last sync', async () => {
+      (usersRepository.findSyncedContacts as jest.Mock).mockResolvedValue([
+        '+1111111111',
+      ]);
+      phoneLookups.count.mockRejectedValue(new Error('too many'));
+
+      await expect(
+        service.syncContacts('u1', ['+1111111111', '+2222222222']),
+      ).rejects.toThrow('too many');
+
+      expect(phoneLookups.count).toHaveBeenCalledWith('u1', 1);
+      expect(usersRepository.updateOne).not.toHaveBeenCalled();
+      expect(usersRepository.findByPhoneNumbers).not.toHaveBeenCalled();
     });
   });
 
@@ -535,6 +555,7 @@ describe('UsersService', () => {
       const withPrivacy = new UsersService(
         usersRepository as unknown as UsersRepository,
         subscriptions as unknown as SubscriptionsService,
+        phoneLookups as unknown as PhoneLookupLimit,
         { visibilityOf } as unknown as UserSettingsReader,
       );
       (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({

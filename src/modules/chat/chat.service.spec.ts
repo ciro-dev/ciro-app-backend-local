@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ChatService } from './chat.service';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { MessagesRepository } from './messages.repository';
+import { PhoneLookupLimit } from '../users/phone-lookup-limit.service';
 import { UsersRepository } from '../users/users.repository';
 import { Types } from 'mongoose';
 import {
@@ -93,6 +94,7 @@ describe('ChatService', () => {
         { provide: ChatRoomsRepository, useValue: chatRoomsRepository },
         { provide: MessagesRepository, useValue: messagesRepository },
         { provide: UsersRepository, useValue: usersRepository },
+        { provide: PhoneLookupLimit, useValue: { count: jest.fn() } },
       ],
     }).compile();
 

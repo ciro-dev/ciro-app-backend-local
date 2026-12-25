@@ -14,6 +14,7 @@ import {
 } from './schemas/user.schema';
 import type { Types } from 'mongoose';
 import { EditableProfileFields, UsersRepository } from './users.repository';
+import { PhoneLookupLimit } from './phone-lookup-limit.service';
 import { UpdateMeDto } from './dto/update-me.dto';
 import { UpdatePrivacyDto } from './dto/update-privacy.dto';
 import { UpdateNotificationSettingsDto } from './dto/update-notification-settings.dto';
@@ -97,6 +98,7 @@ export class UsersService {
   constructor(
     private readonly usersRepository: UsersRepository,
     private readonly subscriptions: SubscriptionsService,
+    private readonly phoneLookups: PhoneLookupLimit,
     // Optional for older test setups: without it nothing is masked.
     @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
@@ -150,6 +152,12 @@ export class UsersService {
 
   async findByPhoneNumber(phoneNumber: string): Promise<UserDocument | null> {
     return this.usersRepository.findByPhoneNumber(phoneNumber);
+  }
+
+  /** The same for a number that [userId] typed, which counts towards a limit (429). */
+  async lookUpPhoneNumber(userId: string, phoneNumber: string) {
+    await this.phoneLookups.count(userId, 1);
+    return this.findByPhoneNumber(phoneNumber);
   }
 
   async findById(id: string): Promise<UserDocument | null> {
@@ -481,8 +489,18 @@ export class UsersService {
    * Only safe public fields are returned (no password, no tokens), and each
    * contact's privacy settings apply: a hidden photo comes back as an empty
    * `avatarUrl`, a hidden last seen as `isOnline: false` without `updatedAt`.
+   *
+   * The app sends the whole address book at every start, so only the numbers
+   * that were not in the last one count towards the limit (429).
    */
   async syncContacts(userId: string, phoneNumbers: string[]) {
+    const known = new Set(
+      await this.usersRepository.findSyncedContacts(userId),
+    );
+    await this.phoneLookups.count(
+      userId,
+      phoneNumbers.filter((number) => !known.has(number)).length,
+    );
     await this.usersRepository.updateOne(
       { _id: userId },
       {

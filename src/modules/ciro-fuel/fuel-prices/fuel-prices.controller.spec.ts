@@ -43,6 +43,7 @@ describe('FuelPricesController', () => {
         { provide: FuelPricesService, useValue: fuelPricesService },
         // AdminKeyGuard on the update route is instantiated with the module.
         { provide: ConfigService, useValue: { get: jest.fn() } },
+        { provide: 'REDIS_CLIENT', useValue: {} },
       ],
     }).compile();
 

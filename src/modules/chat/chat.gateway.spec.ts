@@ -81,6 +81,7 @@ describe('ChatGateway', () => {
   const usersMock = {
     findById: jest.fn(),
     findByPhoneNumber: jest.fn(),
+    lookUpPhoneNumber: jest.fn(),
   };
   const configGet = jest.fn();
   const notifyOfflineUser = jest.fn();
@@ -541,14 +542,17 @@ describe('ChatGateway', () => {
           })[key],
       );
       usersMock.findById.mockResolvedValue({ name: 'Caller' });
-      usersMock.findByPhoneNumber.mockImplementation((phone: string) =>
+      const userWith = (phone: string) =>
         Promise.resolve(
           phone === '+caller'
             ? { _id: { toString: () => 'caller' } }
             : phone === '+receiver'
               ? { _id: { toString: () => 'receiver' } }
               : null,
-        ),
+        );
+      usersMock.findByPhoneNumber.mockImplementation(userWith);
+      usersMock.lookUpPhoneNumber.mockImplementation(
+        (_userId: string, phone: string) => userWith(phone),
       );
       caller = makeSocket('s-caller', 'caller');
       phone1 = makeSocket('s-phone1', 'receiver');
@@ -669,7 +673,7 @@ describe('ChatGateway', () => {
     });
 
     it('a callee with no open socket gets target_offline', async () => {
-      usersMock.findByPhoneNumber.mockResolvedValue({
+      usersMock.lookUpPhoneNumber.mockResolvedValue({
         _id: { toString: () => 'nobody' },
       });
 

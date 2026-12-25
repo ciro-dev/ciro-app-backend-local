@@ -59,5 +59,20 @@ describe('envSchema', () => {
     it.each(['SMS_API_KEY', 'SMS_SENDER_ID'])('needs %s', (name) => {
       expect(problems({ ...production, [name]: '' })).toEqual([name]);
     });
+
+    it.each(['JWT_SECRET', 'ADMIN_API_KEY'])(
+      'refuses a %s that somebody could guess',
+      (name) => {
+        const env = { ...BASE, ...SMS, [name]: 'x'.repeat(31) };
+        for (const NODE_ENV of ['staging', 'production']) {
+          expect(problems({ ...env, NODE_ENV })).toEqual([name]);
+        }
+        expect(problems({ ...env, NODE_ENV: 'development' })).toEqual([]);
+      },
+    );
+
+    it('starts without an admin key, which closes the admin routes', () => {
+      expect(problems({ ...production, ADMIN_API_KEY: '' })).toEqual([]);
+    });
   });
 });

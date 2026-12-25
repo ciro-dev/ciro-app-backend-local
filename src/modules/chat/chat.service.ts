@@ -19,6 +19,7 @@ import { CHAT_CONFIG } from './chat.config';
 import { chatFilePath } from './chat-media';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { MessagesRepository } from './messages.repository';
+import { PhoneLookupLimit } from '../users/phone-lookup-limit.service';
 import { UsersRepository } from '../users/users.repository';
 import { DELETED_USER_NAME } from '../users/deleted-user';
 
@@ -28,6 +29,7 @@ export class ChatService {
     private readonly chatRoomsRepository: ChatRoomsRepository,
     private readonly messagesRepository: MessagesRepository,
     private readonly usersRepository: UsersRepository,
+    private readonly phoneLookups: PhoneLookupLimit,
   ) {}
 
   // ─────────────────────────────────────────────────────────────────────────────
@@ -628,6 +630,7 @@ export class ChatService {
     phoneNumbers: string[],
   ): Promise<Types.ObjectId[]> {
     const uniqueNumbers = [...new Set(phoneNumbers)];
+    await this.phoneLookups.count(requesterId, uniqueNumbers.length);
     const blocked =
       await this.usersRepository.findBlockedEitherWay(requesterId);
     const objectIds: Types.ObjectId[] = [];

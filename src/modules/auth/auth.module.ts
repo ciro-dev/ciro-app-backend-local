@@ -36,7 +36,7 @@ import { ChatRoom, ChatRoomSchema } from '../chat/schemas/chat-room.schema';
     JwtModule.registerAsync({
       imports: [ConfigModule],
       useFactory: (configService: ConfigService) => ({
-        secret: configService.get<string>('JWT_SECRET') || 'default-secret',
+        secret: configService.getOrThrow<string>('JWT_SECRET'),
         // Dynamic expiration will be handled per token in service, but we can set a fallback
         signOptions: { expiresIn: '15m' },
       }),

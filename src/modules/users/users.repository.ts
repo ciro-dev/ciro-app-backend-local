@@ -358,6 +358,16 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .exec();
   }
 
+  /** The phone numbers of the last contact sync of [userId]. */
+  async findSyncedContacts(userId: string): Promise<string[]> {
+    const user = await this.userModel
+      .findById(userId)
+      .select('syncedContacts')
+      .lean()
+      .exec();
+    return user?.syncedContacts ?? [];
+  }
+
   /**
    * Returns the `_id`s of users who are mutual contacts of `userId`:
    * users whose `phoneNumber` is in `userId`'s `syncedContacts` AND who in

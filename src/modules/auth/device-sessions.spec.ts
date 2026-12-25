@@ -94,7 +94,8 @@ describe('AuthService device sessions (026)', () => {
         {
           provide: ConfigService,
           useValue: {
-            get: jest.fn((k: string) => (k === 'JWT_SECRET' ? 's' : null)),
+            get: jest.fn(),
+            getOrThrow: () => 's',
           },
         },
         {
@@ -105,7 +106,7 @@ describe('AuthService device sessions (026)', () => {
             // The login code attempt counter: every login here is a first try.
             multi: jest.fn(() => ({
               set: jest.fn().mockReturnThis(),
-              incr: jest.fn().mockReturnThis(),
+              incrby: jest.fn().mockReturnThis(),
               exec: jest.fn().mockResolvedValue([
                 [null, 'OK'],
                 [null, 1],
@@ -550,7 +551,7 @@ describe('AuthService device sessions (026)', () => {
   describe('JwtStrategy hardening', () => {
     const strategy = (active = true, userDeleted = false) =>
       new JwtStrategy(
-        { get: () => 'secret' } as never,
+        { getOrThrow: () => 'secret' } as never,
         {
           isActive: jest.fn().mockResolvedValue(active),
           isUserDeleted: jest.fn().mockResolvedValue(userDeleted),
@@ -609,7 +610,7 @@ describe('AuthService device sessions (026)', () => {
     });
 
     it('still builds with only a ConfigService (older test setups)', async () => {
-      const bare = new JwtStrategy({ get: () => 'secret' } as never);
+      const bare = new JwtStrategy({ getOrThrow: () => 'secret' } as never);
       await expect(
         bare.validate({ sub: 'u1', phoneNumber: '+1', sid: 's1' }),
       ).resolves.toBeDefined();

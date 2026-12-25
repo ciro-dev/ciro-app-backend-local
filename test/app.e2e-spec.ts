@@ -1,4 +1,5 @@
 import request from 'supertest';
+import { TEST_ADMIN_KEY } from './helpers/replset';
 import { bootServer, productionEnv, TestServer } from './helpers/server';
 
 /** The whole server with production settings, as main.ts starts it. */
@@ -17,6 +18,22 @@ describe('Server in production (e2e)', () => {
   it('starts, and says that it is healthy', async () => {
     const res = await http().get('/health').expect(200);
     expect(res.body).toMatchObject({ data: { status: 'ok' } });
+  });
+
+  // Release review item S16.
+  it('makes an address that guesses the admin key wait', async () => {
+    const list = (key: string, address: string) =>
+      http()
+        .get('/api/reels/moderation/hidden')
+        .set('X-Forwarded-For', address)
+        .set('x-admin-key', key);
+
+    for (let i = 0; i < 10; i++) {
+      await list(`guess-${i}`, '203.0.113.7').expect(401);
+    }
+
+    await list(TEST_ADMIN_KEY, '203.0.113.7').expect(429);
+    await list(TEST_ADMIN_KEY, '203.0.113.8').expect(200);
   });
 
   it('has no simulator routes and no password login', async () => {

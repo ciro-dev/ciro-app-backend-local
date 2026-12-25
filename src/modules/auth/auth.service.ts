@@ -456,8 +456,7 @@ export class AuthService {
     let payload: { sub: string; phoneNumber: string; sid?: string };
     try {
       payload = await this.jwtService.verifyAsync(refreshToken, {
-        secret:
-          this.configService.get<string>('JWT_SECRET') || 'default-secret',
+        secret: this.configService.getOrThrow<string>('JWT_SECRET'),
       });
     } catch {
       throw new UnauthorizedException(AUTH_ERR_INVALID_OR_EXPIRED);
@@ -494,8 +493,7 @@ export class AuthService {
     let payload: { sub?: string; sid?: string; typ?: string };
     try {
       payload = await this.jwtService.verifyAsync(refreshToken, {
-        secret:
-          this.configService.get<string>('JWT_SECRET') || 'default-secret',
+        secret: this.configService.getOrThrow<string>('JWT_SECRET'),
         ignoreExpiration: true,
       });
     } catch {

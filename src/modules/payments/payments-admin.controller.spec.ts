@@ -25,6 +25,22 @@ const payment = {
   refunds: [],
 };
 
+/** What AdminKeyGuard needs of Redis: no wrong keys so far. */
+const countsWrongKeys = {
+  get: () => Promise.resolve(null),
+  multi: () => ({
+    set: () => ({
+      incrby: () => ({
+        exec: () =>
+          Promise.resolve([
+            [null, 'OK'],
+            [null, 1],
+          ]),
+      }),
+    }),
+  }),
+};
+
 describe('PaymentsAdminController', () => {
   let app: INestApplication<App>;
   let admin: { list: jest.Mock; recordRefund: jest.Mock; complete: jest.Mock };
@@ -42,6 +58,7 @@ describe('PaymentsAdminController', () => {
               key === 'ADMIN_API_KEY' ? adminKey : undefined,
           },
         },
+        { provide: 'REDIS_CLIENT', useValue: countsWrongKeys },
       ],
     }).compile();
     app = moduleRef.createNestApplication();

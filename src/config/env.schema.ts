@@ -1,5 +1,11 @@
 import * as Joi from 'joi';
 
+/** A secret that nobody can guess, on servers that other people can reach. */
+const secret = Joi.string().when('NODE_ENV', {
+  is: Joi.valid('staging', 'production'),
+  then: Joi.string().min(32),
+});
+
 /**
  * The server's settings, checked when it starts: a missing or wrong one stops
  * the start with a message that names it.
@@ -13,7 +19,7 @@ export const envSchema = Joi.object({
   PORT: Joi.number().default(3000),
   MONGODB_URI: Joi.string().required(),
   REDIS_URL: Joi.string().default('redis://localhost:6379'),
-  JWT_SECRET: Joi.string().required(),
+  JWT_SECRET: secret.required(),
   JWT_ACCESS_EXPIRES_IN: Joi.string().default('15m'),
   JWT_REFRESH_EXPIRES_IN: Joi.string().default('7d'),
   LIVEKIT_API_KEY: Joi.string().required(),
@@ -40,7 +46,7 @@ export const envSchema = Joi.object({
   // Reels reporting & reposting (specs/021-reels-video-feed, v4)
   REEL_REPORT_AUTOHIDE_THRESHOLD: Joi.number().default(25),
   REEL_REPORT_DAILY_LIMIT: Joi.number().default(20),
-  ADMIN_API_KEY: Joi.string().optional().allow(''),
+  ADMIN_API_KEY: secret.optional().allow(''),
   // EdfaPay Checkout. The client key turns it on; the password and the
   // return URL are required with it. The `is` schemas need `.required()`:
   // without it they also match a missing client key. Without EdfaPay

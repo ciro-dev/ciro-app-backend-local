@@ -12,7 +12,7 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 
-type MultiChain = { set: jest.Mock; incr: jest.Mock; exec: jest.Mock };
+type MultiChain = { set: jest.Mock; incrby: jest.Mock; exec: jest.Mock };
 
 describe('AuthService', () => {
   let authService: AuthService;
@@ -85,7 +85,7 @@ describe('AuthService', () => {
             });
             return chain;
           }),
-          incr: jest.fn((key: string) => {
+          incrby: jest.fn((key: string) => {
             queued.push(() => {
               const count = (attemptCounts.get(key) ?? 0) + 1;
               attemptCounts.set(key, count);
@@ -257,9 +257,9 @@ describe('AuthService', () => {
         expect(redisClientMock.multi).toHaveBeenCalledTimes(1);
         const [chain] = multiChains;
         expect(chain.set).toHaveBeenCalledWith(attemptsKey, 0, 'EX', 900, 'NX');
-        expect(chain.incr).toHaveBeenCalledWith(attemptsKey);
+        expect(chain.incrby).toHaveBeenCalledWith(attemptsKey, 1);
         expect(chain.set.mock.invocationCallOrder[0]).toBeLessThan(
-          chain.incr.mock.invocationCallOrder[0],
+          chain.incrby.mock.invocationCallOrder[0],
         );
         expect(chain.exec).toHaveBeenCalledTimes(1);
       });
@@ -311,7 +311,7 @@ describe('AuthService', () => {
       it('refuses the try when it cannot be counted', async () => {
         redisClientMock.multi.mockReturnValueOnce({
           set: jest.fn().mockReturnThis(),
-          incr: jest.fn().mockReturnThis(),
+          incrby: jest.fn().mockReturnThis(),
           exec: jest.fn().mockResolvedValue(null),
         });
         redisClientMock.get.mockResolvedValue('123456');

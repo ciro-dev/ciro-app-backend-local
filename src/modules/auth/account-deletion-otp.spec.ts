@@ -45,10 +45,10 @@ describe('AuthService account deletion', () => {
       del: jest.fn((key: string) =>
         Promise.resolve(stored.delete(key) ? 1 : 0),
       ),
-      // Only countOtpAttempt uses MULTI: SET NX, then INCR.
+      // Only countOtpAttempt uses MULTI: SET NX, then INCRBY.
       multi: jest.fn(() => ({
         set: () => ({
-          incr: (key: string) => ({
+          incrby: (key: string) => ({
             exec: () => {
               const count = Number(stored.get(key) ?? 0) + 1;
               stored.set(key, count);

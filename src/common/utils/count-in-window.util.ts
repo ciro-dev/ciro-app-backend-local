@@ -1,7 +1,7 @@
 import type Redis from 'ioredis';
 
 /**
- * Adds 1 to the counter at [key] and returns the count in the current window
+ * Adds [by] to the counter at [key] and returns the count in the current window
  * of [seconds]. The expiry is set in the same MULTI as the count, so a counter
  * can never outlive its window and lock someone out for good.
  */
@@ -9,13 +9,14 @@ export async function countInWindow(
   redis: Redis,
   key: string,
   seconds: number,
+  by = 1,
 ): Promise<number> {
   const results = await redis
     .multi()
     .set(key, 0, 'EX', seconds, 'NX')
-    .incr(key)
+    .incrby(key, by)
     .exec();
-  // exec() gives [error, reply] per command; INCR is the second. Without a
+  // exec() gives [error, reply] per command; INCRBY is the second. Without a
   // count, refuse: a limit must not open when Redis misbehaves.
   const reply = results?.[1];
   const count = reply?.[1];

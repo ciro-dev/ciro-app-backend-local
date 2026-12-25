@@ -43,7 +43,7 @@ export interface BootOptions extends Pick<
 }
 
 export const TEST_JWT_SECRET = 'e2e-secret-of-at-least-32-characters';
-export const TEST_ADMIN_KEY = 'e2e-admin-key';
+export const TEST_ADMIN_KEY = 'e2e-admin-key-of-at-least-32-characters';
 
 /**
  * The database looks for a free port and opens it a moment later. A test file

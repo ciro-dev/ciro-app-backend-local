@@ -913,7 +913,8 @@ export class ChatGateway
     try {
       const caller = await this.usersService.findById(client.user.userId);
       if (!caller) throw new Error('Caller not found');
-      const targetUser = await this.usersService.findByPhoneNumber(
+      const targetUser = await this.usersService.lookUpPhoneNumber(
+        client.user.userId,
         payload.targetUserId,
       );
 

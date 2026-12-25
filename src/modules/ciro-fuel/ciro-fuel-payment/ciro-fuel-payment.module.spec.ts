@@ -68,6 +68,7 @@ async function boot(settings: Record<string, string>): Promise<TestingModule> {
           get: (key: string, fallback?: unknown) => settings[key] ?? fallback,
         },
       },
+      { provide: 'REDIS_CLIENT', useValue: {} },
     ],
   }).compile();
   return moduleRef.init();

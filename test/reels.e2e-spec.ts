@@ -167,7 +167,7 @@ describe('Reels module (e2e)', () => {
         JwtModule.registerAsync({
           imports: [ConfigModule],
           useFactory: (configService: ConfigService) => ({
-            secret: configService.get<string>('JWT_SECRET') || 'default-secret',
+            secret: configService.getOrThrow<string>('JWT_SECRET'),
             signOptions: { expiresIn: '15m' },
           }),
           inject: [ConfigService],
