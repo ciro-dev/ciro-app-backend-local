@@ -56,6 +56,24 @@ describe('envSchema', () => {
     );
   });
 
+  it('needs the store link for a forced update', () => {
+    const update = (min: string, link?: string) =>
+      problems({
+        ...BASE,
+        NODE_ENV: 'development',
+        MIN_APP_BUILD_IOS: min,
+        REELS_IOS_STORE_URL: link,
+      });
+    expect(update('220')).toEqual(['REELS_IOS_STORE_URL']);
+    expect(update('220', '')).toEqual(['REELS_IOS_STORE_URL']);
+    expect(update('220', 'https://apps.apple.com/app/id1')).toEqual([]);
+    expect(update('', '')).toEqual([]);
+    expect(update('0')).toEqual([]);
+    expect(update('2.1', 'https://apps.apple.com/app/id1')).toEqual([
+      'MIN_APP_BUILD_IOS',
+    ]);
+  });
+
   describe('the login for store reviewers', () => {
     const withReview = (REVIEW_PHONE_NUMBER?: string, code?: string) => ({
       ...BASE,

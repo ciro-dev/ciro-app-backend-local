@@ -13,7 +13,11 @@ describe('Server in production (e2e)', () => {
   const http = () => request(server.app.getHttpServer());
 
   beforeAll(async () => {
-    server = await bootServer(productionEnv());
+    server = await bootServer({
+      ...productionEnv(),
+      MIN_APP_BUILD_IOS: '220',
+      REELS_IOS_STORE_URL: 'https://apps.apple.com/app/id1',
+    });
   }, 120_000);
 
   afterAll(async () => {
@@ -23,6 +27,20 @@ describe('Server in production (e2e)', () => {
   it('starts, and says that it is healthy', async () => {
     const res = await http().get('/health').expect(200);
     expect(res.body).toMatchObject({ data: { status: 'ok' } });
+  });
+
+  // Release review item L1.
+  it('tells an app without a login which build it needs', async () => {
+    const version = (platform: string) =>
+      http().get('/app/version').query({ platform });
+    expect((await version('ios').expect(200)).body).toMatchObject({
+      data: { minimumBuild: 220, storeUrl: 'https://apps.apple.com/app/id1' },
+    });
+    expect((await version('android').expect(200)).body).toMatchObject({
+      data: { minimumBuild: 0, storeUrl: null },
+    });
+    await version('windows').expect(400);
+    await http().get('/app/version').expect(400);
   });
 
   // Release review item D8.

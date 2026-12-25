@@ -2,6 +2,8 @@ import {
   Controller,
   Get,
   Inject,
+  ParseEnumPipe,
+  Query,
   ServiceUnavailableException,
 } from '@nestjs/common';
 import { InjectConnection } from '@nestjs/mongoose';
@@ -11,6 +13,11 @@ import { AppService } from './app.service';
 
 /** Shorter than the 5 seconds that Docker's health check waits. */
 const HEALTH_TIMEOUT_MS = 3000;
+
+enum AppPlatform {
+  ios = 'ios',
+  android = 'android',
+}
 
 @Controller()
 export class AppController {
@@ -40,6 +47,23 @@ export class AppController {
       });
     }
     return { status: 'ok', timestamp: new Date().toISOString() };
+  }
+
+  /**
+   * The oldest build of the app that this server still works with. An older
+   * one shows a page that leads to the store. 0 allows all. No login: an old
+   * app may not be able to log in.
+   */
+  @Get('app/version')
+  version(
+    @Query('platform', new ParseEnumPipe(AppPlatform)) platform: AppPlatform,
+  ) {
+    const { env } = process;
+    const [minimum, storeUrl] =
+      platform === AppPlatform.ios
+        ? [env.MIN_APP_BUILD_IOS, env.REELS_IOS_STORE_URL]
+        : [env.MIN_APP_BUILD_ANDROID, env.REELS_ANDROID_STORE_URL];
+    return { minimumBuild: Number(minimum) || 0, storeUrl: storeUrl || null };
   }
 }
 

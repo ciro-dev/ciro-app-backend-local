@@ -34,6 +34,7 @@ docker compose logs app --tail 20
 | `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY`, `APNS_ENV`, `APPLE_BUNDLE_ID` | Not required, but without them an iPhone does not ring while the app is closed: see [Calls on iPhones](#calls-on-iphones). |
 | `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Required. Without them every new reel waits forever for its check. Five models look at one picture for every two seconds of video, so choose a plan with enough operations. Descriptions are checked in English only: Sightengine offers Arabic on request (`checkText` in `sightengine.provider.ts`). |
 | `FRONTEND_URL` | Required. The address of the dashboard, without a slash at the end. |
+| `MIN_APP_BUILD_IOS`, `MIN_APP_BUILD_ANDROID` | Not required. They make people update the app: see [Forced update](#forced-update). |
 | `OPS_ALERT_WEBHOOK_URL` | Not required, but without it nobody hears about a report from a user, a failed backup, a wrong ledger or the daily limit of SMS. Reports need an answer within 24 hours: see [docs/moderation.md](docs/moderation.md). |
 
 Make each secret with `openssl rand -hex 32`. Never use the same secret on two servers.
@@ -109,6 +110,18 @@ The people who review the app for Apple and Google cannot receive our SMS. One p
 6. After the review, empty both settings and run `docker compose up -d` again. The log says at every start while this login is open. Do the same steps with a new code for the next review.
 
 This account is a normal one: the limit of 5 tries in 15 minutes applies, and it cannot be a super admin. On iPhone it may buy minutes with Apple's test money, because App Review pays with it.
+
+## Forced update
+
+When old versions of the app must stop, for example because of a security problem:
+
+1. Publish the new version in both stores. Wait until everybody can download it: with a phased release (Apple) or a staged rollout (Google), people outside it would see the page and find no update.
+2. Set `MIN_APP_BUILD_IOS` and `MIN_APP_BUILD_ANDROID` in `.env` to the first build number that may still be used. It is the number after `+` in `version:` in the app's `pubspec.yaml`. Set `REELS_IOS_STORE_URL` and `REELS_ANDROID_STORE_URL` to the pages of the app in the stores: the server does not start with a minimum and no link.
+3. Run `docker compose up -d`, then check: `curl 'https://api.ciro.app/app/version?platform=ios'`
+
+Older apps show only a page with a button to the store, at the next start or when they are opened again after an hour. To undo it, empty the settings and run `docker compose up -d`.
+
+Versions of the app from before this check never show the page.
 
 ## Check from outside
 

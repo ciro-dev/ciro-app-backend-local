@@ -19,6 +19,18 @@ const neededInProduction = Joi.string()
     then: Joi.string().min(1).invalid('').required(),
   });
 
+/** The app sends people there to update, so a minimum build needs the link. */
+const storeUrl = (minimumBuild: string) =>
+  Joi.string()
+    .allow('')
+    .when(minimumBuild, {
+      is: Joi.number().min(1).required(),
+      then: Joi.string()
+        .uri({ scheme: ['https'] })
+        .invalid('')
+        .required(),
+    });
+
 /**
  * The server's settings, checked when it starts: a missing or wrong one stops
  * the start with a message that names it.
@@ -210,4 +222,9 @@ export const envSchema = Joi.object({
   IOS_APP_ID: Joi.string().optional().allow(''),
   ANDROID_PACKAGE_NAME: Joi.string().optional().allow(''),
   ANDROID_CERT_SHA256: Joi.string().optional().allow(''),
+  REELS_IOS_STORE_URL: storeUrl('MIN_APP_BUILD_IOS'),
+  REELS_ANDROID_STORE_URL: storeUrl('MIN_APP_BUILD_ANDROID'),
+  // Forced update (GET /app/version). Older builds of the app stop working.
+  MIN_APP_BUILD_IOS: Joi.number().integer().min(0).empty(''),
+  MIN_APP_BUILD_ANDROID: Joi.number().integer().min(0).empty(''),
 });

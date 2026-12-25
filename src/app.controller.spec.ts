@@ -30,6 +30,45 @@ describe('AppController', () => {
     });
   });
 
+  describe('version', () => {
+    const originalEnv = { ...process.env };
+    beforeEach(() => {
+      for (const platform of ['IOS', 'ANDROID']) {
+        delete process.env[`MIN_APP_BUILD_${platform}`];
+        delete process.env[`REELS_${platform}_STORE_URL`];
+      }
+    });
+    afterAll(() => {
+      process.env = originalEnv;
+    });
+
+    it.each(['ios', 'android'] as const)(
+      'makes nobody on %s update without settings',
+      (platform) => {
+        const none = { minimumBuild: 0, storeUrl: null };
+        expect(appController.version(platform as never)).toEqual(none);
+        process.env.MIN_APP_BUILD_IOS = '';
+        process.env.MIN_APP_BUILD_ANDROID = '';
+        expect(appController.version(platform as never)).toEqual(none);
+      },
+    );
+
+    it('answers for each platform', () => {
+      process.env.MIN_APP_BUILD_IOS = '220';
+      process.env.REELS_IOS_STORE_URL = 'https://apps.apple.com/app/id1';
+      process.env.MIN_APP_BUILD_ANDROID = '219';
+      process.env.REELS_ANDROID_STORE_URL = 'https://play.google.com/x';
+      expect(appController.version('ios' as never)).toEqual({
+        minimumBuild: 220,
+        storeUrl: 'https://apps.apple.com/app/id1',
+      });
+      expect(appController.version('android' as never)).toEqual({
+        minimumBuild: 219,
+        storeUrl: 'https://play.google.com/x',
+      });
+    });
+  });
+
   describe('health', () => {
     it('is ok while both databases answer', async () => {
       expect(await appController.health()).toMatchObject({ status: 'ok' });
