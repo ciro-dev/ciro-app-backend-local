@@ -68,10 +68,11 @@ services:
       # By its network name: on the first start MongoDB answers on localhost
       # before it is really ready.
       test: ['CMD-SHELL', 'mongosh --host mongo --quiet -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --eval "db.adminCommand(''ping'')"']
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
+      interval: 60s
+      timeout: 30s
+      retries: 5
+      start_period: 180s
+      start_interval: 10s
 
   # Runs once, and is safe to run again. Waits until the replica set can write.
   mongo-init:
