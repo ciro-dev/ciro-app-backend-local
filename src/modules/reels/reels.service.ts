@@ -87,8 +87,8 @@ export class ReelsService {
 
   /**
    * FR-052/053: the people whose reels, comments and profile the caller does
-   * not see (users/blocks.ts). Applied to every read below; never enforced
-   * client-side.
+   * not see (users/blocks.ts). Applied to every read below, and to every
+   * action that reaches the other person; never enforced client-side.
    */
   private async getBlockSet(viewerId: string): Promise<string[]> {
     if (!Types.ObjectId.isValid(viewerId)) return [];
@@ -153,6 +153,7 @@ export class ReelsService {
   }
 
   async toggleLike(id: string, viewerId: string) {
+    await this.getReel(id, viewerId); // 404 after a block
     const result = await this.repository.toggleLike(id, viewerId);
     if (!result) throw new NotFoundException('Reel not found');
     if (result.liked) {
@@ -178,6 +179,7 @@ export class ReelsService {
   }
 
   async addComment(id: string, viewerId: string, text: string) {
+    await this.getReel(id, viewerId); // 404 after a block
     const result = await this.repository.addComment(id, viewerId, text);
     if (!result) throw new NotFoundException('Reel not found');
     return result;
@@ -201,6 +203,9 @@ export class ReelsService {
   }
 
   async toggleFollow(userId: string, viewerId: string) {
+    if ((await this.getBlockSet(viewerId)).includes(userId)) {
+      throw new NotFoundException('User not found');
+    }
     const result = await this.repository.toggleFollow(userId, viewerId);
     if (result === 'self') {
       throw new BadRequestException('Cannot follow yourself');
@@ -396,6 +401,7 @@ export class ReelsService {
 
   /** v4 (FR-073): explicit repost. */
   async repostReel(id: string, viewerId: string) {
+    await this.getReel(id, viewerId); // 404 after a block
     const result = await this.repository.repostReel(id, viewerId);
     if (result === null) throw new NotFoundException('Reel not found');
     if (result === 'self') {

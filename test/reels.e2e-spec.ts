@@ -504,12 +504,29 @@ describe('Reels module (e2e)', () => {
         .set('Authorization', `Bearer ${token}`)
         .expect(404);
 
+      // Nor can one of the two reach the other. The creator is the blocked one.
+      const creatorToken = await tokenFor(creatorId);
+      const act = (path: string, as: string, body: object = {}) =>
+        request(app.getHttpServer())
+          .post(path)
+          .set('Authorization', `Bearer ${as}`)
+          .send(body);
+      const [reel] = (before.body as FeedBody).items;
+      for (const action of ['like', 'comments', 'repost']) {
+        await act(`/api/reels/${reel.id}/${action}`, token, {
+          text: 'hello',
+        }).expect(404);
+      }
+      await act(`/api/users/${creatorId}/follow`, token).expect(404);
+      await act(`/api/users/${viewerId}/follow`, creatorToken).expect(404);
+
       // Unblock restores visibility.
       const unblock = await request(app.getHttpServer())
         .post(`/api/users/${creatorId}/block`)
         .set('Authorization', `Bearer ${token}`)
         .expect(201);
       expect((unblock.body as BlockBody).blocked).toBe(false);
+      await act(`/api/reels/${reel.id}/like`, token).expect(201);
     });
 
     it('rejects blocking yourself with 400', async () => {

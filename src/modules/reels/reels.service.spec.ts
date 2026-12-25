@@ -42,7 +42,7 @@ describe('ReelsService', () => {
     repository = {
       createReel: jest.fn(),
       listFeed: jest.fn(),
-      getReel: jest.fn(),
+      getReel: jest.fn().mockResolvedValue({ id: reelId }),
       toggleLike: jest.fn(),
       listComments: jest.fn(),
       addComment: jest.fn(),
