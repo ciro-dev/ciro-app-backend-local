@@ -16,7 +16,7 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { extname, join } from 'path';
+import { extname } from 'path';
 import { existsSync, mkdirSync } from 'fs';
 import { randomUUID } from 'crypto';
 import type { Response } from 'express';
@@ -26,7 +26,7 @@ import { CreateStatusDto } from './dto/create-status.dto';
 import { ReactStatusDto } from './dto/react-status.dto';
 import { ReplyStatusDto } from './dto/reply-status.dto';
 import type { AuthedRequest } from '../../common/types/authed-request';
-import { STATUS_UPLOAD_DIR } from './status-media';
+import { STATUS_UPLOAD_DIR, statusFilePath } from './status-media';
 
 @UseGuards(JwtAuthGuard)
 @Controller('status')
@@ -114,11 +114,14 @@ export class StatusController {
     return this.statusService.reply(id, req.user.userId, dto);
   }
 
+  /**
+   * The file comes from the stored status. The name in the address is only
+   * there for the app's cache and is never used: it could hold `../`.
+   */
   @Get('media/:statusId/:filename')
   async getMedia(
     @Request() req: AuthedRequest,
     @Param('statusId') statusId: string,
-    @Param('filename') filename: string,
     @Res() res: Response,
   ) {
     const status = await this.statusService.getStatusForMediaAccess(
@@ -126,8 +129,8 @@ export class StatusController {
       req.user.userId,
     );
 
-    const filePath = join(process.cwd(), 'uploads', 'status', filename);
-    if (!existsSync(filePath)) throw new NotFoundException();
+    const filePath = statusFilePath(status.mediaUrl);
+    if (!filePath || !existsSync(filePath)) throw new NotFoundException();
 
     res.set({
       'Content-Type': status.mimeType || 'application/octet-stream',
