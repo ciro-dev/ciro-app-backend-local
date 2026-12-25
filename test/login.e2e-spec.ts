@@ -3,6 +3,8 @@ import { ThrottlerModule } from '@nestjs/throttler';
 import { Model, Types } from 'mongoose';
 import request from 'supertest';
 import { OpsAlertModule } from '../src/common/ops-alert/ops-alert.module';
+import { OpsAlertService } from '../src/common/ops-alert/ops-alert.service';
+import { SMS_SENDER } from '../src/common/sms/sms-sender.port';
 import { AuthModule } from '../src/modules/auth/auth.module';
 import {
   AuthSession,
@@ -16,7 +18,7 @@ import { createUser } from './helpers/users';
 
 const DEV_CODE = '123456'; // SMS_PROVIDER=none
 
-/** Release review items S2 and S4: what a person without an account can do. */
+/** Release review items S2, S3 and S4: what a person without an account can do. */
 describe('Login (e2e)', () => {
   let t: TestApp;
 
@@ -134,5 +136,102 @@ describe('Login (e2e)', () => {
         'Removed 0 password(s) and ended 0 login(s)',
       );
     });
+  });
+});
+
+/** S3: every SMS costs money, and anybody can ask for a login code. */
+describe('Login code limits (e2e)', () => {
+  let t: TestApp;
+  const sms = { send: jest.fn() };
+  const alert = jest.fn().mockResolvedValue(undefined);
+
+  beforeEach(async () => {
+    sms.send.mockReset().mockResolvedValue(undefined);
+    alert.mockClear();
+    t = await bootTestApp({
+      imports: [
+        OpsAlertModule,
+        RedisModule,
+        ThrottlerModule.forRoot([{ ttl: 60_000, limit: 1000 }]),
+        AuthModule,
+      ],
+      env: { SMS_PROVIDER: 'taqnyat', SMS_DAILY_MAX: '1000' },
+      override: (builder) =>
+        builder
+          .overrideProvider(SMS_SENDER)
+          .useValue(sms)
+          .overrideProvider(OpsAlertService)
+          .useValue({ alert }),
+    });
+  }, 120_000);
+
+  afterEach(async () => {
+    await t?.close();
+    process.env.SMS_PROVIDER = 'none';
+    delete process.env.SMS_DAILY_MAX;
+  });
+
+  const sendCode = (phoneNumber: string) =>
+    request(t.app.getHttpServer()).post('/auth/send-otp').send({ phoneNumber });
+
+  it('sends one number 3 codes in 10 minutes and 10 in a day', async () => {
+    const phoneNumber = '+966500000401';
+    for (let i = 0; i < 3; i++) await sendCode(phoneNumber).expect(200);
+    await sendCode(phoneNumber).expect(429);
+    await sendCode('+966500000402').expect(200);
+    expect(sms.send).toHaveBeenCalledTimes(4);
+
+    for (let sent = 3; sent < 10; sent++) {
+      await t.redis.del(`sms:10min:${phoneNumber}`); // 10 minutes later
+      await sendCode(phoneNumber).expect(200);
+    }
+    await t.redis.del(`sms:10min:${phoneNumber}`);
+    await sendCode(phoneNumber).expect(429);
+    expect(await t.redis.ttl(`sms:day:${phoneNumber}`)).toBeGreaterThan(0);
+  });
+
+  it('does not count codes that could not be sent', async () => {
+    const phoneNumber = '+966500000403';
+    sms.send.mockRejectedValue(new Error('provider is down'));
+    for (let i = 0; i < 5; i++) await sendCode(phoneNumber).expect(503);
+    expect(await t.redis.get('sms:total')).toBe('0');
+
+    sms.send.mockResolvedValue(undefined);
+    await sendCode(phoneNumber).expect(200);
+  });
+
+  it('sends codes only to the countries we serve', async () => {
+    const res = await sendCode('+447700900123').expect(400);
+    expect(res.body).toMatchObject({ error: 'SMS_COUNTRY_NOT_SUPPORTED' });
+    expect(sms.send).not.toHaveBeenCalled();
+  });
+
+  it('stops at the daily maximum, and warns ops once before and once at it', async () => {
+    process.env.SMS_DAILY_MAX = '5';
+    const codes = () => alert.mock.calls.map(([code]) => code as string);
+    for (let i = 1; i <= 5; i++) await sendCode(`+96650000050${i}`).expect(200);
+    expect(codes()).toEqual(['SMS_DAILY_MAX_NEAR']);
+
+    await sendCode('+966500000506').expect(503);
+    await sendCode('+966500000507').expect(503);
+    expect(sms.send).toHaveBeenCalledTimes(5);
+    expect(codes()).toEqual(['SMS_DAILY_MAX_NEAR', 'SMS_DAILY_MAX_REACHED']);
+  });
+
+  it('limits what one address may ask, also with a new number each time', async () => {
+    const number = (i: number) => `+9665000006${String(i).padStart(2, '0')}`;
+    for (let i = 0; i < 30; i++) await sendCode(number(i)).expect(200);
+    await sendCode(number(30)).expect(429);
+
+    const post = (path: string, body: object) =>
+      request(t.app.getHttpServer()).post(path).send(body);
+    const guess = { phoneNumber: number(31), code: '000000' };
+    const statuses: number[] = [];
+    for (let i = 0; i < 61; i++) {
+      await t.redis.del(`otp-attempts:${number(31)}`); // the limit per number
+      statuses.push((await post('/auth/verify-otp', guess)).status);
+    }
+    expect(statuses.lastIndexOf(401)).toBe(59);
+    expect(statuses[60]).toBe(429);
   });
 });

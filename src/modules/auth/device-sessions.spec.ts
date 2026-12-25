@@ -6,6 +6,7 @@ import { UnauthorizedException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { Types } from 'mongoose';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
 import { AuthService, AUTH_ERR_REVOKED } from './auth.service';
 import { AuthModule } from './auth.module';
 import { JwtStrategy } from './strategies/jwt.strategy';
@@ -113,6 +114,10 @@ describe('AuthService device sessions (026)', () => {
           },
         },
         { provide: SMS_SENDER, useValue: { send: jest.fn() } },
+        {
+          provide: SmsLimits,
+          useValue: { reserve: () => Promise.resolve(jest.fn()) },
+        },
         { provide: AuthSessionsRepository, useValue: sessions },
         { provide: DeviceTokensRepository, useValue: tokens },
         { provide: getModelToken(FamilyLink.name), useValue: familyLinks },

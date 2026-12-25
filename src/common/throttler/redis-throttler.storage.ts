@@ -34,13 +34,14 @@ export class RedisThrottlerStorage
     }
 
     const totalHits = await this.redis.incr(counterKey);
-    if (totalHits === 1) {
+    let ttlRemainingMs = await this.redis.pttl(counterKey);
+    // No expiry: a new counter, or one whose first request was cut off here.
+    // Without the check such a counter would block its caller for good.
+    if (ttlRemainingMs < 0) {
       await this.redis.pexpire(counterKey, ttl);
+      ttlRemainingMs = ttl;
     }
-    const ttlRemainingMs = await this.redis.pttl(counterKey);
-    const timeToExpire = Math.ceil(
-      (ttlRemainingMs > 0 ? ttlRemainingMs : ttl) / 1000,
-    );
+    const timeToExpire = Math.ceil(ttlRemainingMs / 1000);
 
     if (totalHits > limit) {
       await this.redis.set(blockKey, '1', 'PX', blockDuration);

@@ -25,6 +25,18 @@ import { DeviceTokensRepository } from '../notifications/device-tokens.repositor
 import type { AuthedRequest } from '../../common/types/authed-request';
 
 /**
+ * Limits per IP address, for the routes that need no login. Many people can
+ * share one address (mobile networks, offices), so these are wide. The strict
+ * limits are per phone number: SmsLimits for codes that are sent, AuthService
+ * for codes that are tried.
+ */
+const HOUR = 60 * 60_000;
+const perAddress = (limit: number, ttl: number) => ({
+  // After a minute the window is checked again, instead of a full new window.
+  default: { limit, ttl, blockDuration: 60_000 },
+});
+
+/**
  * 10 requests a minute per user and route: limits SMS cost and code guessing.
  * Counts by user, not by IP, so users behind one proxy do not share the limit.
  * JwtAuthGuard must run before ThrottlerGuard, as it sets `req.user`.
@@ -45,18 +57,24 @@ export class AuthController {
     private readonly deviceTokensRepository: DeviceTokensRepository,
   ) {}
 
+  @UseGuards(ThrottlerGuard)
+  @Throttle(perAddress(30, HOUR))
   @HttpCode(HttpStatus.OK)
   @Post('send-otp')
   async sendOtp(@Body() sendOtpDto: SendOtpDto) {
     return this.authService.sendOtp(sendOtpDto);
   }
 
+  @UseGuards(ThrottlerGuard)
+  @Throttle(perAddress(60, HOUR))
   @HttpCode(HttpStatus.OK)
   @Post('verify-otp')
   async verifyOtp(@Body() verifyOtpDto: VerifyOtpDto) {
     return this.authService.verifyOtp(verifyOtpDto);
   }
 
+  @UseGuards(ThrottlerGuard)
+  @Throttle(perAddress(100, 60_000))
   @HttpCode(HttpStatus.OK)
   @Post('refresh')
   async refresh(@Body() refreshTokenDto: RefreshTokenDto) {

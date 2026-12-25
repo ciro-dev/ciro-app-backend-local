@@ -1,5 +1,6 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
 import { AuthService } from './auth.service';
 import { UsersService } from '../users/users.service';
 import { JwtService } from '@nestjs/jwt';
@@ -20,6 +21,8 @@ describe('AuthService', () => {
   let configService: any;
   let redisClientMock: any;
   let smsSenderMock: { send: jest.Mock };
+  let smsLimitsMock: { reserve: jest.Mock };
+  let giveBack: jest.Mock;
   // The login code attempt counter, as the MULTI stand-in below keeps it.
   let attemptCounts: Map<string, number>;
   let multiChains: MultiChain[];
@@ -98,6 +101,8 @@ describe('AuthService', () => {
     };
 
     smsSenderMock = { send: jest.fn().mockResolvedValue(undefined) };
+    giveBack = jest.fn().mockResolvedValue(undefined);
+    smsLimitsMock = { reserve: jest.fn().mockResolvedValue(giveBack) };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
@@ -107,6 +112,7 @@ describe('AuthService', () => {
         { provide: ConfigService, useValue: configService },
         { provide: 'REDIS_CLIENT', useValue: redisClientMock },
         { provide: SMS_SENDER, useValue: smsSenderMock },
+        { provide: SmsLimits, useValue: smsLimitsMock },
       ],
     }).compile();
 
@@ -179,6 +185,20 @@ describe('AuthService', () => {
         authService.sendOtp({ phoneNumber: '+1234567890' }),
       ).rejects.toThrow(ServiceUnavailableException);
       expect(redisClientMock.del).toHaveBeenCalledWith('otp:login:+1234567890');
+      // Not sent, so it does not count towards the SMS limits.
+      expect(giveBack).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the earlier code and sends nothing above the SMS limits', async () => {
+      smsLimitsMock.reserve.mockRejectedValue(
+        new HttpException('Too many', HttpStatus.TOO_MANY_REQUESTS),
+      );
+
+      await expect(
+        authService.sendOtp({ phoneNumber: '+1234567890' }),
+      ).rejects.toThrow('Too many');
+      expect(redisClientMock.set).not.toHaveBeenCalled();
+      expect(smsSenderMock.send).not.toHaveBeenCalled();
     });
   });
 
@@ -298,7 +318,7 @@ describe('AuthService', () => {
 
         await expect(
           authService.verifyOtp({ phoneNumber, code: '123456' }),
-        ).rejects.toThrow('Could not count the login code attempt');
+        ).rejects.toThrow('Redis gave no count');
         expect(redisClientMock.get).not.toHaveBeenCalled();
       });
     });

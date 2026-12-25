@@ -36,6 +36,8 @@ import { watchRequiresLinkedChild } from '../family-core/allowance-errors';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
 import type { SmsSender } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
+import { countInWindow } from '../../common/utils/count-in-window.util';
 import { ChatRoom, ChatRoomDocument } from '../chat/schemas/chat-room.schema';
 
 /** `req.user` as JwtStrategy builds it; session fields only on session tokens. */
@@ -107,6 +109,7 @@ export class AuthService {
     private configService: ConfigService,
     @Inject('REDIS_CLIENT') private redisClient: Redis,
     @Inject(SMS_SENDER) private smsSender: SmsSender,
+    private smsLimits: SmsLimits,
     // 026 (research R8): per-device watch sessions. Optional so the phone-only
     // flows (and their older tests) keep working without them.
     @Optional() private authSessions?: AuthSessionsRepository,
@@ -146,6 +149,8 @@ export class AuthService {
       ? DEV_OTP
       : randomInt(0, 1_000_000).toString().padStart(6, '0');
 
+    const giveBack = await this.smsLimits.reserve(phoneNumber);
+
     // A new request replaces any earlier code for this key.
     await this.redisClient.set(redisKey, otp, 'EX', OTP_TTL_SECONDS);
 
@@ -155,6 +160,7 @@ export class AuthService {
       // Never report a code as sent when the provider rejected it: drop the
       // stored code so it cannot be guessed, and tell the app to retry.
       await this.redisClient.del(redisKey);
+      await giveBack();
       this.logger.warn(
         `OTP SMS failed: ${err instanceof Error ? err.message : String(err)}`,
       );
@@ -431,33 +437,17 @@ export class AuthService {
 
   /** Counts one code try under [key]. 429 past the limit. */
   private async limitOtpAttempts(key: string): Promise<void> {
-    if ((await this.countOtpAttempt(key)) > OTP_MAX_ATTEMPTS) {
+    const tries = await countInWindow(
+      this.redisClient,
+      key,
+      OTP_ATTEMPT_WINDOW_SECONDS,
+    );
+    if (tries > OTP_MAX_ATTEMPTS) {
       throw new HttpException(
         'Too many attempts. Try again later.',
         HttpStatus.TOO_MANY_REQUESTS,
       );
     }
-  }
-
-  /**
-   * Counts one code try under [key] and returns the count in the current
-   * window. The expiry is set in the same MULTI as the count, so a counter
-   * can never outlive its window and lock a number for good.
-   */
-  private async countOtpAttempt(key: string): Promise<number> {
-    const results = await this.redisClient
-      .multi()
-      .set(key, 0, 'EX', OTP_ATTEMPT_WINDOW_SECONDS, 'NX')
-      .incr(key)
-      .exec();
-    // exec() gives [error, reply] per command; INCR is the second. Without a
-    // count, refuse: the limit must not open when Redis misbehaves.
-    const reply = results?.[1];
-    const count = reply?.[1];
-    if (!reply || reply[0] || typeof count !== 'number') {
-      throw reply?.[0] ?? new Error('Could not count the login code attempt');
-    }
-    return count;
   }
 
   async refreshTokens(refreshTokenDto: RefreshTokenDto) {

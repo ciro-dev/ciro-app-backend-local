@@ -13,6 +13,7 @@ import { AuthSessionsRepository } from './auth-sessions.repository';
 import { DeviceTokensRepository } from '../notifications/device-tokens.repository';
 import { WsSessionsService } from '../../common/ws/ws-sessions.service';
 import { SMS_SENDER } from '../../common/sms/sms-sender.port';
+import { SmsLimits } from '../../common/sms/sms-limits.service';
 import { ChatRoom } from '../chat/schemas/chat-room.schema';
 
 const OLD = '+966500000001';
@@ -82,6 +83,10 @@ describe('AuthService phone-number change', () => {
         { provide: ConfigService, useValue: { get: jest.fn() } },
         { provide: 'REDIS_CLIENT', useValue: redis },
         { provide: SMS_SENDER, useValue: sms },
+        {
+          provide: SmsLimits,
+          useValue: { reserve: () => Promise.resolve(jest.fn()) },
+        },
         { provide: AuthSessionsRepository, useValue: sessions },
         { provide: DeviceTokensRepository, useValue: tokens },
         { provide: WsSessionsService, useValue: ws },

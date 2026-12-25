@@ -127,6 +127,13 @@ export const envSchema = Joi.object({
   SMS_ENDPOINT_URL: Joi.string()
     .uri()
     .default('https://api.taqnyat.sa/v1/messages'),
+  // Country codes that get SMS, such as `966,20`. Codes to other countries are
+  // refused, because fraudsters earn money from SMS to expensive numbers.
+  SMS_COUNTRY_CODES: Joi.string()
+    .pattern(/^\d{1,3}(,\d{1,3})*$/)
+    .default('966'),
+  // The most SMS in 24 hours. Ops gets an alert at 80% and at the maximum.
+  SMS_DAILY_MAX: Joi.number().integer().min(1).default(1000),
 
   // Links that open the app (profile QR code). Defaults are in
   // src/modules/app-links/app-links.util.ts.
