@@ -16,7 +16,7 @@ import { Model, Types } from 'mongoose';
 import { createHash, randomInt, randomUUID } from 'crypto';
 import { JwtService } from '@nestjs/jwt';
 import type { JwtSignOptions } from '@nestjs/jwt';
-import { UsersService } from '../users/users.service';
+import { DEFAULT_USER_NAME, UsersService } from '../users/users.service';
 import { SendOtpDto } from './dto/send-otp.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
@@ -55,6 +55,10 @@ export interface PhoneChangeCaller {
 const phoneChangeOtpKey = (userId: string, newPhoneNumber: string) =>
   `phone-change-otp:${userId}:${newPhoneNumber}`;
 
+/** Account-deletion codes have their own key too: no other code deletes one. */
+const accountDeletionOtpKey = (userId: string) =>
+  `account-deletion-otp:${userId}`;
+
 // Load-bearing per Flutter contract (specs/009-persistent-session): the Flutter
 // client treats these two 401 message strings as the only terminal session signals.
 // Any rename here MUST be coordinated with TokenRefreshService._isRevocationResponse().
@@ -73,6 +77,10 @@ const OTP_MAX_ATTEMPTS = 5;
 const OTP_ATTEMPT_WINDOW_SECONDS = 15 * 60;
 
 const otpAttemptsKey = (phoneNumber: string) => `otp-attempts:${phoneNumber}`;
+
+/** Account-deletion codes have the same limit, counted per user. */
+const accountDeletionAttemptsKey = (userId: string) =>
+  otpAttemptsKey(`account-deletion:${userId}`);
 
 /**
  * Used only when SMS_PROVIDER=none: no SMS leaves the server, so testers
@@ -317,13 +325,7 @@ export class AuthService {
 
     // Counted before the code is compared, so past the limit even the right
     // code is refused and a guess learns nothing.
-    const attempts = await this.countOtpAttempt(phoneNumber);
-    if (attempts > OTP_MAX_ATTEMPTS) {
-      throw new HttpException(
-        'Too many attempts. Try again later.',
-        HttpStatus.TOO_MANY_REQUESTS,
-      );
-    }
+    await this.limitOtpAttempts(otpAttemptsKey(phoneNumber));
 
     const storedOtp = await this.redisClient.get(phoneNumber);
     if (!storedOtp || storedOtp !== code) {
@@ -335,7 +337,7 @@ export class AuthService {
     if (!user) {
       user = await this.usersService.create({
         phoneNumber,
-        name: 'New User', // Default name until they update their profile
+        name: DEFAULT_USER_NAME, // Default name until they update their profile
         isPhoneVerified: true,
       });
     } else if (!user.isPhoneVerified) {
@@ -351,12 +353,93 @@ export class AuthService {
   }
 
   /**
-   * Counts one login code try for the phone number and returns the count in
-   * the current window. The expiry is set in the same MULTI as the count, so
-   * a counter can never outlive its window and lock a number for good.
+   * POST /users/me/deletion/send-otp: texts a code to the account's own
+   * number. 400 for a watch.
    */
-  private async countOtpAttempt(phoneNumber: string): Promise<number> {
-    const key = otpAttemptsKey(phoneNumber);
+  async sendAccountDeletionOtp(
+    caller: PhoneChangeCaller,
+  ): Promise<{ message: string }> {
+    this.assertPhoneCanDeleteAccount(caller);
+    const user = await this.usersService.findById(caller.userId);
+    if (!user) throw new NotFoundException('User not found');
+    await this.storeAndSendOtp(
+      accountDeletionOtpKey(caller.userId),
+      user.phoneNumber,
+    );
+    return { message: 'OTP sent successfully' };
+  }
+
+  /**
+   * Checks an account-deletion code and uses it up. Tries are limited as for
+   * a login code. A wrong or expired code is a 400, not a 401, as in
+   * verifyPhoneChange.
+   */
+  async useAccountDeletionOtp(
+    caller: PhoneChangeCaller,
+    code: string,
+  ): Promise<void> {
+    this.assertPhoneCanDeleteAccount(caller);
+    const attemptsKey = accountDeletionAttemptsKey(caller.userId);
+    await this.limitOtpAttempts(attemptsKey);
+
+    const key = accountDeletionOtpKey(caller.userId);
+    const storedOtp = await this.redisClient.get(key);
+    // Only the request that removes the code may use it, so two at the same
+    // moment cannot both delete the account.
+    if (
+      !storedOtp ||
+      storedOtp !== code ||
+      (await this.redisClient.del(key)) !== 1
+    ) {
+      throw new BadRequestException('Invalid or expired OTP');
+    }
+    await this.redisClient.del(attemptsKey);
+  }
+
+  /** The watch has no SMS flow, and is often a child's. */
+  assertPhoneCanDeleteAccount(caller: PhoneChangeCaller): void {
+    if (caller.deviceType === 'watch') {
+      throw new BadRequestException(
+        'The account can only be deleted from the phone',
+      );
+    }
+  }
+
+  /**
+   * Account deletion: signs the user out everywhere. Ends every phone and
+   * watch session with its sockets (`sessionRevoked { reason:
+   * 'account_deleted' }`) and deletes all push tokens. Safe to repeat.
+   */
+  async endAllAccess(userId: string): Promise<void> {
+    const reason: SessionRevokedReason = 'account_deleted';
+    const revoked = await this.authSessions!.revokeOtherPhoneSessions(
+      userId,
+      undefined,
+      reason,
+    );
+    for (const sid of revoked) {
+      this.wsSessions?.disconnectSession(sid, reason);
+    }
+    await this.revokeDeviceSession(userId, reason);
+    await this.deviceTokens!.deleteAllTokensForUser(userId);
+  }
+
+  /** Counts one code try under [key]. 429 past the limit. */
+  private async limitOtpAttempts(key: string): Promise<void> {
+    if ((await this.countOtpAttempt(key)) > OTP_MAX_ATTEMPTS) {
+      throw new HttpException(
+        'Too many attempts. Try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+  }
+
+  /**
+   * Counts one code try under [key] and returns the count in the current
+   * window. The expiry is set in the same MULTI as the count, so a counter
+   * can never outlive its window and lock a number for good.
+   */
+  private async countOtpAttempt(key: string): Promise<number> {
     const results = await this.redisClient
       .multi()
       .set(key, 0, 'EX', OTP_ATTEMPT_WINDOW_SECONDS, 'NX')

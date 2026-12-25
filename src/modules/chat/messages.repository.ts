@@ -6,6 +6,7 @@ import {
   Message,
   MessageDocument,
   MessageStatus,
+  MessageType,
 } from './schemas/message.schema';
 
 @Injectable()
@@ -157,6 +158,45 @@ export class MessagesRepository extends BaseRepository<MessageDocument> {
       clientMessageId: string;
       status: MessageStatus;
     }[];
+  }
+
+  /**
+   * Replaces a phone number by [replacement] in every system message ("X
+   * added Y"), which name people by number. A longer number that only
+   * contains this one is left alone. Safe to repeat.
+   */
+  async replaceNumberInSystemMessages(
+    phoneNumber: string,
+    replacement: string,
+  ): Promise<void> {
+    const escaped = phoneNumber.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = `${escaped}(?![0-9])`;
+    // No index on the type: this reads the whole collection, so it belongs in
+    // a background job.
+    const messages = await this.messageModel
+      .find({
+        messageType: MessageType.SYSTEM,
+        content: { $regex: pattern },
+      })
+      .select('content')
+      .lean()
+      .exec();
+    for (const message of messages) {
+      await this.messageModel
+        .updateOne(
+          { _id: message._id },
+          {
+            $set: {
+              content: message.content.replace(
+                new RegExp(pattern, 'g'),
+                replacement,
+              ),
+            },
+          },
+          { timestamps: false },
+        )
+        .exec();
+    }
   }
 
   async softDelete(

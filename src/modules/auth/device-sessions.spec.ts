@@ -543,10 +543,13 @@ describe('AuthService device sessions (026)', () => {
   });
 
   describe('JwtStrategy hardening', () => {
-    const strategy = (active = true) =>
+    const strategy = (active = true, userDeleted = false) =>
       new JwtStrategy(
         { get: () => 'secret' } as never,
-        { isActive: jest.fn().mockResolvedValue(active) } as never,
+        {
+          isActive: jest.fn().mockResolvedValue(active),
+          isUserDeleted: jest.fn().mockResolvedValue(userDeleted),
+        } as never,
       );
 
     it('rejects a refresh token used as a bearer token (F5)', async () => {
@@ -559,6 +562,12 @@ describe('AuthService device sessions (026)', () => {
       await expect(
         strategy().validate({ sub: 'u1', phoneNumber: '+1' }),
       ).resolves.toEqual({ userId: 'u1', phoneNumber: '+1' });
+    });
+
+    it('refuses a token without a session once the account is deleted', async () => {
+      await expect(
+        strategy(true, true).validate({ sub: 'u1', phoneNumber: '+1' }),
+      ).rejects.toBeInstanceOf(UnauthorizedException);
     });
 
     it('a watch access token stops working the moment its session is revoked', async () => {

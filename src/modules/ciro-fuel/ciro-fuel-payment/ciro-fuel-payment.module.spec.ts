@@ -22,10 +22,15 @@ import { PaymentsWebhookController } from '../../payments/payments-webhook.contr
 import { PaymentsController } from '../../payments/payments.controller';
 import { Payment } from '../../payments/schemas/payment.schema';
 import { StoreAccountToken } from '../../payments/schemas/store-account-token.schema';
+import { PushService } from '../../notifications/push.service';
+import { UsersRepository } from '../../users/users.repository';
 import { UsersService } from '../../users/users.service';
 import { WalletService } from '../../wallet/wallet.service';
 import { CiroFuelPaymentController } from './ciro-fuel-payment.controller';
 import { CiroFuelPaymentModule } from './ciro-fuel-payment.module';
+import { WalletRefundRequest } from './schemas/wallet-refund-request.schema';
+import { WalletRefundsAdminController } from './wallet-refunds-admin.controller';
+import { WalletRefundsService } from './wallet-refunds.service';
 
 const declared = <T>(key: string, module: Type): T[] =>
   (Reflect.getMetadata(key, module) as T[] | undefined) ?? [];
@@ -49,8 +54,11 @@ async function boot(settings: Record<string, string>): Promise<TestingModule> {
       ),
       { provide: getModelToken(Payment.name), useValue: {} },
       { provide: getModelToken(StoreAccountToken.name), useValue: {} },
+      { provide: getModelToken(WalletRefundRequest.name), useValue: {} },
       { provide: HttpService, useValue: {} },
       { provide: UsersService, useValue: {} },
+      { provide: UsersRepository, useValue: {} },
+      { provide: PushService, useValue: {} },
       { provide: WalletService, useValue: {} },
       { provide: OpsAlertService, useValue: { alert: jest.fn() } },
       { provide: getQueueToken(PAYMENTS_QUEUE), useValue: queue },
@@ -97,6 +105,13 @@ describe('CiroFuelPaymentModule with PaymentsModule', () => {
     ]);
     expect(moduleRef.get(PaymentsAdminController)).toBeDefined();
     expect(moduleRef.get(CiroFuelPaymentController)).toBeDefined();
+    expect(moduleRef.get(WalletRefundsAdminController)).toBeDefined();
+  });
+
+  it('exports wallet refunds, which account deletion uses', () => {
+    expect(declared(MODULE_METADATA.EXPORTS, CiroFuelPaymentModule)).toEqual([
+      WalletRefundsService,
+    ]);
   });
 
   it('registers wallet top-up at startup, paid through EdfaPay by default', async () => {

@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { FamilyService } from './family.service';
+import { renderTemplate } from '../family-core/allowance-notification.templates';
 import { ALLOWANCE_DEFAULTS } from '../family-core/family-core.constants';
 
 describe('FamilyService (026, US1)', () => {
@@ -254,6 +255,15 @@ describe('FamilyService (026, US1)', () => {
       );
     });
 
+    it('refuses a child who deleted their account after claiming the code', async () => {
+      users.findById.mockResolvedValue(null);
+      expect(await code(service.confirm(parentId))).toBe(
+        'LINK_CODE_INVALID_OR_EXPIRED',
+      );
+      expect(cards.issueCardForLink).not.toHaveBeenCalled();
+      expect(wallet.runInTransaction).not.toHaveBeenCalled();
+    });
+
     it('calls the issuer before the transaction, never inside it', async () => {
       const order: string[] = [];
       cards.issueCardForLink.mockImplementation(() => {
@@ -463,11 +473,45 @@ describe('FamilyService (026, US1)', () => {
           'child_account_deleted',
           session,
         );
-        expect(events.notify).not.toHaveBeenCalled();
+        expect(events.notify).not.toHaveBeenCalledWith(
+          childId,
+          expect.anything(),
+          expect.anything(),
+          expect.anything(),
+        );
         expect(auth.revokeDeviceSession).toHaveBeenCalledWith(
           childId,
           'unlinked',
         );
+      });
+
+      it('tells the parent that the child is gone and the balance is back', async () => {
+        links.findActiveByChild.mockResolvedValue(link);
+        await service.handleAccountDeletion(childId);
+
+        expect(events.notify).toHaveBeenCalledTimes(1);
+        expect(events.notify).toHaveBeenCalledWith(
+          parentId,
+          'allowance.childAccountDeleted',
+          { childName: 'Sara', returnedHalalas: 4550 },
+          { childId },
+        );
+        expect(
+          renderTemplate(
+            'allowance.childAccountDeleted',
+            { childName: 'Sara', returnedHalalas: 4550 },
+            'en',
+          ).body,
+        ).toBe(
+          'Sara deleted their account. 45.50 SAR went back to your wallet.',
+        );
+        expect(
+          renderTemplate(
+            'allowance.childAccountDeleted',
+            { childName: 'Sara', returnedHalalas: 0 },
+            'en',
+          ).body,
+        ).toBe('Sara deleted their account.');
       });
 
       it('a parent with active children is refused: they must unlink first', async () => {

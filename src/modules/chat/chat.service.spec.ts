@@ -20,7 +20,12 @@ describe('ChatService', () => {
     updateLastMessage: jest.Mock;
     getUserRooms: jest.Mock;
     getUserRoomIds: jest.Mock;
+    findGroupsOf: jest.Mock;
+    addAdmin: jest.Mock;
+    removeAdmin: jest.Mock;
+    removeParticipant: jest.Mock;
   };
+  let usersRepository: { findById: jest.Mock };
   let messagesRepository: {
     findByClientMessageId: jest.Mock;
     create: jest.Mock;
@@ -29,6 +34,7 @@ describe('ChatService', () => {
     findOne: jest.Mock;
     getRoomMessages: jest.Mock;
     fetchStatusesByClientIds: jest.Mock;
+    replaceNumberInSystemMessages: jest.Mock;
   };
 
   const mockRoom = {
@@ -56,7 +62,12 @@ describe('ChatService', () => {
       updateLastMessage: jest.fn(),
       getUserRooms: jest.fn(),
       getUserRoomIds: jest.fn().mockResolvedValue([]),
+      findGroupsOf: jest.fn().mockResolvedValue([]),
+      addAdmin: jest.fn(),
+      removeAdmin: jest.fn(),
+      removeParticipant: jest.fn(),
     };
+    usersRepository = { findById: jest.fn() };
     messagesRepository = {
       findByClientMessageId: jest.fn().mockResolvedValue(null),
       create: jest.fn().mockResolvedValue(mockMessage),
@@ -65,6 +76,7 @@ describe('ChatService', () => {
       findOne: jest.fn(),
       getRoomMessages: jest.fn().mockResolvedValue([]),
       fetchStatusesByClientIds: jest.fn().mockResolvedValue([]),
+      replaceNumberInSystemMessages: jest.fn(),
     };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -72,7 +84,7 @@ describe('ChatService', () => {
         ChatService,
         { provide: ChatRoomsRepository, useValue: chatRoomsRepository },
         { provide: MessagesRepository, useValue: messagesRepository },
-        { provide: UsersRepository, useValue: { findById: jest.fn() } },
+        { provide: UsersRepository, useValue: usersRepository },
       ],
     }).compile();
 
@@ -218,6 +230,76 @@ describe('ChatService', () => {
       );
     });
   });
+
+  describe('removeDeletedUser (account deletion)', () => {
+    const oldNumber = '+966501234567';
+    const deletedId = new Types.ObjectId();
+    const goneId = new Types.ObjectId();
+    const nextId = new Types.ObjectId();
+    const group = (admins: string[], participants: Types.ObjectId[]) => ({
+      _id: new Types.ObjectId(),
+      type: 'GROUP',
+      admins,
+      participants,
+    });
+    const systemMessages = () =>
+      (messagesRepository.create.mock.calls as [{ content: string }][]).map(
+        ([message]) => message.content,
+      );
+
+    it('promotes the next member who still has an account when the last admin goes', async () => {
+      const room = group([oldNumber], [deletedId, goneId, nextId]);
+      chatRoomsRepository.findGroupsOf.mockResolvedValue([room]);
+      usersRepository.findById.mockImplementation((id: string) =>
+        Promise.resolve(
+          id === nextId.toString() ? { phoneNumber: '+966500000002' } : null,
+        ),
+      );
+
+      await service.removeDeletedUser(deletedId.toString(), oldNumber);
+
+      const roomId = room._id.toString();
+      expect(chatRoomsRepository.addAdmin).toHaveBeenCalledWith(
+        roomId,
+        '+966500000002',
+      );
+      expect(chatRoomsRepository.removeAdmin).toHaveBeenCalledWith(
+        roomId,
+        oldNumber,
+      );
+      expect(chatRoomsRepository.removeParticipant).toHaveBeenCalledWith(
+        roomId,
+        deletedId,
+      );
+      expect(systemMessages()).toEqual([
+        '+966500000002 is now an admin (Deleted account left the group)',
+      ]);
+    });
+
+    it('promotes nobody while another admin is left, and never writes the old number', async () => {
+      chatRoomsRepository.findGroupsOf.mockResolvedValue([
+        group([oldNumber, '+966500000002'], [deletedId, nextId]),
+      ]);
+
+      await service.removeDeletedUser(deletedId.toString(), oldNumber);
+
+      expect(chatRoomsRepository.addAdmin).not.toHaveBeenCalled();
+      expect(systemMessages()).toEqual(['Deleted account left the group']);
+      expect(
+        messagesRepository.replaceNumberInSystemMessages,
+      ).toHaveBeenCalledWith(oldNumber, 'Deleted account');
+    });
+
+    it('replaces the number in system messages even when the user is in no group', async () => {
+      await service.removeDeletedUser(deletedId.toString(), oldNumber);
+
+      expect(messagesRepository.create).not.toHaveBeenCalled();
+      expect(
+        messagesRepository.replaceNumberInSystemMessages,
+      ).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('room access (getRoomMessages, syncStatuses)', () => {
     const roomId = mockRoom._id.toHexString();
     const userId = mockRoom.participants[1].toHexString();

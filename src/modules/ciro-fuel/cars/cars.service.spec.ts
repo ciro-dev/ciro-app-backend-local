@@ -36,6 +36,7 @@ describe('CarsService', () => {
   let carsRepository: {
     create: jest.Mock;
     findPageByOwnerId: jest.Mock;
+    findIdsByOwnerId: jest.Mock;
     findPageByDriverId: jest.Mock;
     findById: jest.Mock;
     findActiveByNfcId: jest.Mock;
@@ -102,6 +103,7 @@ describe('CarsService', () => {
     carsRepository = {
       create: jest.fn(),
       findPageByOwnerId: jest.fn(),
+      findIdsByOwnerId: jest.fn().mockResolvedValue([]),
       findPageByDriverId: jest.fn(),
       findById: jest.fn(),
       findActiveByNfcId: jest.fn(),
@@ -698,6 +700,30 @@ describe('CarsService', () => {
         Date,
       ];
       expect(notIdleSince.getTime()).toBeLessThan(Date.now());
+    });
+
+    it('removeAllOwned removes every car except one with an open session', async () => {
+      const busyId = '507f1f77bcf86cd799439099';
+      carsRepository.findIdsByOwnerId.mockResolvedValue([busyId, carId]);
+      carsRepository.findById.mockResolvedValue(car);
+      carsRepository.removeOwned.mockResolvedValue(car);
+      carsRepository.hasOpenSession.mockImplementation((id: string) =>
+        Promise.resolve(id === busyId),
+      );
+
+      await expect(service.removeAllOwned(ownerId)).resolves.toEqual({
+        left: 1,
+      });
+      expect(carsRepository.removeOwned).toHaveBeenCalledTimes(1);
+      expect(carsRepository.removeOwned).toHaveBeenCalledWith(
+        carId,
+        ownerId,
+        session,
+      );
+      expect(carOwnershipsService.removeCarDependents).toHaveBeenCalledWith(
+        carId,
+        session,
+      );
     });
   });
 

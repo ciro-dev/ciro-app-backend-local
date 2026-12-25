@@ -13,6 +13,7 @@ import type { ClientSession } from 'mongoose';
 import { of, throwError } from 'rxjs';
 import { OpsAlertService } from '../../common/ops-alert/ops-alert.service';
 import { WalletTopUpHandler } from '../ciro-fuel/ciro-fuel-payment/wallet-top-up.handler';
+import type { UsersRepository } from '../users/users.repository';
 import { UsersService } from '../users/users.service';
 import { AccountFrozenError } from '../wallet/ledger.errors';
 import { EntryType } from '../wallet/schemas/ledger-entry.schema';
@@ -974,6 +975,54 @@ describe('PaymentsService', () => {
             'its handler refused it: ACCOUNT_FROZEN: frozen',
           ) as string,
         }),
+      );
+    });
+
+    describe('of a user who deleted their account', () => {
+      const settle = async (payment: object) => {
+        payments.findByOrderId.mockResolvedValue(payment);
+        const registry = new PaymentHandlerRegistry();
+        registry.register(handler as PaymentHandler);
+        const users = { isDeleted: jest.fn().mockResolvedValue(true) };
+        const withUsers = new PaymentsService(
+          payments as unknown as PaymentsRepository,
+          registry,
+          {
+            ...selector,
+            ledgerAccountOf: jest.fn().mockReturnValue('gateway_clearing'),
+          } as unknown as PaymentProviderSelector,
+          edfaPay as unknown as EdfaPayProvider,
+          wallet as unknown as WalletService,
+          alerts as unknown as OpsAlertService,
+          DEFAULT_PAYMENTS_CONFIG,
+          users as unknown as UsersRepository,
+        );
+        const settled = await withUsers.retrySettlement(asPayment(payment));
+        expect(users.isDeleted).toHaveBeenCalledWith(ownerId, session);
+        return settled;
+      };
+
+      it.each([
+        ['edfapay', "Refund it in full in the provider's dashboard"],
+        ['apple', 'Only Apple can refund this purchase'],
+      ])(
+        'sends an %s payment to review with how to refund it, and credits nothing',
+        async (name, advice) => {
+          await expect(
+            settle({ ...basePayment, provider: name }),
+          ).resolves.toMatchObject({ status: PaymentStatus.NEEDS_REVIEW });
+
+          expect(handler.onPaid).not.toHaveBeenCalled();
+          expect(payments.markCompleted).not.toHaveBeenCalled();
+          expect(payments.markNeedsReview).toHaveBeenCalledWith(
+            paymentId,
+            OPEN,
+            expect.objectContaining({
+              reason: 'handler_failed',
+              note: expect.stringContaining(advice) as string,
+            }),
+          );
+        },
       );
     });
 

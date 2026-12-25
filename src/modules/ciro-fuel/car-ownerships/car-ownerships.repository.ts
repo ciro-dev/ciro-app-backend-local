@@ -220,6 +220,31 @@ export class CarOwnershipsRepository {
     );
   }
 
+  /**
+   * Deletes the user's ownerships of other people's cars. The one of a car
+   * they still own as main owner stays: it goes with the car.
+   */
+  async deleteCoOwnerships(userId: string): Promise<void> {
+    const owner = new Types.ObjectId(userId);
+    const own = await this.carsModel
+      .find({ owner, deletedAt: null }, { _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    await this.carOwnershipsModel.deleteMany({
+      owner,
+      car: { $nin: own.map(({ _id }) => _id) },
+    });
+  }
+
+  /** Deletes unanswered driver invitations the user sent or received. */
+  async deleteOpenInvitationsOfUser(userId: string): Promise<void> {
+    const id = new Types.ObjectId(userId);
+    await this.driverInvitationsModel.deleteMany({
+      $or: [{ owner: id }, { driver: id }],
+      status: DriverInvitationStatus.SENT,
+    });
+  }
+
   /** Index: `{ owner: 1, createdAt: -1, _id: -1 }`. */
   findPageByOwnerId(
     ownerId: string,

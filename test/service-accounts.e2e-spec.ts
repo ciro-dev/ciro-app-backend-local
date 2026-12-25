@@ -239,6 +239,8 @@ describe('Ledger accounts per service (e2e)', () => {
       translation_revenue: 0,
       fuel_migration: 0,
       apple_clearing: 0,
+      wallet_refund_holding: 0,
+      bank_payouts: 0,
     });
     // Double entry: every halala is somewhere.
     const all = await accounts.find({}).lean();

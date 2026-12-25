@@ -20,6 +20,7 @@ import { UpdatePrivacyDto } from './dto/update-privacy.dto';
 import { UpdateNotificationSettingsDto } from './dto/update-notification-settings.dto';
 import { AVATAR_PUBLIC_PREFIX, removeAvatarFile } from './avatar-storage';
 import { ciroIdChangeTooSoon, ciroIdTaken } from './ciro-id-errors';
+import { generateCiroId } from './ciro-id.util';
 import { profileCodeFor, profileLinkFor } from '../app-links/app-links.util';
 import { TRANSLATION_SERVICE } from '../subscriptions/subscription-services';
 import {
@@ -36,7 +37,7 @@ import {
 } from './settings/user-settings.reader';
 
 /** The name `AuthService.verifyOtp` gives a new account. */
-const DEFAULT_USER_NAME = 'New User';
+export const DEFAULT_USER_NAME = 'Ciro User';
 
 /** What every new account gets, once: 60 minutes of translation. */
 const WELCOME_TRANSLATION_SECONDS = 3600;
@@ -45,22 +46,21 @@ const WELCOME_TRANSLATION_SECONDS = 3600;
 const CIRO_ID_CHANGE_INTERVAL_MS = 15 * 24 * 60 * 60 * 1000;
 
 /**
- * Profile completion for the app's progress bar: 20% each for a chosen
- * name, an avatar, a bio, a ciroId and an email. Identity verification
- * and a bank account will join these once those modules exist.
+ * Profile completion for the app's progress bar: 25% each for a chosen
+ * name, an avatar, a bio and an email. Not the ciroId: every account gets
+ * one when it is created. Identity verification and a bank account will
+ * join these once those modules exist.
  */
 export function profileCompletionPercentage(profile: {
   name?: string;
   avatarUrl?: string;
   bio?: string;
-  ciroId?: string;
   email?: string;
 }): number {
   const steps = [
     !!profile.name?.trim() && profile.name.trim() !== DEFAULT_USER_NAME,
     !!profile.avatarUrl,
     !!profile.bio?.trim(),
-    !!profile.ciroId,
     !!profile.email,
   ];
   return Math.round((steps.filter(Boolean).length / steps.length) * 100);
@@ -74,6 +74,7 @@ export function profileCompletionPercentage(profile: {
 function withComputedFields<
   T extends Parameters<typeof profileCompletionPercentage>[0] & {
     _id: Types.ObjectId;
+    ciroId?: string;
   },
 >(profile: T): T & { completionPercentage: number; profileLink?: string } {
   return {
@@ -101,7 +102,10 @@ export class UsersService {
     @Optional() private readonly settingsReader?: UserSettingsReader,
   ) {}
 
-  /** Creates an account, with its free translation minutes (Task 9). */
+  /**
+   * Creates an account, with a generated `ciroId` and its free translation
+   * minutes (Task 9).
+   */
   async create(createData: Partial<User>): Promise<UserDocument> {
     try {
       const existingUser = await this.usersRepository.findByPhoneNumber(
@@ -120,6 +124,7 @@ export class UsersService {
 
       return await this.usersRepository.createWith(
         {
+          ciroId: await this.newCiroId(createData.name ?? ''),
           ...createData,
           ...(hashedPassword && { password: hashedPassword }),
         },
@@ -139,6 +144,15 @@ export class UsersService {
       if (error instanceof ConflictException) throw error;
       throw new InternalServerErrorException('Error creating user');
     }
+  }
+
+  /** A generated `ciroId` that no user has. The user can change it later. */
+  private async newCiroId(name: string): Promise<string> {
+    let ciroId = generateCiroId(name);
+    while (await this.usersRepository.findByCiroId(ciroId)) {
+      ciroId = generateCiroId(name);
+    }
+    return ciroId;
   }
 
   async findByPhoneNumber(phoneNumber: string): Promise<UserDocument | null> {
@@ -227,7 +241,7 @@ export class UsersService {
 
   /**
    * `PUT /users/me/ciro-id`: at most one change per 15 days. The first change
-   * is allowed at once (also from a backfilled ciroId). Sending the current
+   * is allowed at once (also from a generated ciroId). Sending the current
    * ciroId changes nothing and does not start the 15 days. 409
    * `CIRO_ID_CHANGE_TOO_SOON` or `CIRO_ID_TAKEN`, 404 if the account no
    * longer exists.

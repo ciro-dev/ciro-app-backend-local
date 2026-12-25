@@ -1,4 +1,5 @@
-import { Model } from 'mongoose';
+import { Model, Types } from 'mongoose';
+import { ACTIVE_PAYMENT_VERIFICATION_STATUSES } from '../payment-verifications/consts/payment-verification.constants';
 import { CiroFuelTransactionsRepository } from './ciro-fuel-transactions.repository';
 import { TransactionStatus } from './enum/transaction-status.enum';
 import { PaymentFailureReason } from './enum/payment-failure-reason.enum';
@@ -169,5 +170,96 @@ describe('CiroFuelTransactionsRepository', () => {
       },
       $inc: { paymentAttempt: 1 },
     });
+  });
+
+  describe('what a user has open', () => {
+    const userId = '507f1f77bcf86cd799439011';
+    const since = new Date('2026-01-01T00:00:00.000Z');
+    const party = {
+      $or: [
+        { driver: new Types.ObjectId(userId) },
+        { carOwnerIdSnapshot: userId },
+      ],
+    };
+    let transactions: { exists: jest.Mock; countDocuments: jest.Mock };
+    let verifications: { exists: jest.Mock; find: jest.Mock };
+    let repository: CiroFuelTransactionsRepository;
+
+    const accepted = (count: number) =>
+      verifications.find.mockReturnValue({
+        lean: () => ({
+          exec: () =>
+            Promise.resolve(
+              Array.from({ length: count }, () => ({
+                _id: new Types.ObjectId(),
+              })),
+            ),
+        }),
+      });
+
+    beforeEach(() => {
+      transactions = {
+        exists: jest.fn().mockResolvedValue(null),
+        countDocuments: jest.fn().mockResolvedValue(0),
+      };
+      verifications = {
+        exists: jest.fn().mockResolvedValue(null),
+        find: jest.fn(),
+      };
+      accepted(0);
+      repository = new CiroFuelTransactionsRepository(
+        transactions as unknown as Model<CiroFuelTransactionDocument>,
+        verifications as unknown as Model<PaymentVerificationDocument>,
+      );
+    });
+
+    it('finds an open session as driver or as owner', async () => {
+      await expect(repository.hasOpenSession(userId, since)).resolves.toBe(
+        false,
+      );
+      expect(verifications.exists).toHaveBeenCalledWith({
+        ...party,
+        status: { $in: ACTIVE_PAYMENT_VERIFICATION_STATUSES },
+        updatedAt: { $gte: since },
+      });
+
+      verifications.exists.mockResolvedValue({ _id: 'session' });
+      await expect(repository.hasOpenSession(userId, since)).resolves.toBe(
+        true,
+      );
+    });
+
+    it('finds a payment that waits or is being paid', async () => {
+      transactions.exists.mockResolvedValue({ _id: transactionId });
+
+      await expect(repository.hasOpenPayment(userId, since)).resolves.toBe(
+        true,
+      );
+      expect(transactions.exists).toHaveBeenCalledWith({
+        $or: [
+          { owner: new Types.ObjectId(userId) },
+          { driver: new Types.ObjectId(userId) },
+        ],
+        status: {
+          $in: [TransactionStatus.PENDING, TransactionStatus.PROCESSING],
+        },
+      });
+    });
+
+    it.each([
+      [2, 1, true],
+      [2, 2, false],
+      [0, 0, false],
+    ])(
+      'with %i accepted sessions and %i transactions made, answers %s',
+      async (sessions, made, expected) => {
+        accepted(sessions);
+        transactions.countDocuments.mockResolvedValue(made);
+
+        await expect(repository.hasOpenPayment(userId, since)).resolves.toBe(
+          expected,
+        );
+      },
+    );
   });
 });

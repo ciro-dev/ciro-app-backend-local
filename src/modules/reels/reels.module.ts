@@ -90,5 +90,7 @@ import {
     StubModerationProvider,
     SightengineModerationProvider,
   ],
+  // Account deletion removes a user's reels and engagement.
+  exports: [ReelsDbRepository],
 })
 export class ReelsModule {}

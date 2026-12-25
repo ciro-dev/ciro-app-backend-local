@@ -1,4 +1,9 @@
-import { ConflictException, Injectable, OnModuleInit } from '@nestjs/common';
+import {
+  ConflictException,
+  Injectable,
+  OnModuleInit,
+  Optional,
+} from '@nestjs/common';
 import type { ClientSession, Types } from 'mongoose';
 import {
   PaymentHandler,
@@ -13,8 +18,10 @@ import {
 } from '../../wallet/ledger.errors';
 import { EntryType } from '../../wallet/schemas/ledger-entry.schema';
 import { WalletService } from '../../wallet/wallet.service';
+import { WALLET_TOP_UP_PURPOSE } from './wallet-refund.constants';
+import { WalletRefundsService } from './wallet-refunds.service';
 
-export const WALLET_TOP_UP_PURPOSE = 'wallet_top_up';
+export { WALLET_TOP_UP_PURPOSE };
 
 /** The wallet's own words for a frozen wallet (see wallet-dev.controller). */
 const FROZEN_MESSAGE =
@@ -37,6 +44,9 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
   constructor(
     private readonly registry: PaymentHandlerRegistry,
     private readonly wallet: WalletService,
+    // Optional for test setups built by hand: without it every refund is
+    // taken from the wallet, as before wallet refund requests existed.
+    @Optional() private readonly refunds?: WalletRefundsService,
   ) {}
 
   onModuleInit(): void {
@@ -95,6 +105,10 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
    * Takes a refund made in EdfaPay's dashboard back out of the wallet, to
    * the account the money arrived in. 409 when the wallet holds less, or is
    * frozen.
+   *
+   * When the user asked for their whole balance back, the money of this
+   * top-up waits in the holding account, so it is taken from there, and the
+   * request's line is settled.
    */
   async onRefunded(
     payment: PaymentDocument,
@@ -103,13 +117,18 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
     session: ClientSession,
     fundsAccountId: Types.ObjectId,
   ): Promise<void> {
-    const userWallet = await this.wallet.findUserWallet(payment.user, session);
-    if (!userWallet) throw insufficientBalance();
+    const fromAccountId =
+      (await this.refunds?.claimCardRefund(
+        payment._id,
+        amountHalalas,
+        session,
+      )) ?? (await this.wallet.findUserWallet(payment.user, session))?._id;
+    if (!fromAccountId) throw insufficientBalance();
     try {
       await this.wallet.transfer(
         {
           type: EntryType.TOP_UP_REFUND,
-          fromAccountId: userWallet._id,
+          fromAccountId,
           toAccountId: fundsAccountId,
           amountHalalas,
           idempotencyKey: `top-up-refund:${payment._id}:${refundKey}`,
@@ -124,6 +143,11 @@ export class WalletTopUpHandler implements PaymentHandler, OnModuleInit {
       if (error instanceof AccountFrozenError) throw frozenWallet();
       throw error;
     }
+  }
+
+  /** The refund may have been the last one of a wallet refund request. */
+  async afterRefunded(payment: PaymentDocument): Promise<void> {
+    await this.refunds?.notifyCompleted({ paymentId: payment._id });
   }
 }
 

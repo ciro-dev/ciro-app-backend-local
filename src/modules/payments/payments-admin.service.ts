@@ -3,8 +3,11 @@ import {
   HttpException,
   Injectable,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
+import { UsersRepository } from '../users/users.repository';
 import { WalletService } from '../wallet/wallet.service';
+import { deletedAccountRefusal } from './deleted-account';
 import {
   NOT_CREDITED_STATUSES,
   PaymentStatus,
@@ -38,6 +41,8 @@ export class PaymentsAdminService {
     private readonly handlers: PaymentHandlerRegistry,
     private readonly wallet: WalletService,
     private readonly refunds: PaymentRefundsService,
+    // Optional for test setups built by hand, as in PaymentsService.
+    @Optional() private readonly users?: UsersRepository,
   ) {}
 
   list(
@@ -85,6 +90,9 @@ export class PaymentsAdminService {
         const current = await this.payments.findById(paymentId, session);
         if (!current || !COMPLETABLE_STATUSES.includes(current.status)) {
           throw new PaymentChangedMeanwhileError();
+        }
+        if (await this.users?.isDeleted(String(current.user), session)) {
+          throw deletedAccountRefusal(current);
         }
         await handler.onPaid(current, session, fundsAccountId);
         const completed = await this.payments.completeByHand(

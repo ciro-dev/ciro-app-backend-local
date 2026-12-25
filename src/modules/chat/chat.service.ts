@@ -16,6 +16,7 @@ import {
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { MessagesRepository } from './messages.repository';
 import { UsersRepository } from '../users/users.repository';
+import { DELETED_USER_NAME } from '../users/deleted-user';
 
 @Injectable()
 export class ChatService {
@@ -443,6 +444,54 @@ export class ChatService {
     }
 
     return { message: 'You have left the group.', newAdmin };
+  }
+
+  /**
+   * For a deleted account: takes the user out of every group and replaces
+   * their number in system messages. Their own messages stay and show the
+   * anonymized user as the sender; private rooms stay too. Safe to repeat.
+   *
+   * [phoneNumber] is the number they had: groups list their admins by number,
+   * and the user document no longer holds it.
+   */
+  async removeDeletedUser(userId: string, phoneNumber: string): Promise<void> {
+    for (const room of await this.chatRoomsRepository.findGroupsOf(userId)) {
+      const roomId = room._id.toString();
+      const others = room.participants.filter((p) => p.toString() !== userId);
+      const isLastAdmin =
+        room.admins.includes(phoneNumber) && room.admins.length === 1;
+      const newAdmin = isLastAdmin ? await this.firstPhoneNumber(others) : null;
+
+      if (newAdmin) await this.chatRoomsRepository.addAdmin(roomId, newAdmin);
+      await this.chatRoomsRepository.removeAdmin(roomId, phoneNumber);
+      await this.chatRoomsRepository.removeParticipant(
+        roomId,
+        new Types.ObjectId(userId),
+      );
+      if (others.length > 0) {
+        await this.saveSystemMessage(
+          roomId,
+          newAdmin
+            ? `${newAdmin} is now an admin (${DELETED_USER_NAME} left the group)`
+            : `${DELETED_USER_NAME} left the group`,
+        );
+      }
+    }
+    await this.messagesRepository.replaceNumberInSystemMessages(
+      phoneNumber,
+      DELETED_USER_NAME,
+    );
+  }
+
+  /** The number of the first of [userIds] who still has an account. */
+  private async firstPhoneNumber(
+    userIds: Types.ObjectId[],
+  ): Promise<string | null> {
+    for (const id of userIds) {
+      const user = await this.usersRepository.findById(id.toString());
+      if (user) return user.phoneNumber;
+    }
+    return null;
   }
 
   /** Admin-only: update group name and/or avatarUrl. */

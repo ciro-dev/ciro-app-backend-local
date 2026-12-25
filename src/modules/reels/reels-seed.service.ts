@@ -1,7 +1,6 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
-import { generateCiroId } from '../users/ciro-id.util';
 import { User, UserDocument } from '../users/schemas/user.schema';
 import { Reel, ReelDocument, ReelStatus } from './schemas/reel.schema';
 import { ReelLike, ReelLikeDocument } from './schemas/reel-like.schema';
@@ -87,7 +86,6 @@ export class ReelsSeedService implements OnModuleInit {
   ) {}
 
   async onModuleInit(): Promise<void> {
-    await this.backfillCiroIds();
     await this.backfillStatus();
 
     const existingReels = await this.reelModel.countDocuments().exec();
@@ -115,28 +113,6 @@ export class ReelsSeedService implements OnModuleInit {
     if (result.modifiedCount > 0) {
       this.logger.log(
         `Backfilled status=published for ${result.modifiedCount} pre-v3 reel(s)`,
-      );
-    }
-  }
-
-  /** Real (non-seeded) users start without a `ciroId` — backfill so they can be @mentioned/searched. */
-  private async backfillCiroIds(): Promise<void> {
-    const withoutCiroId = await this.userModel
-      .find({ ciroId: { $exists: false } })
-      .select('_id name')
-      .exec();
-    for (const user of withoutCiroId) {
-      let candidate = generateCiroId(user.name);
-      while (await this.userModel.exists({ ciroId: candidate })) {
-        candidate = generateCiroId(user.name);
-      }
-      user.ciroId = candidate;
-
-      await user.save();
-    }
-    if (withoutCiroId.length > 0) {
-      this.logger.log(
-        `Backfilled ciroId for ${withoutCiroId.length} existing user(s)`,
       );
     }
   }

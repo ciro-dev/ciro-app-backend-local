@@ -1,6 +1,7 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import { UsersRepository } from '../users/users.repository';
 import {
   AuthSession,
   AuthSessionDocument,
@@ -19,6 +20,8 @@ export class AuthSessionsRepository implements OnModuleInit {
   constructor(
     @InjectModel(AuthSession.name)
     private readonly model: Model<AuthSessionDocument>,
+    // Optional for older test setups: without it no user counts as deleted.
+    @Optional() private readonly users?: UsersRepository,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -262,5 +265,14 @@ export class AuthSessionsRepository implements OnModuleInit {
   async isActive(id: string): Promise<boolean> {
     const doc = await this.findById(id);
     return doc?.status === 'active';
+  }
+
+  /**
+   * Whether the user deleted their account. For access tokens from before
+   * sessions existed: they name no session, so no revoked session stops them.
+   */
+  async isUserDeleted(userId: string): Promise<boolean> {
+    if (!this.users || !Types.ObjectId.isValid(userId)) return false;
+    return this.users.isDeleted(userId);
   }
 }

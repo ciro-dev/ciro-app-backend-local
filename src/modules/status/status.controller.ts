@@ -26,8 +26,7 @@ import { CreateStatusDto } from './dto/create-status.dto';
 import { ReactStatusDto } from './dto/react-status.dto';
 import { ReplyStatusDto } from './dto/reply-status.dto';
 import type { AuthedRequest } from '../../common/types/authed-request';
-
-const STATUS_UPLOAD_DIR = './uploads/status';
+import { STATUS_UPLOAD_DIR } from './status-media';
 
 @UseGuards(JwtAuthGuard)
 @Controller('status')

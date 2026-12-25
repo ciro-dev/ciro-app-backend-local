@@ -87,6 +87,15 @@ export class CarsRepository {
     );
   }
 
+  /** Ids of all the owner's cars that are not deleted. */
+  async findIdsByOwnerId(ownerId: string): Promise<string[]> {
+    const cars = await this.carsModel
+      .find({ owner: new Types.ObjectId(ownerId), deletedAt: null }, { _id: 1 })
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    return cars.map(({ _id }) => _id.toString());
+  }
+
   /** Index: `{ drivers: 1, createdAt: -1, _id: -1 }` (multikey). */
   findPageByDriverId(
     driverId: string,

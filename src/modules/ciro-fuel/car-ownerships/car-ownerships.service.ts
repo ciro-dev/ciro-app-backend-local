@@ -156,6 +156,20 @@ export class CarOwnershipsService {
   }
 
   /**
+   * For a deleted account: removes what ties the user to other people's
+   * cars. They stop driving and co-owning them, their open invitations are
+   * deleted and their open transfers are cancelled. Their own cars are
+   * removed by `CarsService.removeAllOwned`. Safe to repeat.
+   */
+  async removeUserLinks(userId: string): Promise<void> {
+    // Open offers first, so none can be accepted after the rest is removed.
+    await this.transferRequestsRepository.cancelPendingOfUser(userId);
+    await this.carOwnershipsRepository.deleteOpenInvitationsOfUser(userId);
+    await this.transferRequestsRepository.removeDriverEverywhere(userId);
+    await this.carOwnershipsRepository.deleteCoOwnerships(userId);
+  }
+
+  /**
    * The main owner's record only moves by transfer, and a car keeps at least
    * one ownership. Deleting the car removes them all.
    */

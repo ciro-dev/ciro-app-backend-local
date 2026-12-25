@@ -2,6 +2,7 @@ import { ConflictException, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import { OpsAlertService } from '../../common/ops-alert/ops-alert.service';
+import type { UsersRepository } from '../users/users.repository';
 import { WalletService } from '../wallet/wallet.service';
 import { PaymentStatus } from './enums/payment-status.enum';
 import {
@@ -416,6 +417,31 @@ describe('PaymentsAdminService', () => {
         message: 'The wallet is frozen',
         error: 'ACCOUNT_FROZEN',
       });
+      expect(payments.completeByHand).not.toHaveBeenCalled();
+    });
+
+    it('answers 409 ACCOUNT_DELETED, and credits nothing, when the user deleted their account', async () => {
+      withPayment({ status: PaymentStatus.NEEDS_REVIEW });
+      const users = { isDeleted: jest.fn().mockResolvedValue(true) };
+      const withUsers = new PaymentsAdminService(
+        payments as unknown as PaymentsRepository,
+        registry,
+        wallet as unknown as WalletService,
+        {
+          fundsAccount: jest.fn().mockResolvedValue(fundsAccountId),
+        } as unknown as PaymentRefundsService,
+        users as unknown as UsersRepository,
+      );
+
+      const error = await withUsers
+        .complete(paymentId, 'checked')
+        .catch((e: unknown) => e);
+
+      expect((error as ConflictException).getResponse()).toMatchObject({
+        error: 'ACCOUNT_DELETED',
+      });
+      expect(users.isDeleted).toHaveBeenCalledWith(base.user, session);
+      expect(handler.onPaid).not.toHaveBeenCalled();
       expect(payments.completeByHand).not.toHaveBeenCalled();
     });
 

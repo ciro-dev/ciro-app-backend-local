@@ -152,6 +152,34 @@ export class CarTransferRequestsRepository {
     );
   }
 
+  /** For a deleted account: cancels the open transfers it is a side of. */
+  async cancelPendingOfUser(userId: string): Promise<void> {
+    await this.transferRequestsModel.updateMany(
+      {
+        $or: [partyFilter('fromOwner', userId), partyFilter('toOwner', userId)],
+        status: CarTransferStatus.PENDING,
+      },
+      { $set: { status: CarTransferStatus.CANCELLED } },
+    );
+  }
+
+  /**
+   * For a deleted account: takes the user off the drivers of every car and
+   * off every owner's driver list, and deletes their own driver list.
+   */
+  async removeDriverEverywhere(userId: string): Promise<void> {
+    const id = new Types.ObjectId(userId);
+    await this.carsModel.updateMany(
+      { drivers: id },
+      { $pull: { drivers: id } },
+    );
+    await this.ownerDriversModel.updateMany(
+      { drivers: id },
+      { $pull: { drivers: id } },
+    );
+    await this.ownerDriversModel.deleteOne({ owner: id });
+  }
+
   /**
    * Sets `Car.owner` to `toOwnerId`, only if it is still `fromOwnerId`, so a
    * stale request or a concurrent transfer cannot win. With `keepDrivers` the

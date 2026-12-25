@@ -94,7 +94,10 @@ describe('UsersService', () => {
     it('gives a new account 60 minutes of translation, in its transaction', async () => {
       await expect(service.create(account)).resolves.toBe(user);
       expect(usersRepository.createWith).toHaveBeenCalledWith(
-        account,
+        {
+          ...account,
+          ciroId: expect.stringMatching(/^sara_[a-z0-9]{5}$/) as string,
+        },
         expect.any(Function),
       );
       expect(subscriptions.grant.mock.calls).toEqual([
@@ -109,6 +112,22 @@ describe('UsersService', () => {
           session,
         ],
       ]);
+    });
+
+    it('generates another ciroId when the first one is taken', async () => {
+      const findByCiroId = jest.mocked(usersRepository.findByCiroId!);
+      findByCiroId.mockResolvedValueOnce({
+        _id: new Types.ObjectId(),
+      } as never);
+
+      await service.create(account);
+
+      const tried = findByCiroId.mock.calls.map(([ciroId]) => ciroId);
+      expect(tried).toHaveLength(2);
+      expect(usersRepository.createWith).toHaveBeenCalledWith(
+        { ...account, ciroId: tried[1] },
+        expect.any(Function),
+      );
     });
 
     it('creates no account when the minutes cannot be given', async () => {
@@ -163,7 +182,7 @@ describe('UsersService', () => {
 
       await expect(service.getMe(userId)).resolves.toEqual({
         ...profile,
-        completionPercentage: 20,
+        completionPercentage: 25,
         subscription: NO_BALANCE,
       });
       expect(usersRepository.findProfileById).toHaveBeenCalledWith(userId);
@@ -254,7 +273,7 @@ describe('UsersService', () => {
       });
       expect(result).toEqual({
         ...updated,
-        completionPercentage: 20,
+        completionPercentage: 25,
         subscription: NO_BALANCE,
       });
     });
@@ -364,7 +383,7 @@ describe('UsersService', () => {
       await expect(service.changeCiroId(userId, 'Alice')).resolves.toEqual({
         _id: userId,
         ciroId: 'alice',
-        completionPercentage: 20,
+        completionPercentage: 0,
         profileLink: profileLinkFor(userId, 'alice'),
         subscription: NO_BALANCE,
       });
@@ -536,18 +555,17 @@ describe('UsersService', () => {
 
   describe('profileCompletionPercentage', () => {
     it('is 0 for a fresh OTP account', () => {
-      expect(profileCompletionPercentage({ name: 'New User' })).toBe(0);
+      expect(profileCompletionPercentage({ name: 'Ciro User' })).toBe(0);
     });
 
-    it('gives 20% per completed step', () => {
+    it('gives 25% per completed step', () => {
       expect(
         profileCompletionPercentage({
           name: 'Alice',
           avatarUrl: '/uploads/avatars/a.jpg',
           bio: '   ',
-          ciroId: 'alice',
         }),
-      ).toBe(60);
+      ).toBe(50);
     });
 
     it('is 100 when every step is done', () => {
@@ -556,7 +574,6 @@ describe('UsersService', () => {
           name: 'Alice',
           avatarUrl: 'https://cdn.example.com/a.jpg',
           bio: 'Hi',
-          ciroId: 'alice',
           email: 'a@example.com',
         }),
       ).toBe(100);

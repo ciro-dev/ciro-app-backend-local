@@ -114,8 +114,8 @@ export class User {
 
   // 021-reels-video-feed (v2): Reels profile fields on the shared user
   // identity (clarified — one identity for chat + Reels, not a separate
-  // profile entity). `unique: true` + `sparse: true` lets new accounts have
-  // no ciroId until they choose one or the reels seed backfills it.
+  // profile entity). `UsersService.create` generates one for every new
+  // account; `sparse: true` allows older accounts that have none.
   // Always lowercase: `lowercase` converts writes and query filters.
   @Prop({
     type: String,
@@ -129,7 +129,7 @@ export class User {
 
   // When the user last changed `ciroId` through `PUT /users/me/ciro-id`,
   // which allows one change per 15 days. Unset until the first change; a
-  // backfilled ciroId does not set it.
+  // generated ciroId does not set it.
   @Prop({ type: Date, required: false })
   ciroIdChangedAt?: Date;
 
@@ -215,6 +215,12 @@ export class User {
 
   @Prop({ type: [{ type: Types.ObjectId, ref: 'User' }], default: [] })
   defaultStatusAudience: Types.ObjectId[];
+
+  // Set when the user deleted their account. The document stays, without
+  // their personal data (`UsersRepository.anonymize`), and lookups treat the
+  // user as gone.
+  @Prop({ type: Date, required: false })
+  deletedAt?: Date;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);

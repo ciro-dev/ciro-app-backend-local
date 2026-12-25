@@ -1,6 +1,7 @@
 import {
   ConflictException,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import type { Types } from 'mongoose';
@@ -69,6 +70,8 @@ const REVERSED_BEFORE_CREDIT =
  */
 @Injectable()
 export class PaymentRefundsService {
+  private readonly logger = new Logger(PaymentRefundsService.name);
+
   constructor(
     private readonly payments: PaymentsRepository,
     private readonly handlers: PaymentHandlerRegistry,
@@ -125,7 +128,7 @@ export class PaymentRefundsService {
     }
     const onRefunded = handler.onRefunded.bind(handler);
     const fundsAccountId = await this.fundsAccount(payment);
-    return this.wallet.runInTransaction(async (session) => {
+    const refunded = await this.wallet.runInTransaction(async (session) => {
       const current = await this.payments.findById(paymentId, session);
       if (
         !current ||
@@ -157,6 +160,14 @@ export class PaymentRefundsService {
       if (!updated) throw new PaymentChangedMeanwhileError();
       return updated;
     });
+    try {
+      await handler.afterRefunded?.(refunded);
+    } catch (error) {
+      this.logger.error(
+        `The refund of payment ${paymentId} is recorded, but what follows it failed: ${(error as Error).message}`,
+      );
+    }
+    return refunded;
   }
 
   /**

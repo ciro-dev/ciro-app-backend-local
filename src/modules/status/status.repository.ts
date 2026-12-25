@@ -4,6 +4,7 @@ import { Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
 import { UsersRepository } from '../users/users.repository';
 import { Status, StatusDocument, StatusPrivacy } from './schemas/status.schema';
+import { removeStatusFile } from './status-media';
 
 @Injectable()
 export class StatusRepository extends BaseRepository<StatusDocument> {
@@ -128,6 +129,44 @@ export class StatusRepository extends BaseRepository<StatusDocument> {
           $push: { reactions: { userId: userObjectId, reaction, createdAt } },
         },
         { returnDocument: 'after' },
+      )
+      .exec();
+  }
+
+  /**
+   * For a deleted account: deletes the user's statuses with their files, and
+   * takes the user out of the views, reactions and audience of everyone
+   * else's. Safe to repeat.
+   */
+  async deleteAllOfUser(userId: string): Promise<void> {
+    const id = new Types.ObjectId(userId);
+    const own = await this.statusModel
+      .find({ authorId: id })
+      .select('mediaUrl')
+      .lean()
+      .exec();
+    for (const status of own) {
+      // The file first: once the status is gone, a retry could not find it.
+      await removeStatusFile(status.mediaUrl);
+      await this.statusModel.deleteOne({ _id: status._id }).exec();
+    }
+    await this.statusModel
+      .updateMany(
+        {
+          $or: [
+            { 'views.userId': id },
+            { 'reactions.userId': id },
+            { audience: id },
+          ],
+        },
+        {
+          $pull: {
+            views: { userId: id },
+            reactions: { userId: id },
+            audience: id,
+          },
+        },
+        { timestamps: false },
       )
       .exec();
   }

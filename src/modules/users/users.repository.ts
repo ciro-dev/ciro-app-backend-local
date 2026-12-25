@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { ClientSession, Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
+import { DELETED_USER_NAME, deletedPhoneNumber } from './deleted-user';
 import { User, UserDocument, UserRole } from './schemas/user.schema';
 import {
   Status,
@@ -55,12 +56,97 @@ export class UsersRepository extends BaseRepository<UserDocument> {
     return user;
   }
 
-  async findById(id: string): Promise<UserDocument | null> {
-    return this.userModel.findById(id).exec();
+  /** The user, or null when there is none or they deleted their account. */
+  async findById(
+    id: string,
+    session?: ClientSession,
+  ): Promise<UserDocument | null> {
+    return this.userModel
+      .findOne({ _id: id, deletedAt: null })
+      .session(session ?? null)
+      .exec();
   }
 
   async findByPhoneNumber(phoneNumber: string): Promise<UserDocument | null> {
-    return this.findOne({ phoneNumber });
+    return this.findOne({ phoneNumber, deletedAt: null });
+  }
+
+  /** Whether the user deleted their account. */
+  async isDeleted(id: string, session?: ClientSession): Promise<boolean> {
+    const deleted = await this.userModel
+      .exists({ _id: id, deletedAt: { $ne: null } })
+      .session(session ?? null)
+      .exec();
+    return deleted !== null;
+  }
+
+  /**
+   * Account deletion: replaces everything personal in the document and marks
+   * it deleted. Safe to repeat: the first `deletedAt` stays, and anything a
+   * late request wrote in between is removed again.
+   */
+  async anonymize(
+    id: string,
+    now: Date,
+    session?: ClientSession,
+  ): Promise<void> {
+    await this.userModel
+      .updateOne(
+        { _id: id },
+        {
+          $set: {
+            name: DELETED_USER_NAME,
+            phoneNumber: deletedPhoneNumber(id),
+            avatarUrl: '',
+            bio: '',
+            followersCount: 0,
+            followingCount: 0,
+            totalLikes: 0,
+            isPhoneVerified: false,
+            role: UserRole.USER,
+            isOnline: false,
+            isSharingLocation: false,
+            blockedUsers: [],
+            syncedContacts: [],
+            defaultStatusAudience: [],
+          },
+          $unset: {
+            ciroId: 1,
+            ciroIdChangedAt: 1,
+            email: 1,
+            password: 1,
+            fcmToken: 1,
+            refreshToken: 1,
+            location: 1,
+            locationUpdatedAt: 1,
+            privacy: 1,
+            notificationSettings: 1,
+            language: 1,
+          },
+          $min: { deletedAt: now },
+        },
+        { session },
+      )
+      .exec();
+  }
+
+  /** Removes the user from every other user's block and audience lists. */
+  async removeFromOthersLists(id: string): Promise<void> {
+    const userId = new Types.ObjectId(id);
+    await this.userModel
+      .updateMany(
+        { blockedUsers: userId },
+        { $pull: { blockedUsers: userId } },
+        { timestamps: false },
+      )
+      .exec();
+    await this.userModel
+      .updateMany(
+        { defaultStatusAudience: userId },
+        { $pull: { defaultStatusAudience: userId } },
+        { timestamps: false },
+      )
+      .exec();
   }
 
   /**
@@ -86,7 +172,7 @@ export class UsersRepository extends BaseRepository<UserDocument> {
    */
   async findProfileById(id: string) {
     return this.userModel
-      .findById(id)
+      .findOne({ _id: id, deletedAt: null })
       .select(OWN_PROFILE_PROJECTION)
       .lean()
       .exec();
@@ -229,7 +315,7 @@ export class UsersRepository extends BaseRepository<UserDocument> {
   }
 
   async exists(id: string): Promise<{ _id: Types.ObjectId } | null> {
-    return this.userModel.exists({ _id: id });
+    return this.userModel.exists({ _id: id, deletedAt: null });
   }
 
   /** The user's current role, for guards. `null` when there is no such user. */

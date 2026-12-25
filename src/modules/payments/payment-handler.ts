@@ -43,6 +43,12 @@ export interface PaymentHandler {
     fundsAccountId: Types.ObjectId,
   ): Promise<void>;
   /**
+   * Runs after the refund `onRefunded` took back is saved, for what must
+   * wait for that, such as a push. An error here is logged: the refund
+   * stays recorded.
+   */
+  afterRefunded?(payment: PaymentDocument): Promise<void>;
+  /**
    * Gives back what `onRefunded` took for the refund `refundKey`, when the
    * provider reversed that refund, such as Apple after a dispute. Runs in
    * the transaction that marks the refund reversed.

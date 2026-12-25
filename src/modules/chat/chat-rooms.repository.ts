@@ -2,7 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import { BaseRepository } from '../../common/repositories/base.repository';
-import { ChatRoom, ChatRoomDocument } from './schemas/chat-room.schema';
+import {
+  ChatRoom,
+  ChatRoomDocument,
+  ChatRoomType,
+} from './schemas/chat-room.schema';
 
 @Injectable()
 export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
@@ -70,6 +74,16 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
       .find({ participants: new Types.ObjectId(userId) })
       .select('_id')
       .lean()
+      .exec();
+  }
+
+  /** The groups [userId] is a member of. */
+  async findGroupsOf(userId: string): Promise<ChatRoomDocument[]> {
+    return this.chatRoomModel
+      .find({
+        type: ChatRoomType.GROUP,
+        participants: new Types.ObjectId(userId),
+      })
       .exec();
   }
 

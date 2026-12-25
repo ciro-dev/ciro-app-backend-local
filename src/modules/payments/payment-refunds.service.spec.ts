@@ -1,4 +1,4 @@
-import { ConflictException, NotFoundException } from '@nestjs/common';
+import { ConflictException, Logger, NotFoundException } from '@nestjs/common';
 import { Types } from 'mongoose';
 import type { ClientSession } from 'mongoose';
 import type { OpsAlertService } from '../../common/ops-alert/ops-alert.service';
@@ -61,6 +61,7 @@ describe('PaymentRefundsService', () => {
     onPaid: jest.Mock;
     onRefunded: jest.Mock;
     onRefundReversed?: jest.Mock;
+    afterRefunded?: jest.Mock;
   };
   let registry: PaymentHandlerRegistry;
   let wallet: { runInTransaction: jest.Mock; getSystemAccount: jest.Mock };
@@ -171,6 +172,55 @@ describe('PaymentRefundsService', () => {
       ).resolves.toBe(payment);
       expect(handler.onRefunded).not.toHaveBeenCalled();
       expect(payments.addRefund).not.toHaveBeenCalled();
+    });
+
+    describe('what follows the refund', () => {
+      const recorded = { ...base, status: PaymentStatus.REFUNDED };
+      const input = {
+        amountHalalas: 1500,
+        providerReference: 'refund-1',
+        reason: 'The customer asked',
+      };
+
+      beforeEach(() => {
+        withPayment({ status: PaymentStatus.COMPLETED, refunds: [] });
+        payments.addRefund.mockResolvedValue(recorded);
+      });
+
+      it('runs after the transaction, with the refunded payment', async () => {
+        const order: string[] = [];
+        wallet.runInTransaction.mockImplementation(
+          async (fn: (session: ClientSession) => Promise<unknown>) => {
+            const result = await fn(session);
+            order.push('committed');
+            return result;
+          },
+        );
+        handler.afterRefunded = jest.fn(() => {
+          order.push('afterRefunded');
+          return Promise.resolve();
+        });
+
+        await refunds.record(paymentId, input);
+
+        expect(order).toEqual(['committed', 'afterRefunded']);
+        expect(handler.afterRefunded).toHaveBeenCalledWith(recorded);
+      });
+
+      it('never fails the refund, which is already recorded', async () => {
+        const logged = jest
+          .spyOn(Logger.prototype, 'error')
+          .mockImplementation(() => undefined);
+        handler.afterRefunded = jest
+          .fn()
+          .mockRejectedValue(new Error('push failed'));
+
+        await expect(refunds.record(paymentId, input)).resolves.toBe(recorded);
+        expect(logged).toHaveBeenCalledWith(
+          expect.stringContaining('push failed'),
+        );
+        logged.mockRestore();
+      });
     });
   });
 

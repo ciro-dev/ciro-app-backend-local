@@ -37,6 +37,7 @@ import * as Joi from 'joi';
 import { CiroFuelPaymentModule } from './modules/ciro-fuel/ciro-fuel-payment/ciro-fuel-payment.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { ServiceProductsAdminModule } from './modules/subscriptions/admin/products-admin.module';
+import { AccountDeletionModule } from './modules/account-deletion/account-deletion.module';
 
 const DEV_MODULES = devModules();
 
@@ -261,6 +262,8 @@ const DEV_MODULES = devModules();
     FamilyModule,
     AllowanceModule,
     AllowanceRequestsModule,
+
+    AccountDeletionModule,
     ...DEV_MODULES,
   ],
   controllers: [AppController],

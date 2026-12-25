@@ -785,7 +785,9 @@ export class ReelsDbRepository implements ReelsRepository {
     if (!targetId) return null;
     if (excludeCreatorIds.includes(userId)) return null;
 
-    const user = await this.userModel.findById(targetId).exec();
+    const user = await this.userModel
+      .findOne({ _id: targetId, deletedAt: null })
+      .exec();
     if (!user) return null;
 
     const viewerObjectId = this.toObjectId(viewerId);
@@ -845,7 +847,9 @@ export class ReelsDbRepository implements ReelsRepository {
     const followeeId = this.toObjectId(userId);
     const followerId = this.toObjectId(viewerId);
     if (!followeeId || !followerId) return null;
-    const followee = await this.userModel.findById(followeeId).exec();
+    const followee = await this.userModel
+      .findOne({ _id: followeeId, deletedAt: null })
+      .exec();
     if (!followee) return null;
 
     const existing = await this.followModel
@@ -1199,6 +1203,8 @@ export class ReelsDbRepository implements ReelsRepository {
       .filter((id): id is Types.ObjectId => id !== null);
     const filter = {
       _id: { $nin: excludeIds },
+      // A deleted account is never found.
+      deletedAt: null,
       $or: [
         { ciroId: { $regex: escaped, $options: 'i' } },
         { name: { $regex: escaped, $options: 'i' } },
@@ -1406,14 +1412,7 @@ export class ReelsDbRepository implements ReelsRepository {
         .exec();
     }
 
-    await Promise.all([
-      this.likeModel.deleteMany({ videoId }).exec(),
-      this.saveModel.deleteMany({ videoId }).exec(),
-      this.viewModel.deleteMany({ videoId }).exec(),
-      this.shareModel.deleteMany({ videoId }).exec(),
-      this.commentModel.deleteMany({ videoId }).exec(),
-    ]);
-    await this.notificationEventModel.deleteMany({ reelId: videoId }).exec();
+    await this.deleteReelRelations(videoId);
 
     const { videoUrl, thumbnailUrl } = reel;
     await this.reelModel.deleteOne({ _id: videoId }).exec();
@@ -1424,6 +1423,142 @@ export class ReelsDbRepository implements ReelsRepository {
     ]);
 
     return { deleted: true, videoUrl, thumbnailUrl };
+  }
+
+  /** Everything that points at one reel, except reports and reposts. */
+  private async deleteReelRelations(videoId: Types.ObjectId): Promise<void> {
+    await Promise.all([
+      this.likeModel.deleteMany({ videoId }).exec(),
+      this.saveModel.deleteMany({ videoId }).exec(),
+      this.viewModel.deleteMany({ videoId }).exec(),
+      this.shareModel.deleteMany({ videoId }).exec(),
+      this.commentModel.deleteMany({ videoId }).exec(),
+    ]);
+    await this.notificationEventModel.deleteMany({ reelId: videoId }).exec();
+  }
+
+  /**
+   * For a deleted account: deletes the user's reels with their files, and
+   * their likes, comments, follows, saves, reposts, views and shares. The
+   * counters other people see go down with it, except views and shares, which
+   * did happen. Reports stay for moderation. The user's own counters are
+   * cleared with their account.
+   *
+   * Safe to repeat: a like, comment or follow is deleted first, and only the
+   * call that deleted it counts it down.
+   */
+  async deleteAllOfUser(userId: string): Promise<void> {
+    const id = new Types.ObjectId(userId);
+
+    for (const reel of await this.reelModel.find({ creatorId: id }).exec()) {
+      // Files first: once the reel is gone, a retry could not find them.
+      await this.unlinkIfLocal(reel.videoUrl);
+      await this.unlinkIfLocal(reel.thumbnailUrl);
+      await this.deleteReelRelations(reel._id);
+      await this.repostModel.deleteMany({ videoId: reel._id }).exec();
+      await this.reelModel.deleteOne({ _id: reel._id }).exec();
+    }
+
+    await this.takeBackLikes(id);
+    await this.takeBackComments(id);
+    await this.takeBackFollows(id);
+    await Promise.all([
+      this.saveModel.deleteMany({ userId: id }).exec(),
+      this.repostModel.deleteMany({ reposterId: id }).exec(),
+      this.viewModel.deleteMany({ userId: id }).exec(),
+      this.shareModel.deleteMany({ userId: id }).exec(),
+      this.notificationEventModel
+        .deleteMany({ $or: [{ actorId: id }, { recipientId: id }] })
+        .exec(),
+      // The caption keeps its text; it no longer links to the account.
+      this.reelModel
+        .updateMany(
+          { 'mentions.userId': id },
+          { $pull: { mentions: { userId: id } } },
+          { timestamps: false },
+        )
+        .exec(),
+    ]);
+  }
+
+  private async takeBackLikes(userId: Types.ObjectId): Promise<void> {
+    const likes = await this.likeModel
+      .find({ userId })
+      .select('_id videoId')
+      .lean()
+      .exec();
+    for (const like of likes) {
+      const { deletedCount } = await this.likeModel
+        .deleteOne({ _id: like._id })
+        .exec();
+      if (deletedCount === 0) continue;
+      const reel = await this.reelModel
+        .findOneAndUpdate(
+          { _id: like.videoId, likesCount: { $gt: 0 } },
+          { $inc: { likesCount: -1 } },
+          { timestamps: false },
+        )
+        .select('creatorId')
+        .lean()
+        .exec();
+      if (reel) await this.countDownUser(reel.creatorId, 'totalLikes');
+    }
+  }
+
+  private async takeBackComments(authorId: Types.ObjectId): Promise<void> {
+    const comments = await this.commentModel
+      .find({ authorId })
+      .select('_id videoId')
+      .lean()
+      .exec();
+    for (const comment of comments) {
+      const { deletedCount } = await this.commentModel
+        .deleteOne({ _id: comment._id })
+        .exec();
+      if (deletedCount === 0) continue;
+      await this.reelModel
+        .updateOne(
+          { _id: comment.videoId, commentsCount: { $gt: 0 } },
+          { $inc: { commentsCount: -1 } },
+          { timestamps: false },
+        )
+        .exec();
+    }
+  }
+
+  /** Both directions: who the user follows, and who follows the user. */
+  private async takeBackFollows(userId: Types.ObjectId): Promise<void> {
+    const follows = await this.followModel
+      .find({ $or: [{ followerId: userId }, { followeeId: userId }] })
+      .lean()
+      .exec();
+    for (const follow of follows) {
+      const { deletedCount } = await this.followModel
+        .deleteOne({ _id: follow._id })
+        .exec();
+      if (deletedCount === 0) continue;
+      if (follow.followerId.equals(userId)) {
+        await this.countDownUser(follow.followeeId, 'followersCount');
+      } else {
+        await this.countDownUser(follow.followerId, 'followingCount');
+      }
+    }
+  }
+
+  /** Lowers one of a user's profile counters, never below 0. */
+  private async countDownUser(
+    userId: Types.ObjectId,
+    counter: 'totalLikes' | 'followersCount' | 'followingCount',
+  ): Promise<void> {
+    await this.userModel
+      .updateOne(
+        { _id: userId },
+        { $inc: { [counter]: -1 } },
+        { timestamps: false },
+      )
+      .where(counter)
+      .gt(0)
+      .exec();
   }
 
   /**

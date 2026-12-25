@@ -17,6 +17,12 @@ export enum EntryType {
   CORRECTION = 'correction',
   /** A wallet top-up refunded by hand in EdfaPay's dashboard (Payment task 3). */
   TOP_UP_REFUND = 'top_up_refund',
+  /** A user asked for their whole balance back: wallet to holding. */
+  WALLET_REFUND_HOLD = 'wallet_refund_hold',
+  /** The user cancelled that request: holding back to the wallet. */
+  WALLET_REFUND_RELEASE = 'wallet_refund_release',
+  /** Held money paid back by bank transfer: holding to bank_payouts. */
+  WALLET_BANK_REFUND = 'wallet_bank_refund',
 }
 
 export type InitiatorKind = 'parent' | 'child' | 'system' | 'simulation';

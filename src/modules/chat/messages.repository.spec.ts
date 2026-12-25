@@ -1,6 +1,6 @@
 import { Types } from 'mongoose';
 import { MessagesRepository } from './messages.repository';
-import { MessageStatus } from './schemas/message.schema';
+import { MessageStatus, MessageType } from './schemas/message.schema';
 
 describe('MessagesRepository receipts', () => {
   const roomId = new Types.ObjectId().toHexString();
@@ -77,6 +77,36 @@ describe('MessagesRepository receipts', () => {
         3,
         { ...scope, 'readBy.2': { $exists: true } },
         { $set: { status: MessageStatus.READ } },
+      );
+    });
+  });
+
+  describe('replaceNumberInSystemMessages', () => {
+    it('replaces every mention of the number, but not a longer number that contains it', async () => {
+      const message = {
+        _id: new Types.ObjectId(),
+        content: '+966501 added +9665012, +966501',
+      };
+      const exec = jest.fn().mockResolvedValue([message]);
+      const lean = jest.fn(() => ({ exec }));
+      const select = jest.fn(() => ({ lean }));
+      const find = jest.fn(() => ({ select }));
+      const updateOne = jest.fn(() => ({ exec: jest.fn() }));
+      const repo = new MessagesRepository({ find, updateOne } as never);
+
+      await repo.replaceNumberInSystemMessages('+966501', 'Deleted account');
+
+      expect(find).toHaveBeenCalledWith({
+        messageType: MessageType.SYSTEM,
+        content: { $regex: '\\+966501(?![0-9])' },
+      });
+      expect(updateOne).toHaveBeenCalledTimes(1);
+      expect(updateOne).toHaveBeenCalledWith(
+        { _id: message._id },
+        {
+          $set: { content: 'Deleted account added +9665012, Deleted account' },
+        },
+        { timestamps: false },
       );
     });
   });

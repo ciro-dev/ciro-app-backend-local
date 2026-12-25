@@ -136,6 +136,20 @@ describe('ws-auth middleware', () => {
       expect(socket.join).not.toHaveBeenCalled();
     });
 
+    it('refuses a token without a session id once the account is deleted', async () => {
+      const isUserDeleted = jest.fn().mockResolvedValue(true);
+      const token = await jwt.signAsync({ sub: 'u1' });
+      const mw = createWsAuthMiddleware(jwt, {
+        isActive: jest.fn(),
+        isUserDeleted,
+      });
+
+      expect(
+        (await runWith(mw, socketWith({ auth: { token } })))?.message,
+      ).toBe(WS_AUTH_UNAUTHORIZED);
+      expect(isUserDeleted).toHaveBeenCalledWith('u1');
+    });
+
     it('a failed lookup is neither "jwt expired" nor "unauthorized", so the app retries instead of signing out', async () => {
       const isActive = jest.fn().mockRejectedValue(new Error('db down'));
       const token = await jwt.signAsync({ sub: 'u1', sid: 's1' });

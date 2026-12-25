@@ -15,6 +15,7 @@ import {
   PaymentVerification,
   PaymentVerificationDocument,
 } from '../payment-verifications/schemas/payment-verification.schema';
+import { ACTIVE_PAYMENT_VERIFICATION_STATUSES } from '../payment-verifications/consts/payment-verification.constants';
 import { PaymentVerificationStatus } from '../payment-verifications/enum/payment-verification-status.enum';
 
 /** An accepted verification as the outbox sweep reads it. */
@@ -38,6 +39,16 @@ function claimableFilter(staleBefore: Date) {
         status: TransactionStatus.PROCESSING,
         paymentProcessingStartedAt: { $exists: false },
       },
+    ],
+  };
+}
+
+/** Sessions the user drives, or that their car is in. */
+function sessionPartyFilter(userId: string) {
+  return {
+    $or: [
+      { driver: new Types.ObjectId(userId) },
+      { carOwnerIdSnapshot: userId },
     ],
   };
 }
@@ -258,6 +269,52 @@ export class CiroFuelTransactionsRepository {
         { $limit: limit },
       ])
       .exec();
+  }
+
+  /**
+   * Whether the user has a fueling session that is open and not idle since
+   * `notIdleSince`, as the driver or as the car's owner.
+   */
+  async hasOpenSession(userId: string, notIdleSince: Date): Promise<boolean> {
+    const open = await this.paymentVerificationsModel.exists({
+      ...sessionPartyFilter(userId),
+      status: { $in: ACTIVE_PAYMENT_VERIFICATION_STATUSES },
+      updatedAt: { $gte: notIdleSince },
+    });
+    return open !== null;
+  }
+
+  /**
+   * Whether the user has a fuel payment that is not final, as the owner who
+   * pays or as the driver: one that waits or is being paid, or a session
+   * accepted since `acceptedSince` whose transaction is not created yet.
+   */
+  async hasOpenPayment(userId: string, acceptedSince: Date): Promise<boolean> {
+    const id = new Types.ObjectId(userId);
+    const open = await this.ciroFuelTransactionsModel.exists({
+      $or: [{ owner: id }, { driver: id }],
+      status: {
+        $in: [TransactionStatus.PENDING, TransactionStatus.PROCESSING],
+      },
+    });
+    if (open !== null) return true;
+
+    const accepted = await this.paymentVerificationsModel
+      .find(
+        {
+          ...sessionPartyFilter(userId),
+          status: PaymentVerificationStatus.ACCEPTED,
+          completedAt: { $gte: acceptedSince },
+        },
+        { _id: 1 },
+      )
+      .lean<{ _id: Types.ObjectId }[]>()
+      .exec();
+    if (accepted.length === 0) return false;
+    const created = await this.ciroFuelTransactionsModel.countDocuments({
+      paymentVerification: { $in: accepted.map(({ _id }) => _id) },
+    });
+    return created < accepted.length;
   }
 
   private findPage(

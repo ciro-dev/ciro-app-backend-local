@@ -17,6 +17,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
   ],
   controllers: [StatusController],
   providers: [StatusService, StatusRepository],
-  exports: [StatusService],
+  // Account deletion removes a user's statuses through the repository.
+  exports: [StatusService, StatusRepository],
 })
 export class StatusModule {}

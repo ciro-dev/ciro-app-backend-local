@@ -612,6 +612,46 @@ export class PaymentsRepository {
     return result.modifiedCount === 1;
   }
 
+  /** The user's completed payments of one purpose, newest first. */
+  findCompletedForUser(
+    userId: string,
+    purpose: string,
+    session?: ClientSession,
+  ): Promise<PaymentDocument[]> {
+    return this.model
+      .find({ user: userId, purpose, status: PaymentStatus.COMPLETED })
+      .sort({ createdAt: -1, _id: -1 })
+      .session(session ?? null)
+      .exec();
+  }
+
+  /**
+   * Whether the user has money the provider reported that is neither
+   * credited nor refunded. An open payment without such a report, like an
+   * abandoned checkout, does not count.
+   */
+  async hasUnsettledMoney(userId: string): Promise<boolean> {
+    const payment = await this.model
+      .exists({
+        user: userId,
+        $or: [
+          { status: PaymentStatus.NEEDS_REVIEW },
+          { status: { $in: OPEN_PAYMENT_STATUSES }, paidAt: { $ne: null } },
+        ],
+      })
+      .exec();
+    return payment !== null;
+  }
+
+  async clearPayerEmails(userId: string): Promise<void> {
+    await this.model
+      .updateMany(
+        { user: userId, payerEmail: { $exists: true } },
+        { $unset: { payerEmail: 1 } },
+      )
+      .exec();
+  }
+
   /** Newest first. */
   listByStatus(
     status: PaymentStatus | undefined,

@@ -11,7 +11,8 @@ Branch: `feat/027-ciro-fuel` (backend).
 | GET | `/users/me` | profile_main_screen, profile_info_screen, qr_code_screen | New |
 | PUT | `/users/me` | profile_info_screen, language_screen | New |
 | PUT | `/users/me/ciro-id` | profile_info_screen | New |
-| GET | `/users/ciro-id/:ciroId` | qr_code_screen (scan or open a Ciro ID) | New |
+| GET | `/users/ciro-id/:ciroId` | search by a typed Ciro ID | New |
+| GET | `/users/ciro-id/:ciroId/:code` | qr_code_screen (scan a QR code or open a profile link) | New |
 | POST | `/users/me/avatar` | camera icon on profile_main_screen and profile_info_screen | New |
 | GET | `/users/me/privacy` | privacy_screen | New |
 | PUT | `/users/me/privacy` | privacy_screen | New |
@@ -19,8 +20,15 @@ Branch: `feat/027-ciro-fuel` (backend).
 | PUT | `/users/me/notification-settings` | notification_screen | New |
 | POST | `/auth/change-phone/send-otp` | change_phone_number_screen | New |
 | POST | `/auth/change-phone/verify` | verify_new_phone_number_screen | New |
+| GET | `/users/me/deletion` | a new "Delete account" screen | New |
+| POST | `/users/me/deletion/refund` | "Delete account" screen | New |
+| DELETE | `/users/me/deletion/refund` | "Delete account" screen | New |
+| POST | `/users/me/deletion/send-otp` | "Delete account" screen | New |
+| POST | `/users/me/deletion/confirm` | "Delete account" screen, enter the code | New |
 
 Every route above needs `Authorization: Bearer <accessToken>`.
+
+**Profile QR code:** `GET /users/me` returns `profileLink`, the web link to put in the QR code. Section 2.3 lists the app changes it needs.
 
 **Breaking change: `username` is now `ciroId`.** The field was renamed in every response: `/users/me`, Reels (creator, mentions, reposters, search, following list, profile) and Ciro Fuel (owner and driver). `PUT /users/me` no longer accepts `username`; use `PUT /users/me/ciro-id` (section 2.1).
 
@@ -71,7 +79,7 @@ An uploaded avatar is stored as a relative path such as `/uploads/avatars/<uuid>
 
 ### OTP in development
 
-When the backend runs with `SMS_PROVIDER=none` (local and dev), no SMS is sent and **every code is `123456`**. This applies to login and to phone-number change. Production always sends a real SMS.
+When the backend runs with `SMS_PROVIDER=none` (local and dev), no SMS is sent and **every code is `123456`**. This applies to login, to phone-number change and to account deletion. Production always sends a real SMS.
 
 ---
 
@@ -107,26 +115,29 @@ Returns the logged-in user's own profile.
   },
   "createdAt": "2026-10-01T09:00:00.000Z",
   "updatedAt": "2026-12-22T10:00:00.000Z",
-  "completionPercentage": 80
+  "completionPercentage": 100,
+  "profileLink": "https://cirochat.com/u/ahmed_m/3f9a2b7c1d"
 }
 ```
 
 **Fields that may be missing or empty:**
 - `email` and `language` are absent until the user sets them.
-- `ciroId` may be absent on a new account. When the server restarts, it gives such accounts one based on the name, for example `ahmed_mohamed_x7k2p`; the user can change it.
+- `ciroId` is set when the account is created, based on the name, for example `ahmed_mohamed_x7k2p`. An account created through OTP login gets `ciro_user_x7k2p`, because its name is still `"Ciro User"`. The user can change it.
 - `ciroIdChangedAt` is absent until the user changes their `ciroId` for the first time.
+- `profileLink` is absent while `ciroId` is absent. It is the content of the user's QR code (section 2.3).
 - `subscription.expiresAt` may be absent.
 - `avatarUrl` and `bio` are `""` when empty.
-- A new account created through OTP login has `name: "New User"`.
+- A new account created through OTP login has `name: "Ciro User"`.
 
 **Never returned:** password, tokens, push tokens, synced contacts, block list.
 
-**`completionPercentage`** is 0 to 100, in steps of 20. Each of these is worth 20%:
-- a real name (not `"New User"`)
+**`completionPercentage`** is 0 to 100, in steps of 25. Each of these is worth 25%:
+- a real name (not `"Ciro User"`)
 - an avatar
 - a bio
-- a `ciroId`
 - an email
+
+`ciroId` does not count, because every account has one from the start.
 
 Identity verification and a bank account will be added to this count when those backends exist. The percentages will change then.
 
@@ -173,6 +184,7 @@ Changes the user's `ciroId`. Returns the updated profile, in the same shape as `
 - **One change every 15 days.** The first change is allowed at any time. After that, the next one is allowed 15 days after `ciroIdChangedAt`.
 - Sending the current `ciroId` returns the profile and does not start the 15 days.
 - Reels that mention the user show the new `ciroId`, in `mentions` and in `description`.
+- The user's QR code changes too: the response has the new `profileLink`, and the old QR code stops working (section 2.3). Redraw it from this response.
 
 **Errors (switch on `error`):**
 - `409 CIRO_ID_CHANGE_TOO_SOON`: the last change was less than 15 days ago. `data.nextChangeAt` says when the next one is allowed:
@@ -207,6 +219,52 @@ The user's privacy settings apply: a hidden photo or bio arrives as `""` (sectio
 
 **Errors:**
 - `404 "User not found"`: no such user, or one of the two users blocked the other.
+
+### 2.3 Profile QR link: `https://cirochat.com/u/:ciroId/:code`
+
+The user's QR code holds a normal web link, so any phone camera can read it. `GET /users/me` returns it as `profileLink`.
+
+**The `code` part** is 10 characters that tie the link to one user and one `ciroId`. When a user changes their `ciroId`, they get a new link and the old QR code stops working. It does not open another person, even if someone else takes the old `ciroId`. If the user goes back to that `ciroId`, the old QR code works again.
+
+**What happens on a scan:**
+- **App installed:** the phone opens the app on `/u/<ciroId>/<code>`. The app calls `GET /users/ciro-id/:ciroId/:code` with both values. The response is the same as in section 2.2. `404 "User not found"` also covers a QR code that is no longer valid.
+- **App not installed, or the phone could not verify the link:** the browser shows a page with an "Open in CiroChat" button, which opens `cirochat:///u/<ciroId>/<code>`. The page does not say whether the link is still valid.
+
+**Always send the `code` for a scanned QR code or an opened link.** `GET /users/ciro-id/:ciroId` without it returns whoever has the `ciroId` now, which can be a different person. Use that route only for a `ciroId` that the user typed.
+
+**What the app must change:**
+
+1. **`qr_code_screen`:** encode `profileLink` instead of `ciro://contact/<ciroId>`. Do not build the link in the app. Hide the QR code while `profileLink` is absent.
+2. **Router:** add the route `/u/:ciroId/:code`. It calls `GET /users/ciro-id/:ciroId/:code` and shows the profile. On 404, show that the QR code is not valid or the user was not found.
+3. **Login redirect (`app_router.dart`):** a link opened while logged out must continue after login. Today only targets that start with `/reels/` are kept; allow `/u/` too, in both places. Compare `state.uri.path`, not `state.uri.toString()`, because an https link can include the host.
+4. **Android (`AndroidManifest.xml`):** add this filter to `MainActivity`. Keep the final slash in `/u/`: `/u` would also match `/users` and `/uploads`.
+
+```xml
+<intent-filter android:autoVerify="true">
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <data android:scheme="https" android:host="cirochat.com" android:pathPrefix="/u/"/>
+</intent-filter>
+```
+
+5. **iOS (`Runner.entitlements`):** add `applinks:cirochat.com` to `com.apple.developer.associated-domains`. Keep the existing `applinks:ciro.chat`.
+6. **Scan button:** accept only links of the form `https://cirochat.com/u/<ciroId>/<code>`, then open the same `/u/:ciroId/:code` route. Show an error for any other QR code.
+
+Do not store `profileLink` or an image of the QR code: draw it from the latest profile response.
+
+**What the backend team needs from the app team:**
+- The SHA-256 fingerprint of the Android signing certificate. With Play App Signing, take it from the Play Console. Until the backend has it, Android opens the web page instead of the app.
+- The final Android package name. The backend uses the current one, `com.example.ciro_chat_app`, which Google Play does not accept.
+
+**Testing before the domain is verified:**
+
+Use the path of a real `profileLink`, because the server checks the `code`:
+
+```bash
+adb shell am start -a android.intent.action.VIEW -d "cirochat:///u/<ciroId>/<code>"
+xcrun simctl openurl booted "cirochat:///u/<ciroId>/<code>"
+```
 
 ## 3. `POST /users/me/avatar`
 
@@ -468,6 +526,145 @@ Requests that are already in flight with the old access token still succeed. Thi
 - **Push tokens of the other phones are deleted**, so logged-out phones stop receiving this account's notifications. The token sent as `deviceToken` is kept. A linked Apple Watch is not affected.
 - **Contacts:** other people's saved contacts still hold the old number until they sync again, so mutual-contact features (such as status visibility) will not find this user until then.
 
+## 7. Account deletion
+
+The user deletes their own account, with an SMS code. It happens at once and cannot be undone. A user with money in the wallet gets it back first, and staff pay it back by hand, so that part can take days.
+
+**The flow:**
+
+1. Open the screen and call `GET /users/me/deletion`.
+2. If `blockers` is not empty, show what the user must do for each one (table in 7.1).
+3. For `WALLET_NOT_EMPTY`, offer "Refund my balance", which calls `POST /users/me/deletion/refund`. The user can leave the app: a push tells them when the refund is done.
+4. When `canDelete` is `true`, show what will be lost and ask the user to confirm.
+5. Call `send-otp`, let the user type the code, then call `confirm`.
+6. After `confirm` succeeds, sign out on the device (section 7.5).
+
+Every route answers `400 "The account can only be deleted from the phone"` to a watch token.
+
+### 7.1 `GET /users/me/deletion`
+
+**Response `data`:**
+
+```json
+{
+  "canDelete": false,
+  "blockers": ["REFUND_IN_PROGRESS"],
+  "balanceHalalas": 0,
+  "currency": "SAR",
+  "refund": {
+    "id": "665f1c2e9b1e4a0012345678",
+    "status": "processing",
+    "amountHalalas": 5000,
+    "refundedHalalas": 2000,
+    "canCancel": false,
+    "requestedAt": "2026-12-20T09:00:00.000Z",
+    "startedAt": "2026-12-21T08:30:00.000Z",
+    "completedAt": null,
+    "cancelledAt": null
+  },
+  "willLose": { "translationSeconds": 1800 }
+}
+```
+
+- Amounts are in halalas: 100 halalas are 1 SAR.
+- `refund` is the newest refund request, or `null` if the user never made one. It stays in the answer after it is completed or cancelled, so check `status`.
+- `refund.status` is `pending`, `processing`, `completed` or `cancelled`.
+- `willLose.translationSeconds` is the translation time that is lost. It is not refunded, so show it before the user confirms.
+
+**`blockers`** can hold more than one value. Show a text for each:
+
+| Blocker | What to tell the user |
+|---|---|
+| `WALLET_NOT_EMPTY` | There is money in your wallet. Offer the refund button. |
+| `REFUND_IN_PROGRESS` | Your refund is on its way. Show `refundedHalalas` of `amountHalalas`, and a cancel button while `canCancel` is `true`. |
+| `ACCOUNT_IS_PARENT` | Unlink your children first. Open the family screen. |
+| `PAYMENT_OPEN` | A payment is still being checked. Try again later. |
+| `FUEL_SESSION_ACTIVE` | Finish or cancel the open fuel session first. |
+| `FUEL_PAYMENT_OPEN` | A fuel payment is still being processed. Try again later. |
+
+Show a general text for a value the app does not know: more may be added.
+
+### 7.2 `POST` and `DELETE /users/me/deletion/refund`
+
+Neither route has a body. Both return the refund, in the same shape as `refund` above.
+
+- **`POST`** asks for the whole balance back. Message: `"Refund requested."` The money leaves the wallet at once and is held, so the wallet shows 0. Calling it again returns the open request.
+- **`DELETE`** cancels the request and returns the money to the wallet. Message: `"Refund cancelled."`
+
+The money goes back to the card used for the top-up. When that is not possible, support contacts the user for a bank transfer.
+
+**Errors (switch on `error`):**
+- `409 ACCOUNT_DELETION_BLOCKED` (`POST`): something other than the wallet blocks the deletion. `data.blockers` says what. The user must solve it before the refund.
+- `409 WALLET_EMPTY` (`POST`): there is no money to refund.
+- `404 REFUND_NOT_FOUND` (`DELETE`): there is no open request.
+- `409 REFUND_ALREADY_STARTED` (`DELETE`): staff already started to pay it back. Reload the state and hide the cancel button.
+
+### 7.3 `POST /users/me/deletion/send-otp`
+
+No body. Sends a code to the account's own number. The code is valid for **3 minutes**, and a new one replaces the previous one.
+
+**The SMS does not say that the code deletes the account.** It has the same text as the login SMS, so the screen must say it clearly.
+
+**Errors:**
+- `409 ACCOUNT_DELETION_BLOCKED`: see `data.blockers`:
+
+```json
+{ "success": false, "error": "ACCOUNT_DELETION_BLOCKED", "statusCode": 409,
+  "message": "The account cannot be deleted yet",
+  "data": { "blockers": ["WALLET_NOT_EMPTY", "ACCOUNT_IS_PARENT"] } }
+```
+
+- `503 "Failed to send OTP"`: the SMS provider failed. Let the user try again.
+- `429`: more than 10 requests in a minute.
+
+### 7.4 `POST /users/me/deletion/confirm`
+
+**Body (DTO `ConfirmAccountDeletionDto`):**
+
+```json
+{ "code": "123456" }
+```
+
+**Response:**
+
+```json
+{ "success": true, "message": "Your account has been deleted.", "data": null }
+```
+
+**Errors:**
+- `400 "Invalid or expired OTP"`. This is a **400, not a 401**, as in the phone-number change.
+- `409 ACCOUNT_DELETION_BLOCKED`: something changed since the code was sent, for example money arrived. Solve it, then request a new code.
+- `429`: more than 5 tries in 15 minutes. **A new code does not reset this count**, so tell the user to wait. It is also the answer to more than 10 requests in a minute.
+
+### 7.5 What the app must do after a successful confirm
+
+1. **Sign out on the device.** Clear the tokens, the saved number and all cached data, disconnect the socket, and go to the login screen. Do not call `POST /auth/logout`: the tokens no longer work.
+2. **Ignore `sessionRevoked` on this phone.** The server closes every socket of the account, also this one, with `{ "reason": "account_deleted" }`. The event can arrive before the response of `confirm`.
+3. **On the user's other phones,** the same event arrives, and their next request gets 401. The existing revocation handling logs them out. A linked Apple Watch is signed out too.
+
+The number is free at once. Logging in with it creates a new, empty account.
+
+**If the response of `confirm` is lost** (for example the network fails), the next request answers 401. The account is deleted then, so treat it as a normal sign-out.
+
+### 7.6 What other users see
+
+- **Chats:** messages and private chats stay. The user's `name` is `"Deleted account"`, and their `avatarUrl` is `""` where the response has one.
+- **`phoneNumber` is not a number.** It is `"deleted:<userId>"`. Check for the prefix `deleted:`: then show the name instead of the number, translate it if you want, and hide the call, message and profile buttons.
+- **Groups:** the user leaves them, with a system message such as `"Deleted account left the group"`. Older system messages show "Deleted account" instead of the number.
+- **Reels, comments and statuses** of the user disappear. Opening the profile answers `404 "User not found"`.
+- **Fuel history** keeps its entries, with the name "Deleted account".
+
+**Already-delivered data** on other phones is not recalled. The changes above show after the next reload, and some follow a few seconds after the deletion.
+
+### 7.7 New pushes
+
+| `type` | Sent to | Data | What to open |
+|---|---|---|---|
+| `wallet.refund_completed` | The user, when all of the refund is paid back | `requestId` | The "Delete account" screen |
+| `allowance.childAccountDeleted` | A parent, when a linked child deleted their account | `childId` | The family screen. The child is unlinked and the allowance is back in the parent's wallet. |
+
+Both follow the `app` switch (section 5.1). The user may have turned it off, so also show the refund state on the screen itself.
+
 ---
 
 ## New and changed request bodies (DTOs)
@@ -480,6 +677,7 @@ Requests that are already in flight with the old access token still succeed. Thi
 | `UpdateNotificationSettingsDto` | `PUT /users/me/notification-settings` | `messages?`, `calls?`, `status?`, `app?`: booleans |
 | `SendPhoneChangeOtpDto` | `POST /auth/change-phone/send-otp` | `newPhoneNumber` |
 | `VerifyPhoneChangeDto` | `POST /auth/change-phone/verify` | `newPhoneNumber`, `code` (6 characters), `deviceToken?` |
+| `ConfirmAccountDeletionDto` | `POST /users/me/deletion/confirm` | `code` (6 characters) |
 
 `POST /users/me/avatar` takes multipart field `file` and has no DTO.
 
@@ -499,7 +697,7 @@ These existed before this work and have not changed:
 
 These Profile screens have no backend yet. Keep them on mock data for now:
 
-- **"Reset QR code" and invite link** (`qr_code_screen`): postponed. The Ciro ID itself is available (sections 2.1 and 2.2).
+- **"Reset QR code"** (`qr_code_screen`) and the **invite link** (`invite_link_screen`): postponed. The QR code itself is available (section 2.3).
 - **Identity verification** (ID number, ID photos, selfie).
 - **Bank account** (bank, holder name, IBAN).
 - **Billing info** (business name, commercial registration number, VAT number, address, logo).

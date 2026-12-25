@@ -272,6 +272,23 @@ export class CarsService {
   }
 
   /**
+   * For a deleted account: removes every car of the user, as `removeOwned`
+   * does. Answers how many are left because a fueling session on them is in
+   * progress; call it again for those later.
+   */
+  async removeAllOwned(userId: string): Promise<{ left: number }> {
+    let left = 0;
+    for (const id of await this.carsRepository.findIdsByOwnerId(userId)) {
+      if (await this.hasOpenSession(id)) {
+        left++;
+        continue;
+      }
+      await this.removeOwned(id, userId);
+    }
+    return { left };
+  }
+
+  /**
    * B-07: the main owner removes a driver from one car. The driver stays on
    * the owner's driver list only while they still drive another of the
    * owner's cars.
@@ -383,16 +400,20 @@ export class CarsService {
 
   /** 409 while a session on the car is open and not idle past the TTL. */
   private async assertNoOpenSession(id: string): Promise<void> {
-    const notIdleSince = new Date(
-      Date.now() - CIRO_FUEL_PAYMENT_VERIFICATION_SESSION_TTL_MS,
-    );
-    if (await this.carsRepository.hasOpenSession(id, notIdleSince)) {
+    if (await this.hasOpenSession(id)) {
       throw fuelException(
         ConflictException,
         FuelErrorCode.CAR_SESSION_ACTIVE,
         'The car has a fueling session in progress',
       );
     }
+  }
+
+  private hasOpenSession(id: string): Promise<boolean> {
+    const notIdleSince = new Date(
+      Date.now() - CIRO_FUEL_PAYMENT_VERIFICATION_SESSION_TTL_MS,
+    );
+    return this.carsRepository.hasOpenSession(id, notIdleSince);
   }
 
   // ----------------access----------------

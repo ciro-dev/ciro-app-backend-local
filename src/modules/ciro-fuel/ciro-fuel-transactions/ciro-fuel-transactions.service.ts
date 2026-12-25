@@ -19,6 +19,7 @@ import { TransactionsService } from '../../transactions/transactions.service';
 import { TransactionType } from '../../transactions/enum/transaction-type.enum';
 import { toIdString } from '../mapper.utils';
 import { toCents } from '../common/money.util';
+import { CIRO_FUEL_PAYMENT_VERIFICATION_SESSION_TTL_MS } from '../payment-verifications/consts/payment-verification.constants';
 import type { PaymentVerification } from '../payment-verifications/schemas/payment-verification.schema';
 import {
   CIRO_FUEL_PAYMENT_CONFIG,
@@ -228,6 +229,28 @@ export class CiroFuelTransactionsService {
       driverId,
       query,
     );
+  }
+
+  /**
+   * What the user has open, as the car's owner or as its driver: a fueling
+   * session in progress, or a fuel payment that is not final. An account with
+   * either cannot be deleted.
+   */
+  async findOpenWork(
+    userId: string,
+  ): Promise<{ session: boolean; payment: boolean }> {
+    const now = Date.now();
+    const [session, payment] = await Promise.all([
+      this.ciroFuelTransactionsRepository.hasOpenSession(
+        userId,
+        new Date(now - CIRO_FUEL_PAYMENT_VERIFICATION_SESSION_TTL_MS),
+      ),
+      this.ciroFuelTransactionsRepository.hasOpenPayment(
+        userId,
+        new Date(now - OUTBOX_LOOKBACK_MS),
+      ),
+    ]);
+    return { session, payment };
   }
 
   private isParty(

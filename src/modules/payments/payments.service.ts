@@ -6,10 +6,14 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { randomUUID } from 'crypto';
+import type { ClientSession } from 'mongoose';
 import { OpsAlertService } from '../../common/ops-alert/ops-alert.service';
+import { UsersRepository } from '../users/users.repository';
 import { WalletService } from '../wallet/wallet.service';
+import { deletedAccountRefusal } from './deleted-account';
 import {
   isOpenPaymentStatus,
   OPEN_PAYMENT_STATUSES,
@@ -157,6 +161,9 @@ export class PaymentsService {
     private readonly wallet: WalletService,
     private readonly alerts: OpsAlertService,
     @Inject(PAYMENTS_CONFIG) private readonly config: PaymentsConfig,
+    // Optional for test setups built by hand: without it no user counts as
+    // deleted. PaymentsModule gets it from UsersModule.
+    @Optional() private readonly users?: UsersRepository,
   ) {}
 
   /**
@@ -271,6 +278,32 @@ export class PaymentsService {
     const payment = await this.payments.findForUser(paymentId, userId, purpose);
     if (!payment) throw new NotFoundException('Payment order not found');
     return payment;
+  }
+
+  /** The user's completed payments of one purpose, newest first. */
+  completedPayments(
+    userId: string,
+    purpose: string,
+    session?: ClientSession,
+  ): Promise<PaymentDocument[]> {
+    return this.payments.findCompletedForUser(userId, purpose, session);
+  }
+
+  /**
+   * Whether the user has money a provider reported that is neither credited
+   * nor refunded. An abandoned checkout does not count.
+   */
+  hasUnsettledMoney(userId: string): Promise<boolean> {
+    return this.payments.hasUnsettledMoney(userId);
+  }
+
+  /**
+   * Account deletion: forgets the emails given to EdfaPay. A later card
+   * callback cannot be verified without one, so the recovery job asks
+   * EdfaPay for the status instead.
+   */
+  forgetPayer(userId: string): Promise<void> {
+    return this.payments.clearPayerEmails(userId);
   }
 
   /**
@@ -453,6 +486,9 @@ export class PaymentsService {
       );
       if (!current || !isOpenPaymentStatus(current.status)) {
         throw new PaymentStateChangedError();
+      }
+      if (await this.users?.isDeleted(String(current.user), session)) {
+        throw deletedAccountRefusal(current);
       }
       const handler = this.handlers.get(current.purpose);
       if (!handler) {

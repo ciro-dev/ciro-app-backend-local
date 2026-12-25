@@ -42,6 +42,14 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     ) {
       throw new UnauthorizedException();
     }
+    // A token without a session outlives every revoke, so a deleted account
+    // is looked up instead.
+    if (
+      !payload.sid &&
+      (await this.authSessions?.isUserDeleted(payload.sub)) === true
+    ) {
+      throw new UnauthorizedException();
+    }
     return {
       userId: payload.sub,
       phoneNumber: payload.phoneNumber,

@@ -29,6 +29,8 @@ describe('CiroFuelTransactionsService', () => {
     findPageByDriverId: jest.fn(),
     findAcceptedVerificationsWithoutTransaction: jest.fn(),
     findIdsNeedingPaymentProcessing: jest.fn(),
+    hasOpenSession: jest.fn(),
+    hasOpenPayment: jest.fn(),
   };
 
   beforeEach(async () => {
@@ -64,6 +66,27 @@ describe('CiroFuelTransactionsService', () => {
 
   it('should be defined', () => {
     expect(service).toBeDefined();
+  });
+
+  it('finds the open work of a user, with sessions limited to the session TTL', async () => {
+    repository.hasOpenSession.mockResolvedValue(true);
+    repository.hasOpenPayment.mockResolvedValue(false);
+    const before = Date.now();
+
+    await expect(service.findOpenWork('user-1')).resolves.toEqual({
+      session: true,
+      payment: false,
+    });
+    const [userId, notIdleSince] = repository.hasOpenSession.mock.calls[0] as [
+      string,
+      Date,
+    ];
+    expect(userId).toBe('user-1');
+    expect(notIdleSince.getTime()).toBeLessThan(before);
+    expect(repository.hasOpenPayment).toHaveBeenCalledWith(
+      'user-1',
+      expect.any(Date),
+    );
   });
 
   it('creates a transaction through the repository', async () => {

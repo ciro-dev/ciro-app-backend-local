@@ -13,6 +13,7 @@ import {
 } from '../../wallet/ledger.errors';
 import { EntryType } from '../../wallet/schemas/ledger-entry.schema';
 import { WalletService } from '../../wallet/wallet.service';
+import type { WalletRefundsService } from './wallet-refunds.service';
 import { WalletTopUpHandler } from './wallet-top-up.handler';
 
 const frozenAnswer = {
@@ -224,6 +225,64 @@ describe('WalletTopUpHandler', () => {
 
       expect(error).toBeInstanceOf(ConflictException);
       expect((error as ConflictException).getResponse()).toEqual(frozenAnswer);
+    });
+  });
+
+  describe('with a wallet refund request', () => {
+    const holdingId = new Types.ObjectId();
+    let refunds: { claimCardRefund: jest.Mock; notifyCompleted: jest.Mock };
+
+    beforeEach(() => {
+      refunds = {
+        claimCardRefund: jest.fn().mockResolvedValue(holdingId),
+        notifyCompleted: jest.fn().mockResolvedValue(undefined),
+      };
+      handler = new WalletTopUpHandler(
+        registry,
+        wallet as unknown as WalletService,
+        refunds as unknown as WalletRefundsService,
+      );
+    });
+
+    const refund = () =>
+      handler.onRefunded(payment, 500, 'refund-ref-1', session, fundsAccountId);
+
+    it('takes the money from the holding account when the request covers the top-up', async () => {
+      await refund();
+
+      expect(refunds.claimCardRefund).toHaveBeenCalledWith(
+        payment._id,
+        500,
+        session,
+      );
+      expect(wallet.transfer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: EntryType.TOP_UP_REFUND,
+          fromAccountId: holdingId,
+          toAccountId: fundsAccountId,
+        }),
+        session,
+      );
+      expect(wallet.findUserWallet).not.toHaveBeenCalled();
+    });
+
+    it('takes the money from the wallet when no request covers the top-up', async () => {
+      refunds.claimCardRefund.mockResolvedValue(null);
+
+      await refund();
+
+      expect(wallet.transfer).toHaveBeenCalledWith(
+        expect.objectContaining({ fromAccountId: 'owner-wallet' }),
+        session,
+      );
+    });
+
+    it('tells the user after the refund is recorded', async () => {
+      await handler.afterRefunded(payment);
+
+      expect(refunds.notifyCompleted).toHaveBeenCalledWith({
+        paymentId: payment._id,
+      });
     });
   });
 });

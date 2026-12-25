@@ -20,6 +20,9 @@ export type LedgerAccountKind = 'user_wallet' | 'child_balance' | 'system';
  * - simulation_funding: test money, from the dev routes and the mock
  *   payment provider. Never mixed with real money.
  * - fuel_migration: from the move of the old fuel wallet to this ledger.
+ * - wallet_refund_holding: balances users asked to have refunded, until the
+ *   refund is made or cancelled. Its balance is what is still owed to them.
+ * - bank_payouts: balances paid back by bank transfer instead of to a card.
  */
 export type SystemAccountCode =
   | 'card_settlement'
@@ -28,7 +31,9 @@ export type SystemAccountCode =
   | 'gateway_clearing'
   | 'fuel_settlement'
   | 'translation_revenue'
-  | 'apple_clearing';
+  | 'apple_clearing'
+  | 'wallet_refund_holding'
+  | 'bank_payouts';
 
 /** Every one is created at startup, if missing (WalletService). */
 export const SYSTEM_ACCOUNT_CODES: SystemAccountCode[] = [
@@ -39,6 +44,8 @@ export const SYSTEM_ACCOUNT_CODES: SystemAccountCode[] = [
   'fuel_settlement',
   'translation_revenue',
   'apple_clearing',
+  'wallet_refund_holding',
+  'bank_payouts',
 ];
 
 /**

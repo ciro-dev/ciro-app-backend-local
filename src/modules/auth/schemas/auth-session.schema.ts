@@ -6,7 +6,9 @@ export type SessionRevokedReason =
   | 'logout'
   | 'unlinked'
   // The user changed their phone number on another phone.
-  | 'phone_changed';
+  | 'phone_changed'
+  // The user deleted their account.
+  | 'account_deleted';
 
 export type SessionDeviceType = 'watch' | 'phone';
 
@@ -45,7 +47,13 @@ export class AuthSession {
 
   @Prop({
     type: String,
-    enum: ['replaced', 'logout', 'unlinked', 'phone_changed'],
+    enum: [
+      'replaced',
+      'logout',
+      'unlinked',
+      'phone_changed',
+      'account_deleted',
+    ],
   })
   revokedReason?: SessionRevokedReason;
 

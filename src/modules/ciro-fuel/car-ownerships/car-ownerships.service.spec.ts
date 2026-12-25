@@ -28,8 +28,14 @@ describe('CarOwnershipsService', () => {
     carExists: jest.Mock;
     lockCarAndFindOwnerId: jest.Mock;
     runInTransaction: jest.Mock;
+    deleteCoOwnerships: jest.Mock;
+    deleteOpenInvitationsOfUser: jest.Mock;
   };
-  let transferRequestsRepository: { deletePendingForCar: jest.Mock };
+  let transferRequestsRepository: {
+    deletePendingForCar: jest.Mock;
+    cancelPendingOfUser: jest.Mock;
+    removeDriverEverywhere: jest.Mock;
+  };
   const session = {};
   let usersService: { exists: jest.Mock };
 
@@ -63,8 +69,14 @@ describe('CarOwnershipsService', () => {
       carExists: jest.fn(),
       lockCarAndFindOwnerId: jest.fn(),
       runInTransaction: jest.fn((fn: (s: unknown) => unknown) => fn(session)),
+      deleteCoOwnerships: jest.fn(),
+      deleteOpenInvitationsOfUser: jest.fn(),
     };
-    transferRequestsRepository = { deletePendingForCar: jest.fn() };
+    transferRequestsRepository = {
+      deletePendingForCar: jest.fn(),
+      cancelPendingOfUser: jest.fn(),
+      removeDriverEverywhere: jest.fn(),
+    };
     usersService = { exists: jest.fn() };
 
     const module: TestingModule = await Test.createTestingModule({
@@ -242,5 +254,19 @@ describe('CarOwnershipsService', () => {
       );
       expect(carOwnershipsRepository.delete).not.toHaveBeenCalled();
     });
+  });
+
+  it('removeUserLinks removes every tie to other people’s cars, open offers first', async () => {
+    await service.removeUserLinks(ownerId);
+
+    const steps = [
+      transferRequestsRepository.cancelPendingOfUser,
+      carOwnershipsRepository.deleteOpenInvitationsOfUser,
+      transferRequestsRepository.removeDriverEverywhere,
+      carOwnershipsRepository.deleteCoOwnerships,
+    ];
+    for (const step of steps) expect(step).toHaveBeenCalledWith(ownerId);
+    const order = steps.map((step) => step.mock.invocationCallOrder[0]);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
   });
 });

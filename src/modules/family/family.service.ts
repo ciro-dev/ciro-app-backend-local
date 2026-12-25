@@ -23,6 +23,11 @@ import {
 } from '../family-core/child-summary.service';
 import { AllowanceEventsService } from '../family-core/allowance-events.service';
 import {
+  formatSar,
+  registerTemplate,
+  templateHelpers,
+} from '../family-core/allowance-notification.templates';
+import {
   ALLOWANCE_DEFAULTS,
   MAX_CHILDREN_PER_PARENT,
 } from '../family-core/family-core.constants';
@@ -41,6 +46,28 @@ import { isDuplicateKeyError } from '../wallet/ledger.errors';
 import { LinkCodeData, LinkCodesService } from './link-codes.service';
 
 const QR_PREFIX = 'cirochat://family/link?c=';
+
+/** To the parent, when their linked child deletes their account. */
+const CHILD_ACCOUNT_DELETED = 'allowance.childAccountDeleted';
+registerTemplate(CHILD_ACCOUNT_DELETED, (v, l) => {
+  const name = templateHelpers.s(v.childName);
+  const returned = Number(v.returnedHalalas ?? 0);
+  const amount = formatSar(returned, l);
+  if (l === 'en') {
+    return {
+      title: 'Allowance turned off',
+      body:
+        `${name} deleted their account.` +
+        (returned > 0 ? ` ${amount} went back to your wallet.` : ''),
+    };
+  }
+  return {
+    title: 'تم إيقاف المصروف',
+    body:
+      `تم حذف حساب ${name}.` +
+      (returned > 0 ? ` أُعيد مبلغ ${amount} إلى محفظتك.` : ''),
+  };
+});
 
 export interface FamilyMeDto {
   role: 'none' | 'parent' | 'child';
@@ -148,9 +175,11 @@ export class FamilyService {
     }
     const childId = current.data.childUserId;
     const childUser = await this.users.findById(childId);
+    // The child deleted their account after they claimed the code.
+    if (!childUser) throw linkCodeInvalidOrExpired();
     const issued = await this.cards.issueCardForLink(
       childId,
-      childUser?.name ?? '',
+      childUser.name ?? '',
     );
     const childConfirmedAt = new Date(current.data.claimedAt ?? Date.now());
 
@@ -234,8 +263,9 @@ export class FamilyService {
   }
 
   /**
-   * Hook for the future delete-account flow (research F10, nothing calls it
-   * yet). A child is unlinked; a parent with children must unlink them first.
+   * Called when a user deletes their account (AccountDeletionService, research
+   * F10). A child is unlinked, and the parent is told; a parent with children
+   * must unlink them first.
    */
   async handleAccountDeletion(userId: string): Promise<{ unlinked: boolean }> {
     const childLink = await this.links.findActiveByChild(userId);
@@ -334,6 +364,15 @@ export class FamilyService {
         childId,
         'allowance.unlinked',
         { childId },
+        { childId },
+      );
+    } else {
+      // The account still has its name here: it is anonymized after this.
+      const child = await this.users.findById(childId);
+      await this.events.notify(
+        parentId,
+        CHILD_ACCOUNT_DELETED,
+        { childName: child?.name, returnedHalalas: returned },
         { childId },
       );
     }
