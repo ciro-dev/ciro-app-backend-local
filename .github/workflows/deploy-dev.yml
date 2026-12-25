@@ -1,0 +1,66 @@
+name: Deploy dev
+
+on:
+  push:
+    branches: [dev]
+
+concurrency:
+  group: deploy-dev
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}:dev-${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.local
+          push: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Deploy
+        env:
+          HOST: ${{ secrets.DEV_HOST }}
+          SSH_KEY: ${{ secrets.DEV_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.DEV_KNOWN_HOSTS }}
+          APP_ENV: ${{ secrets.DEV_ENV }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" | tr -d '\r' > ~/.ssh/dev
+          printf '%s\n' "$KNOWN_HOSTS" | tr -d '\r' > ~/.ssh/known_hosts
+          printf '%s\n' "$APP_ENV" | tr -d '\r' > dev/app.env
+          on_vm() { ssh -i ~/.ssh/dev -o StrictHostKeyChecking=yes "deploy@$HOST" "$1"; }
+
+          tar -C dev -cz app.env docker-compose.yml Caddyfile update.sh |
+            on_vm 'sudo tar -xz --no-same-owner -C /opt/ciro'
+          printf '%s' "$REGISTRY_TOKEN" |
+            on_vm "sudo bash /opt/ciro/update.sh '$IMAGE' '$GITHUB_ACTOR'"
+
+      - name: Check
+        run: |
+          domain="$(sed -n 's/^DOMAIN=//p' dev/app.env | tail -1)"
+          curl -fsS --retry 18 --retry-delay 10 --retry-all-errors --max-time 10 "https://$domain/health"
