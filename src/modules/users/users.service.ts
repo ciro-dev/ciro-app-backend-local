@@ -274,28 +274,26 @@ export class UsersService {
 
   /**
    * `GET /users/ciro-id/:ciroId`: another user's public profile, with their
-   * photo and bio privacy settings applied. 404 if there is no such user or
-   * either user blocked the other.
+   * photo and bio privacy settings applied. 404 if there is no such user,
+   * either user blocked the other, or the user is banned.
    *
    * With `code` (`GET /users/ciro-id/:ciroId/:code`, a scanned profile link)
    * also 404 if the link was made for a previous owner of this ciroId.
    */
   async getByCiroId(viewerId: string, requestedCiroId: string, code?: string) {
     const ciroId = requestedCiroId.toLowerCase();
-    const found = await this.usersRepository.findByCiroId(ciroId);
-    if (!found) throw new NotFoundException('User not found');
+    const profile = await this.usersRepository.findByCiroId(ciroId);
+    if (!profile) throw new NotFoundException('User not found');
 
-    const { blockedUsers, ...profile } = found;
     const ownerId = String(profile._id);
     if (code !== undefined && code !== profileCodeFor(ownerId, ciroId)) {
       throw new NotFoundException('User not found');
     }
     if (ownerId === viewerId) return profile;
 
-    const blocked =
-      (blockedUsers ?? []).some((id) => id.toString() === viewerId) ||
-      (await this.getBlockedUserIds(viewerId)).includes(ownerId);
-    if (blocked) throw new NotFoundException('User not found');
+    if (await this.usersRepository.isBlockedBetween(viewerId, ownerId)) {
+      throw new NotFoundException('User not found');
+    }
 
     if (!this.settingsReader) return profile;
     return maskProfile(
@@ -470,11 +468,6 @@ export class UsersService {
   async isGhostMode(userId: string): Promise<boolean> {
     const user = await this.usersRepository.findById(userId);
     return user?.isGhostMode === true;
-  }
-
-  async getBlockedUserIds(userId: string): Promise<string[]> {
-    const user = await this.usersRepository.findById(userId);
-    return (user?.blockedUsers ?? []).map((id) => id.toString());
   }
 
   async findManyByIds(ids: string[]) {

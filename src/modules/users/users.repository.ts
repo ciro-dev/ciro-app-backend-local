@@ -131,20 +131,68 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .exec();
   }
 
-  /** Whether one of the two has blocked the other. */
+  /** Whether nobody may use the account any more: it is deleted or banned. */
+  async isClosed(id: string): Promise<boolean> {
+    const closed = await this.userModel
+      .exists({
+        _id: id,
+        $or: [{ deletedAt: { $ne: null } }, { bannedAt: { $ne: null } }],
+      })
+      .exec();
+    return closed !== null;
+  }
+
+  /**
+   * Bans a user for [reason], or ends the ban with null. Returns whether the
+   * user exists. The caller also ends the user's logins.
+   */
+  async setBan(id: string, reason: string | null): Promise<boolean> {
+    const { matchedCount } = await this.userModel
+      .updateOne(
+        { _id: id, deletedAt: null },
+        reason === null
+          ? { $unset: { bannedAt: 1, banReason: 1 } }
+          : {
+              $set: { bannedAt: new Date(), banReason: reason },
+              $unset: { refreshToken: 1 },
+            },
+      )
+      .exec();
+    return matchedCount > 0;
+  }
+
+  /**
+   * Takes away the name, picture and text a person chose for their profile.
+   * Returns the picture, so that the caller can delete the file.
+   */
+  async clearProfile(id: string, name: string): Promise<string | undefined> {
+    const before = await this.userModel
+      .findOneAndUpdate(
+        { _id: id, deletedAt: null },
+        { $set: { name, bio: '', avatarUrl: '' } },
+        { returnDocument: 'before' },
+      )
+      .select('avatarUrl')
+      .lean()
+      .exec();
+    return before?.avatarUrl;
+  }
+
+  /** Whether one of the two has blocked the other, or is banned. */
   async isBlockedBetween(userA: string, userB: string): Promise<boolean> {
     const blocked = await this.userModel
       .exists({
         $or: [
           { _id: userA, blockedUsers: userB },
           { _id: userB, blockedUsers: userA },
+          { _id: { $in: [userA, userB] }, bannedAt: { $exists: true } },
         ],
       })
       .exec();
     return blocked !== null;
   }
 
-  /** Everyone [userId] blocked and everyone who blocked them. */
+  /** Everyone [userId] blocked, everyone who blocked them, and the banned. */
   async findBlockedEitherWay(userId: string): Promise<Set<string>> {
     return blockedEitherWay(this.userModel, userId);
   }
@@ -168,8 +216,18 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .exec();
   }
 
+  /** What staff see of the people in a report. */
+  async findForStaff(ids: Types.ObjectId[]) {
+    return this.userModel
+      .find({ _id: { $in: ids } })
+      .select('_id name ciroId bannedAt')
+      .lean()
+      .exec();
+  }
+
   /**
-   * Find all registered users whose phoneNumber is in the provided array.
+   * Find all registered users whose phoneNumber is in the provided array,
+   * without banned ones.
    * SECURITY: Only safe public fields are projected — password, refreshToken,
    * email, fcmToken, and subscription details are never returned.
    */
@@ -177,7 +235,7 @@ export class UsersRepository extends BaseRepository<UserDocument> {
     phoneNumbers: string[],
   ): Promise<Partial<UserDocument>[]> {
     return this.userModel
-      .find({ phoneNumber: { $in: phoneNumbers } })
+      .find({ phoneNumber: { $in: phoneNumbers }, bannedAt: null })
       .select('_id name phoneNumber avatarUrl isOnline updatedAt')
       .lean()
       .exec();
@@ -213,14 +271,11 @@ export class UsersRepository extends BaseRepository<UserDocument> {
       .exec();
   }
 
-  /**
-   * `GET /users/ciro-id/:ciroId`: public profile fields only. `blockedUsers`
-   * is for the caller's block check and must not be returned to the client.
-   */
+  /** `GET /users/ciro-id/:ciroId`: public profile fields only. */
   async findByCiroId(ciroId: string) {
     return this.userModel
       .findOne({ ciroId })
-      .select('_id name ciroId avatarUrl bio blockedUsers')
+      .select('_id name ciroId avatarUrl bio')
       .lean()
       .exec();
   }

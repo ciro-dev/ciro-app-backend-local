@@ -676,9 +676,49 @@ export class ChatService {
     );
     if (!message) return null;
 
+    await this.removeFilesOf(message);
+    return { chatRoomId: message.chatRoomId.toString() };
+  }
+
+  /**
+   * For staff: the same for any message, whoever sent it and however old it
+   * is. [id] is the `_id`. Null when it is already deleted.
+   */
+  async removeMessage(
+    id: string,
+  ): Promise<{ chatRoomId: string; clientMessageId?: string } | null> {
+    const message = await this.messagesRepository.softDeleteById(id);
+    if (!message) return null;
+
+    await this.removeFilesOf(message);
+    return {
+      chatRoomId: message.chatRoomId.toString(),
+      clientMessageId: message.clientMessageId,
+    };
+  }
+
+  /**
+   * For staff: deletes a group with all its messages and files. Returns the
+   * people who were in it. Safe to repeat.
+   */
+  async deleteGroup(roomId: string): Promise<string[]> {
+    const room = await this.chatRoomsRepository.findById(roomId);
+    if (room?.type !== ChatRoomType.GROUP) return [];
+
+    // One by one, and the room last: after a failure a repeat continues, and
+    // no file is left without the message that names it.
+    for (const id of await this.messagesRepository.findIdsWithFiles(roomId)) {
+      await this.removeMessage(id);
+    }
+    await this.messagesRepository.deleteAllInRoom(roomId);
+    await this.chatRoomsRepository.deleteRoom(roomId);
+    await this.removeFile(room.avatarUrl);
+    return room.participants.map(String);
+  }
+
+  private async removeFilesOf(message: MessageDocument): Promise<void> {
     await this.removeFile(message.fileUrl);
     await this.removeFile(message.metadata?.thumbnailUrl);
-    return { chatRoomId: message.chatRoomId.toString() };
   }
 
   /**

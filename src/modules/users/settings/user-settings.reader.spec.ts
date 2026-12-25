@@ -13,19 +13,21 @@ interface FakeUser {
   privacy?: Record<string, PrivacyAudience>;
   notificationSettings?: Record<string, boolean>;
   blockedUsers?: Types.ObjectId[];
+  bannedAt?: Date;
 }
 
 /**
  * A tiny in-memory stand-in for the User model: supports the filters the
  * reader uses (`_id: { $in }`, `syncedContacts: phone`,
- * `phoneNumber: { $in }`, `blockedUsers: id`) and the
- * `.select().lean().exec()` chain.
+ * `phoneNumber: { $in }`, `blockedUsers: id`, `bannedAt: { $exists }`) and
+ * the `.select().lean().exec()` chain.
  */
 interface FakeFilter {
   _id?: { $in?: Types.ObjectId[] };
   syncedContacts?: unknown;
   phoneNumber?: { $in?: string[] };
   blockedUsers?: Types.ObjectId;
+  bannedAt?: { $exists: true };
 }
 
 function fakeUserModel(users: FakeUser[]) {
@@ -46,6 +48,7 @@ function fakeUserModel(users: FakeUser[]) {
     if (blocked && !(u.blockedUsers ?? []).some((id) => id.equals(blocked))) {
       return false;
     }
+    if (filter.bannedAt && !u.bannedAt) return false;
     const phones = filter.phoneNumber?.$in;
     if (phones && !(u.phoneNumber && phones.includes(u.phoneNumber))) {
       return false;

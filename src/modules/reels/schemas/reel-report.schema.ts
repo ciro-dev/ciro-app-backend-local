@@ -1,15 +1,8 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { Document, Types } from 'mongoose';
+import { ReportReason } from '../../moderation/report-reason';
 
 export type ReelReportDocument = ReelReport & Document;
-
-export enum ReelReportReason {
-  SPAM = 'spam',
-  NUDITY = 'nudity',
-  VIOLENCE = 'violence',
-  HATE_SPEECH = 'hate_speech',
-  OTHER = 'other',
-}
 
 // v4 (FR-069): at most one report per (reel, reporter) — the unique index
 // makes a duplicate submission an idempotent no-op at the DB layer. Reports
@@ -23,8 +16,8 @@ export class ReelReport {
   @Prop({ type: Types.ObjectId, ref: 'Reel', required: true })
   videoId: Types.ObjectId;
 
-  @Prop({ type: String, enum: ReelReportReason, required: true })
-  reason: ReelReportReason;
+  @Prop({ type: String, enum: ReportReason, required: true })
+  reason: ReportReason;
 
   // Required non-empty (service-validated) iff reason === 'other'; absent otherwise.
   @Prop({ required: false, maxlength: 500 })

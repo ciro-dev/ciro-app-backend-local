@@ -14,6 +14,7 @@ import { StatusModule } from './modules/status/status.module';
 import { VideoModule } from './modules/video/video.module';
 import { MapModule } from './modules/map/map.module';
 import { TranslationModule } from './modules/translation/translation.module';
+import { ModerationModule } from './modules/moderation/moderation.module';
 import { ReelsModule } from './modules/reels/reels.module';
 import { AppLinksModule } from './modules/app-links/app-links.module';
 import { FuelPricesModule } from './modules/ciro-fuel/fuel-prices/fuel-prices.module';
@@ -107,6 +108,7 @@ const DEV_MODULES = devModules();
     MapModule,
     TranslationModule,
     ReelsModule,
+    ModerationModule,
     AppLinksModule,
     FuelPricesModule,
     StationsModule,

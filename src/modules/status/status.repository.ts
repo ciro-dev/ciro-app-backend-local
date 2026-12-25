@@ -133,6 +133,24 @@ export class StatusRepository extends BaseRepository<StatusDocument> {
       .exec();
   }
 
+  /** For staff. A status that is already gone is fine. */
+  async deleteById(id: string): Promise<void> {
+    const status = await this.statusModel
+      .findById(id)
+      .select('mediaUrl')
+      .lean()
+      .exec();
+    if (status) await this.deleteWithFile(status);
+  }
+
+  private async deleteWithFile(
+    status: Pick<StatusDocument, '_id' | 'mediaUrl'>,
+  ): Promise<void> {
+    // The file first: once the status is gone, a retry could not find it.
+    await removeStatusFile(status.mediaUrl);
+    await this.statusModel.deleteOne({ _id: status._id }).exec();
+  }
+
   /**
    * For a deleted account: deletes the user's statuses with their files, and
    * takes the user out of the views, reactions and audience of everyone
@@ -145,11 +163,7 @@ export class StatusRepository extends BaseRepository<StatusDocument> {
       .select('mediaUrl')
       .lean()
       .exec();
-    for (const status of own) {
-      // The file first: once the status is gone, a retry could not find it.
-      await removeStatusFile(status.mediaUrl);
-      await this.statusModel.deleteOne({ _id: status._id }).exec();
-    }
+    for (const status of own) await this.deleteWithFile(status);
     await this.statusModel
       .updateMany(
         {

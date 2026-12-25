@@ -2,6 +2,7 @@ import {
   Injectable,
   UnauthorizedException,
   Inject,
+  ForbiddenException,
   BadRequestException,
   ConflictException,
   NotFoundException,
@@ -342,6 +343,8 @@ export class AuthService {
 
     // Check if user exists, if not create
     let user = await this.usersService.findByPhoneNumber(phoneNumber);
+    // Only here, after the right code: nobody else learns about a ban.
+    if (user?.bannedAt) throw accountBanned();
     if (!user) {
       user = await this.usersService.create({
         phoneNumber,
@@ -417,12 +420,14 @@ export class AuthService {
   }
 
   /**
-   * Account deletion: signs the user out everywhere. Ends every phone and
-   * watch session with its sockets (`sessionRevoked { reason:
-   * 'account_deleted' }`) and deletes all push tokens. Safe to repeat.
+   * For a deleted or banned account: signs the user out everywhere. Ends every
+   * phone and watch session with its sockets (`sessionRevoked { reason }`) and
+   * deletes all push tokens. Safe to repeat.
    */
-  async endAllAccess(userId: string): Promise<void> {
-    const reason: SessionRevokedReason = 'account_deleted';
+  async endAllAccess(
+    userId: string,
+    reason: SessionRevokedReason = 'account_deleted',
+  ): Promise<void> {
     const revoked = await this.authSessions!.revokeOtherPhoneSessions(
       userId,
       undefined,
@@ -432,6 +437,7 @@ export class AuthService {
       this.wsSessions?.disconnectSession(sid, reason);
     }
     await this.revokeDeviceSession(userId, reason);
+    this.wsSessions?.disconnectUser(userId, reason);
     await this.deviceTokens!.deleteAllTokensForUser(userId);
   }
 
@@ -463,6 +469,7 @@ export class AuthService {
     }
 
     const user = await this.usersService.findById(payload.sub);
+    if (user?.bannedAt) throw new UnauthorizedException(AUTH_ERR_REVOKED);
 
     // 026: a token with `sid` belongs to a device session and rotates inside it.
     if (payload.sid) {
@@ -711,6 +718,14 @@ export class AuthService {
     delete userObj.refreshToken;
     return { ...tokens, user: userObj };
   }
+}
+
+/** The app explains this code to the user. The reason stays with the staff. */
+function accountBanned(): ForbiddenException {
+  return new ForbiddenException({
+    message: 'This account is closed because it broke the rules',
+    error: 'ACCOUNT_BANNED',
+  });
 }
 
 /** The user fields token signing and auth responses read. */

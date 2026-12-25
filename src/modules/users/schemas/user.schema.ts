@@ -226,11 +226,22 @@ export class User {
   // user as gone.
   @Prop({ type: Date, required: false })
   deletedAt?: Date;
+
+  // Set while staff keep this person out (`ModerationService.ban`): no login,
+  // and nobody else sees them (`users/blocks.ts`).
+  @Prop({ type: Date, required: false })
+  bannedAt?: Date;
+
+  /** For staff. The person never sees it. */
+  @Prop({ type: String, required: false })
+  banReason?: string;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);
 
 UserSchema.index({ syncedContacts: 1 });
+// Read with every block lookup (users/blocks.ts); nearly always empty.
+UserSchema.index({ bannedAt: 1 }, { sparse: true });
 // 021-reels-video-feed (v2): reverse-block lookup (FR-052/053) — "who has
 // blocked me" is `{ blockedUsers: myId }`, serviced by this multikey index.
 UserSchema.index({ blockedUsers: 1 });

@@ -20,7 +20,7 @@ export class AuthSessionsRepository implements OnModuleInit {
   constructor(
     @InjectModel(AuthSession.name)
     private readonly model: Model<AuthSessionDocument>,
-    // Optional for older test setups: without it no user counts as deleted.
+    // Optional for older test setups: without it no account counts as closed.
     @Optional() private readonly users?: UsersRepository,
   ) {}
 
@@ -268,11 +268,11 @@ export class AuthSessionsRepository implements OnModuleInit {
   }
 
   /**
-   * Whether the user deleted their account. For access tokens from before
+   * Whether the account is deleted or banned. For access tokens from before
    * sessions existed: they name no session, so no revoked session stops them.
    */
-  async isUserDeleted(userId: string): Promise<boolean> {
+  async isAccountClosed(userId: string): Promise<boolean> {
     if (!this.users || !Types.ObjectId.isValid(userId)) return false;
-    return this.users.isDeleted(userId);
+    return this.users.isClosed(userId);
   }
 }

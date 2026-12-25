@@ -8,11 +8,7 @@ import {
   UserSettingsReader,
 } from '../users/settings/user-settings.reader';
 import { Reel, ReelDocument, ReelStatus } from './schemas/reel.schema';
-import {
-  ReelReport,
-  ReelReportDocument,
-  ReelReportReason,
-} from './schemas/reel-report.schema';
+import { ReelReport, ReelReportDocument } from './schemas/reel-report.schema';
 import { ReelRepost, ReelRepostDocument } from './schemas/reel-repost.schema';
 import {
   NotificationEvent,
@@ -36,11 +32,13 @@ import {
   FollowedUserDto,
   ReelDto,
   ReelReportReasonValue,
+  ReelReportResult,
   ReelsRepository,
   ReelVideoRecord,
   UserSearchResultDto,
 } from './reels.repository';
 import { withCurrentCiroIds } from './reels-text.util';
+import { ReportReason } from '../moderation/report-reason';
 
 /** v6: one viewer-relevant reposter (followed ∪ self) for the badge stack. */
 interface RepostReposter {
@@ -1512,22 +1510,37 @@ export class ReelsDbRepository implements ReelsRepository {
   private async takeBackComments(authorId: Types.ObjectId): Promise<void> {
     const comments = await this.commentModel
       .find({ authorId })
-      .select('_id videoId')
+      .select('_id')
       .lean()
       .exec();
-    for (const comment of comments) {
-      const { deletedCount } = await this.commentModel
-        .deleteOne({ _id: comment._id })
-        .exec();
-      if (deletedCount === 0) continue;
-      await this.reelModel
-        .updateOne(
-          { _id: comment.videoId, commentsCount: { $gt: 0 } },
-          { $inc: { commentsCount: -1 } },
-          { timestamps: false },
-        )
-        .exec();
-    }
+    for (const comment of comments) await this.deleteComment(comment._id);
+  }
+
+  /** For a report. */
+  async findComment(
+    id: string,
+  ): Promise<{ authorId: string; text: string } | null> {
+    const comment = await this.commentModel.findById(id).lean().exec();
+    return (
+      comment && { authorId: comment.authorId.toString(), text: comment.text }
+    );
+  }
+
+  /** Deletes a comment and counts it down. One that is gone is fine. */
+  async deleteComment(id: Types.ObjectId | string): Promise<void> {
+    const comment = await this.commentModel
+      .findByIdAndDelete(id)
+      .select('videoId')
+      .lean()
+      .exec();
+    if (!comment) return;
+    await this.reelModel
+      .updateOne(
+        { _id: comment.videoId, commentsCount: { $gt: 0 } },
+        { $inc: { commentsCount: -1 } },
+        { timestamps: false },
+      )
+      .exec();
   }
 
   /** Both directions: who the user follows, and who follows the user. */
@@ -1580,12 +1593,7 @@ export class ReelsDbRepository implements ReelsRepository {
     viewerId: string,
     reason: ReelReportReasonValue,
     customReason: string | undefined,
-  ): Promise<
-    | { reported: true; alreadyReported: boolean }
-    | 'self'
-    | 'rate_limited'
-    | null
-  > {
+  ): Promise<ReelReportResult | 'self' | 'rate_limited' | null> {
     const videoId = this.toObjectId(id);
     const userId = this.toObjectId(viewerId);
     if (!videoId || !userId) return null;
@@ -1610,14 +1618,14 @@ export class ReelsDbRepository implements ReelsRepository {
       await this.reportModel.create({
         videoId,
         reporterId: userId,
-        reason: reason as ReelReportReason,
+        reason: reason as ReportReason,
         // Only `other` carries a custom reason (data-model.md v4: "absent otherwise").
         customReason: reason === 'other' ? customReason : undefined,
       });
     } catch {
       // Duplicate-key race — another request already recorded this
       // reporter's report for this reel; idempotent no-op (FR-069).
-      return { reported: true, alreadyReported: true };
+      return { alreadyReported: true, reel };
     }
 
     const threshold =
@@ -1649,7 +1657,7 @@ export class ReelsDbRepository implements ReelsRepository {
         .exec();
     }
 
-    return { reported: true, alreadyReported: false };
+    return { alreadyReported: false, reel };
   }
 
   /** v4 (FR-071): admin review backlog — hidden reels, newest-hidden-first. */

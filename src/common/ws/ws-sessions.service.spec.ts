@@ -34,6 +34,21 @@ describe('WsSessionsService', () => {
     );
   });
 
+  it('reaches every socket of a user, with or without a session', () => {
+    const { server, emit, disconnectSockets } = makeServer();
+    const service = new WsSessionsService();
+    service.attach(server as unknown as Server);
+
+    service.disconnectUser('u1', 'banned');
+
+    expect(server.to).toHaveBeenCalledWith('user:u1');
+    expect(emit).toHaveBeenCalledWith(WS_SESSION_REVOKED_EVENT, {
+      reason: 'banned',
+    });
+    expect(server.in).toHaveBeenCalledWith('user:u1');
+    expect(disconnectSockets).toHaveBeenCalledWith(true);
+  });
+
   it('keeps the first server attached (both gateways share one)', () => {
     const first = makeServer();
     const second = makeServer();

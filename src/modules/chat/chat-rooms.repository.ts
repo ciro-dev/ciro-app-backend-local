@@ -101,6 +101,10 @@ export class ChatRoomsRepository extends BaseRepository<ChatRoomDocument> {
       .exec();
   }
 
+  async deleteRoom(roomId: string): Promise<void> {
+    await this.chatRoomModel.deleteOne({ _id: roomId }).exec();
+  }
+
   /** Whether a group uses this file as its picture. */
   async isAvatarInUse(avatarUrl: string): Promise<boolean> {
     return (await this.chatRoomModel.exists({ avatarUrl }).exec()) !== null;

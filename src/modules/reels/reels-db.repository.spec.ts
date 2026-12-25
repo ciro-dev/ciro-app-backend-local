@@ -20,6 +20,12 @@ function fakeModel(rows: unknown[] = []) {
     updateMany: jest.fn(() => ({ exec: () => Promise.resolve({}) })),
     updateOne: jest.fn(() => ({ exec: () => Promise.resolve({}) })),
     findOneAndUpdate: jest.fn(),
+    // Answers the first of `rows`, as if it was still there.
+    findByIdAndDelete: jest.fn(() => ({
+      select: () => ({
+        lean: () => ({ exec: () => Promise.resolve(rows[0] ?? null) }),
+      }),
+    })),
   };
   return model;
 }
@@ -133,11 +139,14 @@ describe('ReelsDbRepository deleteAllOfUser (account deletion)', () => {
   });
 
   it('counts nothing down when another run already deleted the row', async () => {
-    for (const model of ['like', 'comment', 'follow']) {
+    for (const model of ['like', 'follow']) {
       models[model].deleteOne.mockReturnValue({
         exec: () => Promise.resolve({ deletedCount: 0 }),
       });
     }
+    models.comment.findByIdAndDelete.mockReturnValue({
+      select: () => ({ lean: () => ({ exec: () => Promise.resolve(null) }) }),
+    });
 
     await repository.deleteAllOfUser(userId.toString());
 

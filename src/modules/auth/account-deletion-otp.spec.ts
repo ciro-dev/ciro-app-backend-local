@@ -26,7 +26,7 @@ describe('AuthService account deletion', () => {
   let sms: { send: jest.Mock };
   let sessions: Record<string, jest.Mock>;
   let tokens: Record<string, jest.Mock>;
-  let ws: { disconnectSession: jest.Mock };
+  let ws: { disconnectSession: jest.Mock; disconnectUser: jest.Mock };
 
   const phone = { userId: 'u1', sessionId: 's1', deviceType: 'phone' as const };
   const watch = { userId: 'u1', sessionId: 'w1', deviceType: 'watch' as const };
@@ -70,7 +70,7 @@ describe('AuthService account deletion', () => {
       deleteByUserAndPlatform: jest.fn().mockResolvedValue(undefined),
       deleteAllTokensForUser: jest.fn().mockResolvedValue(undefined),
     };
-    ws = { disconnectSession: jest.fn() };
+    ws = { disconnectSession: jest.fn(), disconnectUser: jest.fn() };
 
     const module = await Test.createTestingModule({
       providers: [
@@ -187,6 +187,7 @@ describe('AuthService account deletion', () => {
       ['s2', 'account_deleted'],
       ['w1', 'account_deleted'],
     ]);
+    expect(ws.disconnectUser).toHaveBeenCalledWith('u1', 'account_deleted');
     expect(tokens.deleteAllTokensForUser).toHaveBeenCalledWith('u1');
   });
 });

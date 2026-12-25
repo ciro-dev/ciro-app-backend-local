@@ -554,7 +554,7 @@ describe('AuthService device sessions (026)', () => {
         { getOrThrow: () => 'secret' } as never,
         {
           isActive: jest.fn().mockResolvedValue(active),
-          isUserDeleted: jest.fn().mockResolvedValue(userDeleted),
+          isAccountClosed: jest.fn().mockResolvedValue(userDeleted),
         } as never,
       );
 

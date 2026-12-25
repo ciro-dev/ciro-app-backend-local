@@ -35,6 +35,7 @@ describe('ReelsService', () => {
   let repository: jest.Mocked<ReelsRepository>;
   let userModel: MockUserModel;
   let notifications: jest.Mocked<ReelsNotificationsService>;
+  let reports: { add: jest.Mock };
   let service: ReelsService;
 
   beforeEach(() => {
@@ -91,12 +92,14 @@ describe('ReelsService', () => {
     } as unknown as jest.Mocked<ReelsNotificationsService>;
 
     const moderationQueue = { add: jest.fn() };
+    reports = { add: jest.fn() };
 
     service = new ReelsService(
       repository,
       userModel as never,
       notifications,
       moderationQueue as never,
+      reports as never,
     );
   });
 
@@ -295,26 +298,40 @@ describe('ReelsService', () => {
   });
 
   describe('reportReel (FR-069/FR-070, v4)', () => {
-    it('returns the repository result unchanged on success', async () => {
-      repository.reportReel.mockResolvedValue({
-        reported: true,
-        alreadyReported: false,
-      });
+    const reel = {
+      creatorId: new Types.ObjectId(otherId),
+      description: 'Look at this',
+      videoUrl: '/uploads/reels/a.mp4',
+    };
+
+    it('puts a new report on the list for staff', async () => {
+      repository.reportReel.mockResolvedValue({ alreadyReported: false, reel });
       const result = await service.reportReel(reelId, viewerId, {
-        reason: 'spam',
+        reason: 'other',
+        customReason: 'Sells medicine',
       });
       expect(result).toEqual({ reported: true, alreadyReported: false });
+      expect(reports.add).toHaveBeenCalledWith(
+        viewerId,
+        {
+          type: 'reel',
+          id: reelId,
+          authorId: otherId,
+          text: 'Look at this',
+          link: '/uploads/reels/a.mp4',
+        },
+        'other',
+        'Sells medicine',
+      );
     });
 
-    it('passes alreadyReported through unchanged for a duplicate report', async () => {
-      repository.reportReel.mockResolvedValue({
-        reported: true,
-        alreadyReported: true,
-      });
+    it('does nothing for a second report by the same person', async () => {
+      repository.reportReel.mockResolvedValue({ alreadyReported: true, reel });
       const result = await service.reportReel(reelId, viewerId, {
         reason: 'spam',
       });
       expect(result).toEqual({ reported: true, alreadyReported: true });
+      expect(reports.add).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException for an unknown/non-published reel', async () => {

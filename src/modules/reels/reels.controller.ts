@@ -37,7 +37,7 @@ import {
 import { CreateCommentDto } from './dto/create-comment.dto';
 import { CreateReelDto } from './dto/create-reel.dto';
 import { SearchQueryDto } from './dto/search-query.dto';
-import { ReportReelDto } from './dto/report-reel.dto';
+import { ReportDto } from '../moderation/dto/report.dto';
 import type { AuthedRequest } from '../../common/types/authed-request';
 
 const REELS_UPLOAD_DIR = './uploads/reels';
@@ -246,7 +246,7 @@ export class ReelsController {
   reportReel(
     @Request() req: AuthedRequest,
     @Param('id') id: string,
-    @Body() dto: ReportReelDto,
+    @Body() dto: ReportDto,
   ) {
     return this.reelsService.reportReel(id, req.user.userId, dto);
   }

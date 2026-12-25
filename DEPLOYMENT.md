@@ -32,7 +32,7 @@ docker compose logs app --tail 20
 | `FIREBASE_SERVICE_ACCOUNT` | Required. The JSON key, on one line. |
 | `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Required. Without them every new reel waits forever for its check. |
 | `FRONTEND_URL` | Required. The address of the dashboard, without a slash at the end. |
-| `OPS_ALERT_WEBHOOK_URL` | Not required, but without it nobody hears about a failed backup, a wrong ledger or the daily limit of SMS. |
+| `OPS_ALERT_WEBHOOK_URL` | Not required, but without it nobody hears about a report from a user, a failed backup, a wrong ledger or the daily limit of SMS. Reports need an answer within 24 hours: see [docs/moderation.md](docs/moderation.md). |
 
 Make each secret with `openssl rand -hex 32`. Never use the same secret on two servers.
 

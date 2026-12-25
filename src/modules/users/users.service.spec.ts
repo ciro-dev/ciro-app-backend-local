@@ -48,6 +48,7 @@ describe('UsersService', () => {
       findProfileById: jest.fn(),
       updateProfile: jest.fn(),
       findByCiroId: jest.fn(),
+      isBlockedBetween: jest.fn().mockResolvedValue(false),
       changeCiroId: jest.fn(),
       replaceAvatarUrl: jest.fn(),
       findSettings: jest.fn(),
@@ -479,15 +480,11 @@ describe('UsersService', () => {
       bio: 'Hi',
     };
 
-    it('finds the user in any letter case, without the block list', async () => {
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: [new Types.ObjectId()],
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: [],
-      });
+    beforeEach(() => {
+      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue(profile);
+    });
 
+    it('finds the user in any letter case', async () => {
       await expect(
         service.getByCiroId(viewerId.toString(), 'Alice'),
       ).resolves.toEqual(profile);
@@ -504,14 +501,6 @@ describe('UsersService', () => {
 
     it('opens a QR code only for the user it was made for, not the next owner of the ciroId', async () => {
       const previousOwnerId = new Types.ObjectId().toString();
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: [],
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: [],
-      });
-
       await expect(
         service.getByCiroId(
           viewerId.toString(),
@@ -528,21 +517,16 @@ describe('UsersService', () => {
       ).rejects.toBeInstanceOf(NotFoundException);
     });
 
-    it.each([
-      ['the found user blocked the viewer', [viewerId], []],
-      ['the viewer blocked the found user', [], [ownerId]],
-    ])('throws NotFoundException when %s', async (_, byOwner, byViewer) => {
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: byOwner,
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: byViewer,
-      });
+    it('throws NotFoundException after a block or a ban', async () => {
+      (usersRepository.isBlockedBetween as jest.Mock).mockResolvedValue(true);
 
       await expect(
         service.getByCiroId(viewerId.toString(), 'alice'),
       ).rejects.toBeInstanceOf(NotFoundException);
+      expect(usersRepository.isBlockedBetween).toHaveBeenCalledWith(
+        viewerId.toString(),
+        ownerId.toString(),
+      );
     });
 
     it('hides the photo and bio the user does not show to the viewer', async () => {
@@ -558,13 +542,6 @@ describe('UsersService', () => {
         phoneLookups as unknown as PhoneLookupLimit,
         { visibilityOf } as unknown as UserSettingsReader,
       );
-      (usersRepository.findByCiroId as jest.Mock).mockResolvedValue({
-        ...profile,
-        blockedUsers: [],
-      });
-      (usersRepository.findById as jest.Mock).mockResolvedValue({
-        blockedUsers: [],
-      });
 
       await expect(
         withPrivacy.getByCiroId(viewerId.toString(), 'alice'),

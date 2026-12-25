@@ -886,11 +886,7 @@ export class ChatGateway
 
       // Route by the room stored on the message: the client may not send
       // chatRoomId, and must not be trusted to name the room.
-      const { chatRoomId } = deleted;
-      this.server.to(chatRoomId).emit('messageDeleted', {
-        clientMessageId: payload.clientMessageId,
-        chatRoomId,
-      });
+      this.emitMessageDeleted(deleted.chatRoomId, payload.clientMessageId);
     } catch (e) {
       this.logger.error(`Delete For Everyone Error: ${(e as Error).message}`);
       client.emit('messageDeleteFailed', {
@@ -1502,6 +1498,13 @@ export class ChatGateway
         `[GroupCall] could not disconnect ${userId} from room=${roomId}: ${(err as Error).message}`,
       );
     }
+  }
+
+  /** Tells everybody in the room to empty their copy of a message. */
+  emitMessageDeleted(chatRoomId: string, clientMessageId?: string): void {
+    this.server
+      .to(chatRoomId)
+      .emit('messageDeleted', { clientMessageId, chatRoomId });
   }
 
   /** Broadcasts a room-level update to all connected participants. */

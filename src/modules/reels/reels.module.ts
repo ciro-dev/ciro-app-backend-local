@@ -14,6 +14,7 @@ import { ReelsDbRepository } from './reels-db.repository';
 import { ReelsSeedService } from './reels-seed.service';
 import { ReelsNotificationsService } from './reels-notifications.service';
 import { REELS_REPOSITORY } from './reels.repository';
+import { ReportsModule } from '../moderation/reports.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { UserSettingsModule } from '../users/settings/user-settings.module';
 import { User, UserSchema } from '../users/schemas/user.schema';
@@ -60,6 +61,7 @@ import {
       { name: NotificationEvent.name, schema: NotificationEventSchema },
     ]),
     NotificationsModule,
+    ReportsModule,
     // Users' privacy settings: hides avatars/bios per viewer.
     UserSettingsModule,
     // v3: HTTP client for the Sightengine provider (video + text REST calls).
