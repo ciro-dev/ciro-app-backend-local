@@ -31,6 +31,7 @@ import {
   UpdateGroupDto,
 } from './dto/group.dto';
 import { ResolvePrivateChatDto } from './dto/resolve-private-chat.dto';
+import { DeclineCallDto } from './dto/decline-call.dto';
 import { MarkDeliveredHttpDto } from './dto/mark-delivered-http.dto';
 import { SyncStatusesDto } from './dto/sync-statuses.dto';
 import type { AuthedRequest } from '../../common/types/authed-request';
@@ -130,6 +131,22 @@ export class ChatController {
     this.chatGateway.emitDelivered(dto.chatRoomId, ids, userId);
 
     return { chatRoomId: dto.chatRoomId, clientMessageIds: ids };
+  }
+
+  /**
+   * POST /chat/calls/decline
+   *
+   * The same as the `rejectCall` socket event, for a phone where somebody
+   * declines while the app is closed. A call that no longer rings is no error.
+   */
+  @Post('calls/decline')
+  @HttpCode(HttpStatus.OK)
+  declineCall(
+    @Request() req: { user: { userId: string } },
+    @Body() dto: DeclineCallDto,
+  ) {
+    const declined = this.chatGateway.declineCall(req.user.userId, dto.callId);
+    return { declined };
   }
 
   /** Statuses of the caller's messages; messages in other rooms are left out. */

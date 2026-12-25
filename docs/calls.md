@@ -6,7 +6,7 @@ For the people who work on the app. The server side is `src/modules/chat/chat.ga
 
 1. The caller's app sends `requestCall { targetUserId, isVideo }`. `targetUserId` is a phone number.
 2. The server rings every device of the other person in two ways at the same time: the socket event `incomingCall`, and a push that also starts a closed app. It does both for every call, because an app in the background can look online while it sleeps.
-3. A device answers with `acceptCall { callerId }` or declines with `rejectCall { callerId }`. `callerId` is the caller's phone number.
+3. A device answers with `acceptCall { callerId }` or declines with `rejectCall { callerId }`. `callerId` is the caller's phone number. A phone that declines while its app is closed has no socket and sends `POST /chat/calls/decline { callId }` instead.
 4. After an answer, both sides get `callAccepted` with a LiveKit token. All other devices stop ringing.
 5. Without an answer the call ends after 45 seconds (`CALL_RING_MS` in `chat.config.ts`).
 

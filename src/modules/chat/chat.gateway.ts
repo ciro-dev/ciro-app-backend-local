@@ -1232,22 +1232,45 @@ export class ChatGateway
     const callerId = callerUser._id.toString();
     const pending = this.pendingCalls.get(callerId);
     if (pending?.targetId !== client.user.userId) return;
+    this.endDeclinedCall(callerId, pending, client.id);
+  }
+
+  /**
+   * [userId] declined a call on a phone whose app is closed. False when the
+   * call does not ring (any more) for them.
+   */
+  declineCall(userId: string, callId: string): boolean {
+    for (const [callerId, call] of this.pendingCalls) {
+      if (call.targetId === userId && call.invite.callId === callId) {
+        this.endDeclinedCall(callerId, call);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Tells the caller, and stops the other devices of the person who declined. */
+  private endDeclinedCall(
+    callerId: string,
+    call: PendingCall,
+    declinedOnSocketId?: string,
+  ): void {
+    const userId = call.targetId;
+    if (!userId) return;
     this.takePendingCall(callerId);
 
-    // Only the caller's socket that placed the call, then the receiver's
-    // other devices, which are still ringing.
+    // Only the caller's socket that placed the call.
     this.server
-      .to(pending.callerSocketId)
-      .emit('callRejected', { receiverId: client.user.userId });
+      .to(call.callerSocketId)
+      .emit('callRejected', { receiverId: userId });
     const reason = 'declined_elsewhere';
-    this.server
-      .to(`user:${client.user.userId}`)
-      .except(client.id)
-      .emit('callEnded', { callId: pending.invite.callId, reason });
-    this.stopClosedApps(pending, reason);
-    this.logger.log(
-      `[Call] User ${client.user.userId} rejected call from ${callerUser._id.toString()}`,
+    const phones = this.server.to(`user:${userId}`);
+    (declinedOnSocketId ? phones.except(declinedOnSocketId) : phones).emit(
+      'callEnded',
+      { callId: call.invite.callId, reason },
     );
+    this.stopClosedApps(call, reason);
+    this.logger.log(`[Call] User ${userId} rejected call from ${callerId}`);
   }
 
   @SubscribeMessage('endCall')

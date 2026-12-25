@@ -174,6 +174,39 @@ describe('Calls (e2e)', () => {
     });
   });
 
+  it('a phone with a closed app can decline, but only its own call', async () => {
+    await registerPhone(badr, 'android', 'fcm');
+    const annaSocket = await connect(anna);
+    const stranger = await createUser(t.app, 'Stranger');
+    call(annaSocket, badr);
+    await settle();
+    const { callId } = toAndroid[0].data;
+    const decline = (user: TestUser, body: object) =>
+      request(t.app.getHttpServer())
+        .post('/chat/calls/decline')
+        .set('Authorization', `Bearer ${user.token}`)
+        .send(body);
+
+    await decline(badr, { callId: 'something' }).expect(400);
+    const refused = await decline(stranger, { callId }).expect(200);
+    expect(refused.body.data).toEqual({ declined: false });
+    expect(annaSocket.received('callRejected')).toEqual([]);
+
+    const declined = await decline(badr, { callId }).expect(200);
+    expect(declined.body.data).toEqual({ declined: true });
+    await settle();
+    expect(annaSocket.received('callRejected')).toEqual([
+      { receiverId: badr.id },
+    ]);
+    expect(toAndroid.at(-1)?.data).toEqual({
+      type: 'callCancelled',
+      callId,
+      reason: 'declined_elsewhere',
+    });
+    const again = await decline(badr, { callId }).expect(200);
+    expect(again.body.data).toEqual({ declined: false });
+  });
+
   it('stops when the app of the caller disappears', async () => {
     await registerPhone(badr, 'android', 'fcm');
     const annaSocket = await connect(anna);
