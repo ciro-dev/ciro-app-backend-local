@@ -88,7 +88,9 @@ describe('Phone number lookups (e2e)', () => {
     await asked(PHONE_LOOKUPS_PER_DAY);
     call();
     await settle();
-    expect(socket.received('callError')).toHaveLength(1);
+    expect(socket.received('callError').slice(1)).toEqual([
+      { reason: 'call_failed' },
+    ]);
     await post('/chat/group/create', {
       name: 'Group',
       participants: [friend.phoneNumber],

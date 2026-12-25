@@ -27,4 +27,10 @@ export class VerifyPhoneChangeDto {
   @IsNotEmpty()
   @IsString()
   deviceToken?: string;
+
+  /** The same for this iPhone's call token (`apns-voip`). */
+  @IsOptional()
+  @IsNotEmpty()
+  @IsString()
+  voipToken?: string;
 }

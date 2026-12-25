@@ -14,6 +14,7 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
     getTokens: jest.fn().mockResolvedValue([
       { token: 'android-1', platform: 'fcm', locale: 'en' },
       { token: 'iphone-1', platform: 'apns', locale: 'ar' },
+      { token: 'iphone-1-calls', platform: 'apns-voip', locale: 'ar' },
       { token: 'watch-1', platform: 'apns-watch', locale: 'ar' },
     ]),
   } as unknown as DeviceTokensRepository;
@@ -21,7 +22,7 @@ describe('PushService.sendToUser (026, contracts/push-notifications.md)', () => 
 
   beforeEach(() => send.mockClear());
 
-  it('renders per token locale, sends string-only data and the FCM shape; skips watch tokens', async () => {
+  it('renders per token locale, sends string-only data and the FCM shape; skips tokens that are not from Firebase', async () => {
     await service.sendToUser(
       'u1',
       {

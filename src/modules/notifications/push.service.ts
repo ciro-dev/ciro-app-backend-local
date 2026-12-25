@@ -7,8 +7,8 @@ import {
 } from 'firebase-admin/app';
 import { getMessaging, type TokenMessage } from 'firebase-admin/messaging';
 import { DeviceTokensRepository } from './device-tokens.repository';
-import { ApnsWatchClient } from './apns-watch.client';
-import type { PushLocale } from './device-token.schema';
+import { ApnsClient } from './apns.client';
+import { isFirebasePlatform, type PushLocale } from './device-token.schema';
 import {
   UserSettingsReader,
   type PushCategory,
@@ -56,7 +56,7 @@ export class PushService implements OnModuleInit {
   constructor(
     private readonly deviceTokensRepository: DeviceTokensRepository,
     // Optional so older tests and phone-only setups can build the service without it.
-    @Optional() private readonly apnsWatch?: ApnsWatchClient,
+    @Optional() private readonly apns?: ApnsClient,
     // The user's push switches (`/users/me/notification-settings`). Optional
     // for older tests: without it every push is sent.
     @Optional() private readonly settingsReader?: UserSettingsReader,
@@ -89,24 +89,32 @@ export class PushService implements OnModuleInit {
     this.logger.log('Firebase Admin initialised');
   }
 
+  /** Whether the server has a Firebase key. Without it no phone gets a push. */
+  isReady(): boolean {
+    return getApps().length > 0;
+  }
+
   /**
-   * Hands one message to Firebase. Forgets the token when the app is no longer
-   * on that phone. Never throws and never logs the token: whoever has it could
-   * be sent the notifications of this user.
+   * Hands one message to Firebase and returns whether it was accepted. Forgets
+   * the token when the app is no longer on that phone. Never throws and never
+   * logs the token: whoever has it could be sent the notifications of this user.
    */
-  private async deliver(kind: string, message: TokenMessage): Promise<void> {
-    if (getApps().length === 0) return;
+  async deliver(kind: string, message: TokenMessage): Promise<boolean> {
+    if (!this.isReady()) return false;
     try {
       await getMessaging().send(message);
+      return true;
     } catch (err) {
       const { code, message: reason } = err as Error & { code?: string };
       this.logger.warn(`Failed to send ${kind} push: ${reason}`);
-      if (code !== 'messaging/registration-token-not-registered') return;
-      await this.deviceTokensRepository
-        .deleteToken(message.token)
-        .catch((e: Error) =>
-          this.logger.warn(`Could not delete an old token: ${e.message}`),
-        );
+      if (code === 'messaging/registration-token-not-registered') {
+        await this.deviceTokensRepository
+          .deleteToken(message.token)
+          .catch((e: Error) =>
+            this.logger.warn(`Could not delete an old token: ${e.message}`),
+          );
+      }
+      return false;
     }
   }
 
@@ -143,14 +151,16 @@ export class PushService implements OnModuleInit {
       if (doc.platform === 'apns-watch') {
         // The watch only ever gets background refresh pushes, never visible alerts.
         if (wantWatch) {
-          await this.apnsWatch?.sendBackground(
+          await this.apns?.sendBackground(
             doc.token,
             this.watchPayload(message.data),
           );
         }
         continue;
       }
-      if (wantPhone) await this.sendFcm(doc.token, message, doc.locale ?? 'ar');
+      if (wantPhone && isFirebasePlatform(doc.platform)) {
+        await this.sendFcm(doc.token, message, doc.locale ?? 'ar');
+      }
     }
   }
 
@@ -188,7 +198,7 @@ export class PushService implements OnModuleInit {
       const tokens = await this.deviceTokensRepository.getTokens(childUserId);
       for (const doc of tokens) {
         if (doc.platform !== 'apns-watch') continue;
-        await this.apnsWatch?.sendBackground(
+        await this.apns?.sendBackground(
           doc.token,
           this.watchPayload({
             childId: childUserId,
@@ -252,7 +262,7 @@ export class PushService implements OnModuleInit {
       clientMessageId?: string;
     },
   ): Promise<void> {
-    if (getApps().length === 0) return;
+    if (!this.isReady()) return;
     if (!(await this.isPushEnabled(userId, 'messages'))) return;
     const data: Record<string, string> = {
       roomId: message.roomId,
@@ -262,9 +272,7 @@ export class PushService implements OnModuleInit {
 
     const tokens = await this.deviceTokensRepository.getTokens(userId);
     for (const doc of tokens) {
-      // Watch tokens are raw APNs tokens, not FCM ones, and the watch shows
-      // no chat messages.
-      if (doc.platform === 'apns-watch') continue;
+      if (!isFirebasePlatform(doc.platform)) continue;
       await this.deliver('chat', {
         token: doc.token,
         notification: {

@@ -145,6 +145,18 @@ describe('envSchema', () => {
       },
     );
 
+    it('sends to the iPhone apps of the App Store, not to test builds', () => {
+      const withKey = { ...production, APNS_KEY_ID: 'KEY' };
+      expect(problems({ ...withKey, APNS_ENV: 'production' })).toEqual([]);
+      for (const APNS_ENV of ['sandbox', '', undefined]) {
+        expect(problems({ ...withKey, APNS_ENV })).toEqual(['APNS_ENV']);
+      }
+      // As `.env.example` has it, before there is an Apple key.
+      expect(
+        problems({ ...production, APNS_KEY_ID: '', APNS_ENV: 'sandbox' }),
+      ).toEqual([]);
+    });
+
     it('starts without an admin key, which closes the admin routes', () => {
       expect(problems({ ...production, ADMIN_API_KEY: '' })).toEqual([]);
     });

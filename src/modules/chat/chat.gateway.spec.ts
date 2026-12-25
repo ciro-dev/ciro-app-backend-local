@@ -5,6 +5,7 @@ import { JwtService } from '@nestjs/jwt';
 import { ChatService } from './chat.service';
 import { UsersService } from '../users/users.service';
 import { ConfigService } from '@nestjs/config';
+import { CallPushService } from '../notifications/call-push.service';
 import { PushService } from '../notifications/push.service';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { StatusService } from '../status/status.service';
@@ -85,6 +86,12 @@ describe('ChatGateway', () => {
   };
   const configGet = jest.fn();
   const notifyOfflineUser = jest.fn();
+  const sendToUser = jest.fn();
+  const callPush = {
+    canRing: jest.fn(),
+    ring: jest.fn(),
+    stopRinging: jest.fn(),
+  };
   const findRoomById = jest.fn();
   const isRoomMember = jest.fn();
   const socketsLeave = jest.fn();
@@ -96,6 +103,11 @@ describe('ChatGateway', () => {
     usersMock.findByPhoneNumber.mockReset();
     configGet.mockReset();
     notifyOfflineUser.mockReset().mockResolvedValue(undefined);
+    sendToUser.mockReset().mockResolvedValue(undefined);
+    // By default nobody has a phone that rings with the app closed.
+    callPush.canRing.mockReset().mockResolvedValue(false);
+    callPush.ring.mockReset().mockResolvedValue(false);
+    callPush.stopRinging.mockReset().mockResolvedValue(undefined);
     findRoomById.mockReset();
     isRoomMember.mockReset().mockResolvedValue(true);
     socketsLeave.mockReset();
@@ -136,7 +148,11 @@ describe('ChatGateway', () => {
           },
         },
         { provide: ConfigService, useValue: { get: configGet } },
-        { provide: PushService, useValue: { notifyOfflineUser } },
+        {
+          provide: PushService,
+          useValue: { notifyOfflineUser, sendToUser },
+        },
+        { provide: CallPushService, useValue: callPush },
         {
           provide: ChatRoomsRepository,
           useValue: { findById: findRoomById, isRoomMember },
@@ -574,13 +590,32 @@ describe('ChatGateway', () => {
       });
     }
 
+    /** What every socket of the callee got when the call started. */
+    const invite = () =>
+      server.emit.mock.calls.find(([event]) => event === 'incomingCall')?.[1];
+
     it('rings every device of the callee', async () => {
       await ring();
 
       expect(server.to).toHaveBeenCalledWith('user:receiver');
-      expect(server.emit).toHaveBeenCalledWith(
-        'incomingCall',
-        expect.objectContaining({ callerId: '+caller', isVideo: false }),
+      expect(invite()).toEqual({
+        callId: expect.any(String),
+        callerId: '+caller',
+        callerName: 'Caller',
+        callerAvatarUrl: '',
+        isVideo: false,
+        ringMs: expect.any(Number),
+      });
+    });
+
+    it('sends the same call as a push, also to someone who is online', async () => {
+      await ring();
+      expect(callPush.ring).toHaveBeenCalledWith(
+        'receiver',
+        expect.objectContaining({
+          callId: invite().callId,
+          callerId: '+caller',
+        }),
       );
     });
 
@@ -605,6 +640,7 @@ describe('ChatGateway', () => {
       expect(server.to).toHaveBeenCalledWith('user:receiver');
       expect(server.except).toHaveBeenCalledWith('s-phone1');
       expect(server.emit).toHaveBeenCalledWith('callEnded', {
+        callId: expect.any(String),
         reason: 'answered_elsewhere',
       });
       expect(gateway['callSockets'].get('receiver')).toBe('s-phone1');
@@ -654,6 +690,7 @@ describe('ChatGateway', () => {
       });
       expect(server.except).toHaveBeenCalledWith('s-phone2');
       expect(server.emit).toHaveBeenCalledWith('callEnded', {
+        callId: expect.any(String),
         reason: 'declined_elsewhere',
       });
       expect(gateway['pendingCalls'].size).toBe(0);
@@ -666,22 +703,154 @@ describe('ChatGateway', () => {
 
       await gateway.handleDisconnect(callerPhone2);
 
-      expect(gateway['pendingCalls'].get('caller')).toEqual({
+      expect(gateway['pendingCalls'].get('caller')).toMatchObject({
         targetId: 'receiver',
         callerSocketId: 's-caller',
       });
     });
 
-    it('a callee with no open socket gets target_offline', async () => {
-      usersMock.lookUpPhoneNumber.mockResolvedValue({
-        _id: { toString: () => 'nobody' },
-      });
-
+    it('a repeated answer does not touch a newer call of the caller', async () => {
       await ring();
+      await gateway.handleAcceptCall(phone1, { callerId: '+caller' });
+      const other = { targetId: 'other', callerSocketId: 's-caller-2' };
+      gateway['pendingCalls'].set('caller', other as never);
 
-      expect(caller.emit).toHaveBeenCalledWith('callError', {
-        reason: 'target_offline',
+      await gateway.handleAcceptCall(phone1, { callerId: '+caller' });
+
+      expect(gateway['pendingCalls'].get('caller')).toBe(other);
+      expect(server.to).not.toHaveBeenCalledWith('s-caller-2');
+    });
+
+    describe('when no app of the callee is open', () => {
+      beforeEach(async () => {
+        await gateway.handleDisconnect(phone1);
+        await gateway.handleDisconnect(phone2);
+        server.to.mockClear();
+        server.emit.mockClear();
       });
+
+      it('and no phone of theirs rings, the caller hears target_offline', async () => {
+        await ring();
+
+        expect(caller.emit).toHaveBeenCalledWith('callError', {
+          reason: 'target_offline',
+        });
+        expect(callPush.ring).not.toHaveBeenCalled();
+        expect(gateway['pendingCalls'].size).toBe(0);
+      });
+
+      it('a push rings the phone', async () => {
+        callPush.canRing.mockResolvedValue(true);
+        callPush.ring.mockResolvedValue(true);
+        await ring();
+
+        expect(callPush.ring).toHaveBeenCalledTimes(1);
+        expect(caller.emit).not.toHaveBeenCalledWith(
+          'callError',
+          expect.anything(),
+        );
+        expect(gateway['pendingCalls'].size).toBe(1);
+      });
+
+      it('a push that reaches no phone ends the call at once', async () => {
+        callPush.canRing.mockResolvedValue(true);
+        await ring();
+
+        expect(caller.emit).toHaveBeenCalledWith('callError', {
+          reason: 'target_offline',
+        });
+        expect(gateway['pendingCalls'].size).toBe(0);
+      });
+    });
+
+    it('stops the closed apps only after the call push is out', async () => {
+      let sent: (reached: boolean) => void = () => undefined;
+      callPush.ring.mockReturnValue(
+        new Promise<boolean>((resolve) => (sent = resolve)),
+      );
+      await ring();
+      gateway.handleEndCall(caller);
+      await new Promise(setImmediate);
+      expect(callPush.stopRinging).not.toHaveBeenCalled();
+
+      sent(true);
+      await new Promise(setImmediate);
+      expect(callPush.stopRinging).toHaveBeenCalledWith(
+        'receiver',
+        invite().callId,
+        'caller_canceled',
+      );
+    });
+
+    it('nobody rings when the caller hangs up before the call is placed', async () => {
+      let found: (user: unknown) => void = () => undefined;
+      usersMock.lookUpPhoneNumber.mockReturnValue(
+        new Promise((resolve) => (found = resolve)),
+      );
+      const placing = ring();
+      await new Promise(setImmediate);
+      gateway.handleEndCall(caller);
+      found({ _id: { toString: () => 'receiver' } });
+      await placing;
+
+      expect(invite()).toBeUndefined();
+      expect(callPush.ring).not.toHaveBeenCalled();
+      expect(gateway['pendingCalls'].size).toBe(0);
+    });
+
+    it('the caller hears when the server could not place the call', async () => {
+      usersMock.findById.mockRejectedValue(new Error('database down'));
+      await ring();
+      expect(caller.emit).toHaveBeenCalledWith('callError', {
+        reason: 'call_failed',
+      });
+    });
+  });
+
+  describe('group calls and closed apps', () => {
+    const member = (id: string) => ({ toString: () => id });
+    const start = () =>
+      gateway.handleRequestGroupCall(mockSocket, {
+        chatRoomId: 'g1',
+        isVideo: false,
+      });
+
+    beforeEach(() => {
+      configGet.mockReturnValue('test-secret-test-secret-test-secret');
+      usersMock.findById.mockResolvedValue({
+        name: 'Anna',
+        phoneNumber: '+123',
+      });
+      findRoomById.mockResolvedValue({
+        name: 'Family',
+        participants: ['user-123', 'open', 'closed'].map(member),
+      });
+      gateway['hasForegroundSocket'] = jest.fn((id: string) =>
+        Promise.resolve(id === 'open'),
+      );
+    });
+
+    it('members without an open app get a notification that opens the chat', async () => {
+      await start();
+      await new Promise(setImmediate);
+
+      expect(sendToUser).toHaveBeenCalledTimes(1);
+      const [userId, message, options] = sendToUser.mock.calls[0];
+      expect(userId).toBe('closed');
+      expect(message.data).toEqual({ roomId: 'g1', chatRoomId: 'g1' });
+      expect(message.render('en')).toEqual({
+        title: 'Family',
+        body: 'Group call from Anna',
+      });
+      expect(message.render('ar').body).toBe('مكالمة جماعية من Anna');
+      expect(options).toEqual({ audience: 'phone', category: 'calls' });
+    });
+
+    it('once for each call', async () => {
+      await start();
+      await start();
+      await new Promise(setImmediate);
+      expect(sendToUser).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -1166,6 +1335,7 @@ describe('ChatGateway', () => {
               notifyOfflineUser: jest.fn().mockResolvedValue(undefined),
             },
           },
+          { provide: CallPushService, useValue: callPush },
           {
             provide: ChatRoomsRepository,
             useValue: { findById: jest.fn(), findOne: jest.fn() },
@@ -1263,6 +1433,7 @@ describe('ChatGateway', () => {
               notifyOfflineUser: jest.fn().mockResolvedValue(undefined),
             },
           },
+          { provide: CallPushService, useValue: callPush },
           {
             provide: ChatRoomsRepository,
             useValue: { findById: jest.fn(), findOne: jest.fn() },

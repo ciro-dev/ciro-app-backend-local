@@ -5,6 +5,13 @@ export const CHAT_CONFIG = {
    * minimized, network blip) before the other side is told it ended.
    */
   CALL_RECONNECT_GRACE_MS: 30_000,
+  /** How long a 1-to-1 call rings before it ends without an answer. */
+  CALL_RING_MS: 45_000,
+  /**
+   * How many calls one user may place in a minute. Every call wakes the phones
+   * of the other person, also when the app is closed there.
+   */
+  CALLS_PER_MINUTE: 10,
   /**
    * How long a user's last socket may be gone before they are shown offline,
    * so a quick reconnect (token refresh, network switch) does not flicker.

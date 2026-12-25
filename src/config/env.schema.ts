@@ -124,11 +124,25 @@ export const envSchema = Joi.object({
   ISSUER_PROVIDER: Joi.string().valid('stub').default('stub'),
   ALLOWANCE_MAX_AMOUNT_HALALAS: Joi.number().integer().min(1).default(1000000),
   ALLOWANCE_MAX_REQUEST_HALALAS: Joi.number().integer().min(1).default(50000),
+  // Pushes that go straight to Apple: iPhone calls, and the watch. For calls
+  // APPLE_BUNDLE_ID is needed too.
   APNS_KEY_ID: Joi.string().optional().allow(''),
   APNS_TEAM_ID: Joi.string().optional().allow(''),
   APNS_PRIVATE_KEY: Joi.string().optional().allow(''),
   APNS_WATCH_TOPIC: Joi.string().optional().allow(''),
-  APNS_ENV: Joi.string().valid('sandbox', 'production').optional().allow(''),
+  // Apps from the App Store and TestFlight belong to `production`. On `sandbox`
+  // Apple calls their tokens wrong, and the server would forget them all.
+  APNS_ENV: Joi.string()
+    .valid('sandbox', 'production')
+    .optional()
+    .allow('')
+    .when('NODE_ENV', {
+      is: 'production',
+      then: Joi.when('APNS_KEY_ID', {
+        is: Joi.string().min(1).required(),
+        then: Joi.string().invalid('', 'sandbox').required(),
+      }),
+    }),
   OPS_ALERT_WEBHOOK_URL: Joi.string().uri().optional().allow(''),
 
   // SMS (login OTP). 'none' logs the message and uses the fixed dev

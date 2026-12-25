@@ -31,6 +31,7 @@ docker compose logs app --tail 20
 | `SMS_PROVIDER`, `SMS_API_KEY`, `SMS_SENDER_ID` | Required, with `SMS_PROVIDER=taqnyat`. Without a real provider every login code would be `123456`. |
 | `REVIEW_PHONE_NUMBER`, `REVIEW_LOGIN_CODE` | Only while Apple or Google reviews the app: see [Store review](#store-review). |
 | `FIREBASE_SERVICE_ACCOUNT` | Required. The JSON key, on one line. |
+| `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_PRIVATE_KEY`, `APNS_ENV`, `APPLE_BUNDLE_ID` | Not required, but without them an iPhone does not ring while the app is closed: see [Calls on iPhones](#calls-on-iphones). |
 | `SIGHTENGINE_API_USER`, `SIGHTENGINE_API_SECRET` | Required. Without them every new reel waits forever for its check. Five models look at one picture for every two seconds of video, so choose a plan with enough operations. Descriptions are checked in English only: Sightengine offers Arabic on request (`checkText` in `sightengine.provider.ts`). |
 | `FRONTEND_URL` | Required. The address of the dashboard, without a slash at the end. |
 | `OPS_ALERT_WEBHOOK_URL` | Not required, but without it nobody hears about a report from a user, a failed backup, a wrong ledger or the daily limit of SMS. Reports need an answer within 24 hours: see [docs/moderation.md](docs/moderation.md). |
@@ -83,6 +84,18 @@ To go back: `git checkout <the version from step 2>`, then `docker compose up -d
   ```
 - Older versions wrote private messages to the log. The update deletes the old container together with its log. If you copied logs to another place, delete them there.
 - Photos and videos of statuses from the 24 hours before the update do not open any more, because their folder moved.
+
+## Calls on iPhones
+
+Calls go to iPhones straight through Apple, not through Firebase.
+
+1. In the Apple Developer account, open Certificates, Identifiers & Profiles > Keys and make a key with Apple Push Notifications service (APNs). Apple gives the file `AuthKey_<key id>.p8` only once, so keep it in a safe place.
+2. Upload the same file in the Firebase console (Project settings > Cloud Messaging). Messages to iPhones need it there.
+3. Set `APNS_KEY_ID` and `APNS_TEAM_ID`, and `APNS_PRIVATE_KEY` to the content of the file on one line: `awk 'NF {printf "%s\\n", $0}' AuthKey_<key id>.p8`
+4. Set `APNS_ENV=production` and `APPLE_BUNDLE_ID` to the bundle id of the app. Then run `docker compose up -d`.
+5. Install the app from TestFlight on an iPhone, close it and call it. The log must not say `APNs answered`.
+
+How calls work: [docs/calls.md](docs/calls.md).
 
 ## Store review
 

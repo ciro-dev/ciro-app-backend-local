@@ -4,7 +4,8 @@ import { MongooseModule } from '@nestjs/mongoose';
 import { DeviceToken, DeviceTokenSchema } from './device-token.schema';
 import { DeviceTokensRepository } from './device-tokens.repository';
 import { PushService } from './push.service';
-import { ApnsWatchClient } from './apns-watch.client';
+import { ApnsClient } from './apns.client';
+import { CallPushService } from './call-push.service';
 import { UserSettingsModule } from '../users/settings/user-settings.module';
 
 @Module({
@@ -16,7 +17,7 @@ import { UserSettingsModule } from '../users/settings/user-settings.module';
       { name: DeviceToken.name, schema: DeviceTokenSchema },
     ]),
   ],
-  providers: [DeviceTokensRepository, PushService, ApnsWatchClient],
-  exports: [PushService, DeviceTokensRepository, ApnsWatchClient],
+  providers: [DeviceTokensRepository, PushService, ApnsClient, CallPushService],
+  exports: [PushService, DeviceTokensRepository, CallPushService],
 })
 export class NotificationsModule {}

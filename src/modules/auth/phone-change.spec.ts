@@ -59,8 +59,10 @@ describe('AuthService phone-number change', () => {
     };
     tokens = {
       getTokens: jest.fn().mockResolvedValue([
-        { token: 'this-phone', platform: 'fcm' },
+        { token: 'this-phone', platform: 'apns' },
+        { token: 'this-phone-calls', platform: 'apns-voip' },
         { token: 'other-phone', platform: 'apns' },
+        { token: 'other-phone-calls', platform: 'apns-voip' },
         { token: 'watch', platform: 'apns-watch' },
       ]),
       deleteTokenForUser: jest.fn().mockResolvedValue(undefined),
@@ -183,13 +185,18 @@ describe('AuthService phone-number change', () => {
     });
 
     it('deletes the other phones’ push tokens, keeping this phone and the watch', async () => {
-      await service.verifyPhoneChange(phone, NEW, '123456', 'this-phone');
-
-      expect(tokens.deleteTokenForUser).toHaveBeenCalledTimes(1);
-      expect(tokens.deleteTokenForUser).toHaveBeenCalledWith(
-        'u1',
-        'other-phone',
+      await service.verifyPhoneChange(
+        phone,
+        NEW,
+        '123456',
+        'this-phone',
+        'this-phone-calls',
       );
+
+      expect(tokens.deleteTokenForUser.mock.calls).toEqual([
+        ['u1', 'other-phone'],
+        ['u1', 'other-phone-calls'],
+      ]);
     });
 
     it('re-issues tokens inside this phone session, without a password', async () => {

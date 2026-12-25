@@ -5,11 +5,22 @@ export type DeviceTokenDocument = DeviceToken & Document;
 
 /**
  * `fcm` = Android FCM token; `apns` = FCM token from an iPhone (research F8);
+ * `apns-voip` = PushKit token of an iPhone, used only to ring for calls;
  * `apns-watch` = raw APNs token from the watch app, used only for background
  * refresh pushes (026, research R9).
  */
-export const DEVICE_PLATFORMS = ['fcm', 'apns', 'apns-watch'] as const;
+export const DEVICE_PLATFORMS = [
+  'fcm',
+  'apns',
+  'apns-voip',
+  'apns-watch',
+] as const;
 export type DevicePlatform = (typeof DEVICE_PLATFORMS)[number];
+
+/** Whether the token belongs to Firebase. The others go straight to Apple. */
+export function isFirebasePlatform(platform: DevicePlatform): boolean {
+  return platform === 'fcm' || platform === 'apns';
+}
 export const PUSH_LOCALES = ['ar', 'en'] as const;
 export type PushLocale = (typeof PUSH_LOCALES)[number];
 

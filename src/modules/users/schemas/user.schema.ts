@@ -51,8 +51,8 @@ export class PrivacySettings {
 /**
  * Server-side push switches (notification screen in the app). "Vibrate" is
  * a device setting and is not stored here. `PushService` checks them before
- * a visible phone push (`UserSettingsReader.pushEnabled`); `calls` has no
- * push to gate yet (calls ring over the socket).
+ * a visible phone push (`UserSettingsReader.pushEnabled`). With `calls` off, a
+ * call rings only while the app is open (`CallPushService`).
  */
 @Schema({ _id: false })
 export class NotificationSettings {

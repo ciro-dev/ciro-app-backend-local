@@ -24,6 +24,7 @@ import {
   forwardRef,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { randomUUID } from 'crypto';
 import type { Redis } from 'ioredis';
 import { AccessToken, RoomServiceClient } from 'livekit-server-sdk';
 import { ChatService } from './chat.service';
@@ -38,7 +39,13 @@ import { AcceptCallDto } from './dto/accept-call.dto';
 import { RejectCallDto } from './dto/reject-call.dto';
 import type { MessageDocument } from './schemas/message.schema';
 import { CHAT_CONFIG } from './chat.config';
+import {
+  CallPushService,
+  type CallInvite,
+  type CallStopReason,
+} from '../notifications/call-push.service';
 import { PushService } from '../notifications/push.service';
+import { countInWindow } from '../../common/utils/count-in-window.util';
 import { ChatRoomsRepository } from './chat-rooms.repository';
 import { StatusService } from '../status/status.service';
 import { CreateStatusDto } from '../status/dto/create-status.dto';
@@ -62,9 +69,19 @@ interface ChatSocketData {
 
 /** Outgoing 1-on-1 call that has not been answered yet. */
 interface PendingCall {
-  targetId: string;
+  /**
+   * Who is being called. Null after a block: then nothing rings, and for the
+   * caller it looks like a person who does not answer.
+   */
+  targetId: string | null;
   /** The caller's socket that placed the call: only it gets the answer. */
   callerSocketId: string;
+  invite: Omit<CallInvite, 'ringMs'>;
+  /** Ends the call when nobody answers. */
+  timer: NodeJS.Timeout;
+  endsAt: number;
+  /** Settles once the pushes are out: whether they reached a phone. */
+  pushed: Promise<boolean>;
 }
 
 @WebSocketGateway({
@@ -96,8 +113,12 @@ export class ChatGateway
   private offlineTimers = new Map<string, NodeJS.Timeout>();
   // Outgoing 1-on-1 calls that have been requested but not yet accepted/rejected.
   // callerId -> call. Lets us notify the callee if the caller cancels before
-  // it is answered (activeCalls is only populated on accept).
+  // it is answered (activeCalls is only populated on accept), and ring a phone
+  // whose app connects only now, because the call push started it.
   private pendingCalls = new Map<string, PendingCall>();
+  // callerId -> their newest requestCall, while the server still looks the
+  // other person up. Hanging up removes it, and then nobody rings.
+  private callRequests = new Map<string, symbol>();
   // userId -> the socket that joined their current group call, so closing
   // one of their other devices does not take them out of the call.
   private groupCallSockets = new Map<string, string>();
@@ -123,6 +144,7 @@ export class ChatGateway
     private usersService: UsersService,
     private configService: ConfigService,
     private pushService: PushService,
+    private callPush: CallPushService,
     private chatRoomsRepository: ChatRoomsRepository,
     @Inject('REDIS_CLIENT') private readonly redis: Redis,
     @Inject(forwardRef(() => StatusService))
@@ -235,6 +257,8 @@ export class ChatGateway
     this.callGraceTimers.clear();
     for (const timer of this.offlineTimers.values()) clearTimeout(timer);
     this.offlineTimers.clear();
+    for (const call of this.pendingCalls.values()) clearTimeout(call.timer);
+    this.pendingCalls.clear();
   }
 
   /**
@@ -305,6 +329,95 @@ export class ChatGateway
       );
     }, CHAT_CONFIG.CALL_RECONNECT_GRACE_MS);
     this.callGraceTimers.set(userId, timer);
+  }
+
+  /** What the phones of the called person get about [call]. */
+  private inviteTo(call: PendingCall): CallInvite {
+    const ringMs = Math.max(0, call.endsAt - Date.now());
+    return { ...call.invite, ringMs };
+  }
+
+  /** Takes [callerId]'s unanswered call out of the list, if there is one. */
+  private takePendingCall(callerId: string): PendingCall | undefined {
+    const call = this.pendingCalls.get(callerId);
+    if (!call) return undefined;
+    clearTimeout(call.timer);
+    this.pendingCalls.delete(callerId);
+    return call;
+  }
+
+  /** Ends [callerId]'s unanswered call: the other person's phones stop ringing. */
+  private cancelPendingCall(
+    callerId: string,
+    reason: CallStopReason,
+  ): PendingCall | undefined {
+    const call = this.takePendingCall(callerId);
+    if (call?.targetId) {
+      const { callId } = call.invite;
+      this.emitToUser(call.targetId, 'callEnded', { callId, reason });
+      this.stopClosedApps(call, reason);
+    }
+    return call;
+  }
+
+  /** The part of the phones of the called person that no socket reaches. */
+  private stopClosedApps(call: PendingCall, reason: CallStopReason): void {
+    const { targetId, invite, pushed } = call;
+    if (!targetId) return;
+    // After the call push, never before it: that phone would ring to the end.
+    void pushed
+      .then((reached) =>
+        reached
+          ? this.callPush.stopRinging(targetId, invite.callId, reason)
+          : undefined,
+      )
+      .catch((err: Error) =>
+        this.logger.warn(`[Call] stop push failed: ${err.message}`),
+      );
+  }
+
+  private endUnansweredCall(callerId: string): void {
+    const call = this.cancelPendingCall(callerId, 'no_answer');
+    if (!call) return;
+    this.server.to(call.callerSocketId).emit('callEnded', {
+      callId: call.invite.callId,
+      reason: 'no_answer',
+    });
+    this.logger.log(`[Call] Nobody answered the call of ${callerId}`);
+  }
+
+  /** Whether [userId] is in a call, places one or is being called. */
+  private isBusy(userId: string): boolean {
+    if (this.activeCalls.has(userId) || this.pendingCalls.has(userId)) {
+      return true;
+    }
+    for (const call of this.pendingCalls.values()) {
+      if (call.targetId === userId) return true;
+    }
+    for (const call of this.activeGroupCalls.values()) {
+      if (call.participants.has(userId)) return true;
+    }
+    return false;
+  }
+
+  /** Counts a call of [userId]. False above CALLS_PER_MINUTE. */
+  private async mayPlaceCall(userId: string): Promise<boolean> {
+    // Without Redis there is no count, and calls go on.
+    const placed = await countInWindow(this.redis, `calls:${userId}`, 60).catch(
+      () => 0,
+    );
+    return placed <= CHAT_CONFIG.CALLS_PER_MINUTE;
+  }
+
+  /** The caller's photo, unless their privacy settings hide it from [viewerId]. */
+  private async callerPhoto(
+    viewerId: string,
+    callerId: string,
+    avatarUrl?: string,
+  ): Promise<string> {
+    if (!avatarUrl) return '';
+    const visible = await this.settingsReader?.visibilityOf(viewerId, callerId);
+    return visible && !visible.profilePhoto ? '' : avatarUrl;
   }
 
   /** A LiveKit token that lets [identity] into the call in [room]. */
@@ -461,6 +574,15 @@ export class ChatGateway
         }
       }
 
+      // Somebody is calling this user right now. The app may be open only
+      // because the call push started it. Sent before `connected`, so that an
+      // app that shows another call then knows that it is over.
+      for (const call of this.pendingCalls.values()) {
+        if (call.targetId === user.userId) {
+          client.emit('incomingCall', this.inviteTo(call));
+        }
+      }
+
       // Notify the client that connection + room-joining was successful
       client.emit('connected', {
         userId: client.user.userId,
@@ -503,12 +625,8 @@ export class ChatGateway
 
       // --- Cancel a pending (unanswered) outgoing call on disconnect ---
       // Only when the socket that placed the call closed.
-      const pending = this.pendingCalls.get(userId);
-      if (pending?.callerSocketId === client.id) {
-        this.pendingCalls.delete(userId);
-        this.emitToUser(pending.targetId, 'callEnded', {
-          reason: 'caller_disconnected',
-        });
+      if (this.pendingCalls.get(userId)?.callerSocketId === client.id) {
+        this.cancelPendingCall(userId, 'caller_disconnected');
       }
 
       // --- FR-026: Clean up group calls on disconnect ---
@@ -905,53 +1023,104 @@ export class ChatGateway
     @MessageBody() payload: RequestCallDto,
   ) {
     if (!client.user) return;
+    const { userId: callerId, phoneNumber } = client.user;
+    const refuse = (reason: string) => {
+      client.emit('callError', { reason });
+      this.logger.log(`[Call] Call of ${callerId} refused: ${reason}`);
+    };
+    const request = Symbol('requestCall');
+    this.callRequests.set(callerId, request);
 
     try {
-      const caller = await this.usersService.findById(client.user.userId);
+      if (!(await this.mayPlaceCall(callerId))) {
+        refuse('too_many_calls');
+        return;
+      }
+      const caller = await this.usersService.findById(callerId);
       if (!caller) throw new Error('Caller not found');
       const targetUser = await this.usersService.lookUpPhoneNumber(
-        client.user.userId,
+        callerId,
         payload.targetUserId,
       );
-
       if (!targetUser) {
-        client.emit('callError', { reason: 'user_not_found' });
+        refuse('user_not_found');
         return;
       }
 
       const targetId = targetUser._id.toString();
-      // After a block the call looks like a call to someone who is offline.
-      const canRing =
-        !(await this.chatService.isBlockedBetween(
-          client.user.userId,
-          targetId,
-        )) && (await this.isOnline(targetId));
-      if (canRing) {
-        // Target is online — track as pending so a pre-answer cancel can notify it.
-        this.pendingCalls.set(client.user.userId, {
-          targetId,
-          callerSocketId: client.id,
-        });
-        // Rings on every device of the target; the one that answers wins
-        // (handleAcceptCall tells the others).
-        this.emitToUser(targetId, 'incomingCall', {
-          callerId: client.user.phoneNumber,
-          callerName: caller.name,
-          callerAvatar: '', // Set when user schema has an avatar
-          isVideo: payload.isVideo,
-        });
-        this.logger.log(
-          `[Call] Call requested from ${client.user.userId} to ${targetId}`,
-        );
-      } else {
-        // Target is offline
-        client.emit('callError', { reason: 'target_offline' });
-        this.logger.log(
-          `[Call] Call requested from ${client.user.userId} to ${targetId} but target is offline`,
-        );
+      const online = await this.isOnline(targetId);
+      if (!online && !(await this.callPush.canRing(targetId))) {
+        refuse('target_offline');
+        return;
       }
+      // After a block the caller learns nothing about the other person. It
+      // rings for them, as with anybody who does not answer.
+      const blocked = await this.chatService.isBlockedBetween(
+        callerId,
+        targetId,
+      );
+      const callerAvatarUrl = await this.callerPhoto(
+        targetId,
+        callerId,
+        caller.avatarUrl,
+      );
+      // The caller hung up or left while the server looked all this up.
+      if (client.disconnected) return;
+      if (this.callRequests.get(callerId) !== request) return;
+
+      // The app has one call at a time, so a new one ends the one before.
+      this.cancelPendingCall(callerId, 'caller_canceled');
+      // No `await` from here to `set`, or two callers could both get through.
+      if (!blocked && (targetId === callerId || this.isBusy(targetId))) {
+        refuse('target_busy');
+        return;
+      }
+      const call: PendingCall = {
+        targetId: blocked ? null : targetId,
+        callerSocketId: client.id,
+        invite: {
+          callId: randomUUID(),
+          callerId: phoneNumber,
+          callerName: caller.name?.trim() || phoneNumber,
+          callerAvatarUrl,
+          isVideo: payload.isVideo,
+        },
+        timer: setTimeout(
+          () => this.endUnansweredCall(callerId),
+          CHAT_CONFIG.CALL_RING_MS,
+        ),
+        endsAt: Date.now() + CHAT_CONFIG.CALL_RING_MS,
+        pushed: Promise.resolve(false),
+      };
+      this.pendingCalls.set(callerId, call);
+      this.logger.log(`[Call] Call requested from ${callerId} to ${targetId}`);
+      if (blocked) return;
+
+      // Rings on every device of the target; the one that answers wins
+      // (handleAcceptCall tells the others). The push goes out for every call,
+      // because an app in the background can look online while it sleeps.
+      this.emitToUser(targetId, 'incomingCall', this.inviteTo(call));
+      call.pushed = this.callPush
+        .ring(targetId, this.inviteTo(call))
+        .catch((err: Error) => {
+          this.logger.warn(`[Call] call push failed: ${err.message}`);
+          return false;
+        });
+      if (online || (await call.pushed)) return;
+
+      // Neither a socket nor a push got through, so nothing rings.
+      if (this.pendingCalls.get(callerId) !== call) return;
+      if (await this.isOnline(targetId)) return;
+      this.takePendingCall(callerId);
+      refuse('target_offline');
     } catch (e) {
       this.logger.warn(`[Call] requestCall error: ${(e as Error).message}`);
+      // Without an answer the caller would hear it ring for nothing.
+      client.emit('callError', { reason: 'call_failed' });
+    } finally {
+      if (this.callRequests.get(callerId) === request) {
+        this.callRequests.delete(callerId);
+      }
     }
   }
 
@@ -975,8 +1144,10 @@ export class ChatGateway
     const callerDbId = callerUser._id.toString();
     const receiverDbId = client.user.userId;
 
-    const pending = this.pendingCalls.get(callerDbId);
     const alreadyAccepted = this.activeCalls.get(receiverDbId) === callerDbId;
+    const pending = alreadyAccepted
+      ? undefined
+      : this.pendingCalls.get(callerDbId);
     if (alreadyAccepted && this.callSockets.get(receiverDbId) !== client.id) {
       // Another device of the receiver answered first. Two devices with the
       // same LiveKit identity would kick each other out of the room.
@@ -994,7 +1165,7 @@ export class ChatGateway
       pending?.callerSocketId ?? this.callSockets.get(callerDbId);
 
     // Call is being answered — no longer pending.
-    this.pendingCalls.delete(callerDbId);
+    if (pending) this.takePendingCall(callerDbId);
 
     // A grace timer left over from an earlier call must not end this one.
     this.cancelCallGrace(callerDbId);
@@ -1030,11 +1201,13 @@ export class ChatGateway
     });
 
     // The receiver's other devices are still ringing: stop them.
-    if (!alreadyAccepted) {
+    if (pending) {
+      const reason = 'answered_elsewhere';
       this.server
         .to(`user:${receiverDbId}`)
         .except(client.id)
-        .emit('callEnded', { reason: 'answered_elsewhere' });
+        .emit('callEnded', { callId: pending.invite.callId, reason });
+      this.stopClosedApps(pending, reason);
     }
 
     this.logger.log(
@@ -1059,17 +1232,19 @@ export class ChatGateway
     const callerId = callerUser._id.toString();
     const pending = this.pendingCalls.get(callerId);
     if (pending?.targetId !== client.user.userId) return;
-    this.pendingCalls.delete(callerId);
+    this.takePendingCall(callerId);
 
     // Only the caller's socket that placed the call, then the receiver's
     // other devices, which are still ringing.
     this.server
       .to(pending.callerSocketId)
       .emit('callRejected', { receiverId: client.user.userId });
+    const reason = 'declined_elsewhere';
     this.server
       .to(`user:${client.user.userId}`)
       .except(client.id)
-      .emit('callEnded', { reason: 'declined_elsewhere' });
+      .emit('callEnded', { callId: pending.invite.callId, reason });
+    this.stopClosedApps(pending, reason);
     this.logger.log(
       `[Call] User ${client.user.userId} rejected call from ${callerUser._id.toString()}`,
     );
@@ -1080,6 +1255,7 @@ export class ChatGateway
     if (!client.user) return;
 
     const userId = client.user.userId;
+    this.callRequests.delete(userId);
     const partnerId = this.activeCalls.get(userId);
 
     if (partnerId) {
@@ -1095,15 +1271,8 @@ export class ChatGateway
 
     // Pre-answer cancel: the caller hung up before the callee accepted, so there
     // is no activeCalls link yet. Notify the pending callee so it stops ringing.
-    const pending = this.pendingCalls.get(userId);
-    if (pending) {
-      this.pendingCalls.delete(userId);
-      this.emitToUser(pending.targetId, 'callEnded', {
-        reason: 'caller_canceled',
-      });
-      this.logger.log(
-        `[Call] User ${userId} canceled call to ${pending.targetId}`,
-      );
+    if (this.cancelPendingCall(userId, 'caller_canceled')) {
+      this.logger.log(`[Call] User ${userId} canceled the call`);
     }
   }
 
@@ -1131,10 +1300,15 @@ export class ChatGateway
       client.emit('callError', { reason: 'not_a_participant' });
       return;
     }
+    if (!(await this.mayPlaceCall(client.user.userId))) {
+      client.emit('callError', { reason: 'too_many_calls' });
+      return;
+    }
 
     // T087: Register caller in activeGroupCalls with full tracking object
     const startedAt = new Date();
-    if (!this.activeGroupCalls.has(chatRoomId)) {
+    const isNewCall = !this.activeGroupCalls.has(chatRoomId);
+    if (isNewCall) {
       this.activeGroupCalls.set(chatRoomId, {
         participants: new Set(),
         recorders: new Set(),
@@ -1177,6 +1351,17 @@ export class ChatGateway
       // groupCallActive to everyone including caller (FR-038)
       this.emitToUser(id, 'groupCallActive', groupCallActivePayload);
     }
+    if (isNewCall) {
+      const memberIds = room.participants
+        .map((id) => id.toString())
+        .filter((id) => id !== client.user!.userId);
+      void this.notifyGroupCall(
+        memberIds,
+        chatRoomId,
+        room.name || callerName,
+        caller?.name?.trim() || callerName,
+      );
+    }
 
     // Issue a LiveKit token for the caller so they can join the room immediately.
     // Other participants join via acceptGroupCall — the caller joins right away.
@@ -1197,6 +1382,43 @@ export class ChatGateway
 
     this.logger.log(
       `[GroupCall] requestGroupCall room=${chatRoomId} by ${client.user.userId}`,
+    );
+  }
+
+  /**
+   * Tells the members who do not have the app open that a group call started.
+   * Their phones do not ring as for a 1-to-1 call: they show a notification
+   * that opens the chat, where the "Join call" button is.
+   */
+  private async notifyGroupCall(
+    memberIds: string[],
+    chatRoomId: string,
+    groupName: string,
+    callerName: string,
+  ): Promise<void> {
+    await Promise.all(
+      memberIds.map(async (id) => {
+        if (await this.hasForegroundSocket(id)) return;
+        await this.pushService.sendToUser(
+          id,
+          {
+            type: 'groupCall',
+            data: { roomId: chatRoomId, chatRoomId },
+            render: (locale) => ({
+              title: groupName,
+              body:
+                locale === 'ar'
+                  ? `مكالمة جماعية من ${callerName}`
+                  : `Group call from ${callerName}`,
+            }),
+            threadId: chatRoomId,
+            androidChannelId: 'ciro_chat_messages',
+          },
+          { audience: 'phone', category: 'calls' },
+        );
+      }),
+    ).catch((err: Error) =>
+      this.logger.warn(`[GroupCall] push failed: ${err.message}`),
     );
   }
 

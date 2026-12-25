@@ -457,18 +457,22 @@ describe('AuthService device sessions (026)', () => {
       expect(wsSessions.disconnectSession).not.toHaveBeenCalled();
     });
 
-    it('removes this phone’s push token for this user when given', async () => {
+    it('removes this phone’s push tokens for this user when given', async () => {
       jwt.verifyAsync.mockResolvedValue({
         sub: userId.toString(),
         sid,
         typ: 'refresh',
       });
 
-      await service.logout('phone-a-2', 'fcm-token-a');
+      await service.logout('phone-a-2', 'fcm-token-a', 'voip-token-a');
 
       expect(tokens.deleteTokenForUser).toHaveBeenCalledWith(
         userId.toString(),
         'fcm-token-a',
+      );
+      expect(tokens.deleteTokenForUser).toHaveBeenCalledWith(
+        userId.toString(),
+        'voip-token-a',
       );
     });
 

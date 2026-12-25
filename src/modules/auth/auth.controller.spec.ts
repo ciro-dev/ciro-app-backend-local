@@ -72,12 +72,20 @@ describe('AuthController', () => {
   });
 
   describe('logout', () => {
-    it('passes the refresh token and the optional push token to the service', async () => {
-      await controller.logout({ refreshToken: 'r1', deviceToken: 'fcm-1' });
-      expect(authService.logout).toHaveBeenCalledWith('r1', 'fcm-1');
+    it('passes the refresh token and the optional push tokens to the service', async () => {
+      await controller.logout({
+        refreshToken: 'r1',
+        deviceToken: 'fcm-1',
+        voipToken: 'voip-1',
+      });
+      expect(authService.logout).toHaveBeenCalledWith('r1', 'fcm-1', 'voip-1');
 
       await controller.logout({ refreshToken: 'r2' });
-      expect(authService.logout).toHaveBeenCalledWith('r2', undefined);
+      expect(authService.logout).toHaveBeenCalledWith(
+        'r2',
+        undefined,
+        undefined,
+      );
     });
   });
 

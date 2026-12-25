@@ -85,12 +85,17 @@ export class AuthController {
    * POST /auth/logout: signs this phone out. Authenticated by the phone's
    * refresh token, not the access token, so it works after the access token
    * has expired. The other phones and the watch stay signed in. Pass
-   * `deviceToken` to stop pushes to this phone. Idempotent: 204.
+   * `deviceToken` to stop pushes to this phone, and on an iPhone `voipToken`
+   * to stop calls. Idempotent: 204.
    */
   @HttpCode(HttpStatus.NO_CONTENT)
   @Post('logout')
   async logout(@Body() dto: LogoutDto) {
-    await this.authService.logout(dto.refreshToken, dto.deviceToken);
+    await this.authService.logout(
+      dto.refreshToken,
+      dto.deviceToken,
+      dto.voipToken,
+    );
   }
 
   /** Texts a code to the new number. See AuthService.sendPhoneChangeOtp. */
@@ -122,6 +127,7 @@ export class AuthController {
       dto.newPhoneNumber,
       dto.code,
       dto.deviceToken,
+      dto.voipToken,
     );
   }
 

@@ -161,11 +161,10 @@ describe.each(['Anna', 'Badr'])('Blocking (e2e), %s blocks', (blocker) => {
       targetUserId: badr.phoneNumber,
       isVideo: false,
     });
-    await expect(annaSocket.next('callError')).resolves.toEqual({
-      reason: 'target_offline',
-    });
     await settle();
     expect(badrSocket.received('incomingCall')).toEqual([]);
+    // For Anna it rings until nobody answers (calls.e2e-spec.ts).
+    expect(annaSocket.received('callError')).toEqual([]);
   });
 
   it('stops adding the other person to a group', async () => {

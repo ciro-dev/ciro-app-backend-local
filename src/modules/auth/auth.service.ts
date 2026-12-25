@@ -221,7 +221,8 @@ export class AuthService implements OnModuleInit {
    *   (`chatrooms.admins` holds phone numbers);
    * - logs out the user's other phones (their tokens carry the old number)
    *   and ends their sockets with `sessionRevoked { reason: 'phone_changed' }`;
-   * - deletes the user's phone push tokens except [deviceToken].
+   * - deletes the user's phone push tokens except [deviceToken] and
+   *   [voipToken].
    * The watch session is left alone. This phone's open socket still holds
    * the old number: the app must reconnect it with the new access token.
    *
@@ -233,6 +234,7 @@ export class AuthService implements OnModuleInit {
     newPhoneNumber: string,
     code: string,
     deviceToken?: string,
+    voipToken?: string,
   ) {
     this.assertPhoneCanChangeNumber(caller);
     const { userId, sessionId } = caller;
@@ -269,7 +271,7 @@ export class AuthService implements OnModuleInit {
     // A pre-session refresh token on another phone must stop working too.
     await this.usersService.updateRefreshToken(userId, null);
 
-    await this.deletePhonePushTokensExcept(userId, deviceToken);
+    await this.deletePhonePushTokensExcept(userId, [deviceToken, voipToken]);
 
     return this.reissueTokensForThisPhone(user, sessionId);
   }
@@ -312,12 +314,12 @@ export class AuthService implements OnModuleInit {
   /** Logged-out phones must not keep receiving this account's pushes. */
   private async deletePhonePushTokensExcept(
     userId: string,
-    keepToken?: string,
+    keep: (string | undefined)[],
   ): Promise<void> {
     if (!this.deviceTokens) return;
     const tokens = await this.deviceTokens.getTokens(userId);
     for (const t of tokens) {
-      if (t.platform === 'apns-watch' || t.token === keepToken) continue;
+      if (t.platform === 'apns-watch' || keep.includes(t.token)) continue;
       await this.deviceTokens.deleteTokenForUser(userId, t.token);
     }
   }
@@ -524,7 +526,11 @@ export class AuthService implements OnModuleInit {
    * expired token still logs out (the session record is closed either way).
    * A token issued before phone sessions clears `user.refreshToken` instead.
    */
-  async logout(refreshToken: string, deviceToken?: string): Promise<void> {
+  async logout(
+    refreshToken: string,
+    deviceToken?: string,
+    voipToken?: string,
+  ): Promise<void> {
     let payload: { sub?: string; sid?: string; typ?: string };
     try {
       payload = await this.jwtService.verifyAsync(refreshToken, {
@@ -555,8 +561,8 @@ export class AuthService implements OnModuleInit {
       }
     }
 
-    if (deviceToken) {
-      await this.deviceTokens?.deleteTokenForUser(userId, deviceToken);
+    for (const token of [deviceToken, voipToken]) {
+      if (token) await this.deviceTokens?.deleteTokenForUser(userId, token);
     }
   }
 
