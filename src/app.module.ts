@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { MongooseModule } from '@nestjs/mongoose';
 import { ThrottlerModule } from '@nestjs/throttler';
@@ -30,6 +30,7 @@ import { OpsAlertModule } from './common/ops-alert/ops-alert.module';
 import { envSchema } from './config/env.schema';
 import { mongoUri } from './config/mongo-uri';
 import { devModules } from './dev-modules';
+import { answerNotFound, HIDDEN_CONTROLLERS } from './hidden-features';
 import { WalletModule } from './modules/wallet/wallet.module';
 import { FamilyCoreModule } from './modules/family-core/family-core.module';
 import { CardsModule } from './modules/cards/cards.module';
@@ -137,4 +138,10 @@ const DEV_MODULES = devModules();
   controllers: [AppController],
   providers: [AppService],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    if (process.env.NODE_ENV === 'production') {
+      consumer.apply(answerNotFound).forRoutes(...HIDDEN_CONTROLLERS);
+    }
+  }
+}

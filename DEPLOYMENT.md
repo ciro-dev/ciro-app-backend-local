@@ -36,6 +36,8 @@ docker compose logs app --tail 20
 
 Make each secret with `openssl rand -hex 32`. Never use the same secret on two servers.
 
+With `NODE_ENV=production`, Ciro Fuel, the wallet and the kids allowance answer 404: version 1 does not show them (`src/hidden-features.ts`). Use `NODE_ENV=staging` on a server where you want to test them.
+
 After a change in `.env`, run `docker compose up -d`. `docker compose restart` keeps the old settings.
 
 ## First installation

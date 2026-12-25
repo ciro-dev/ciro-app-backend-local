@@ -1,8 +1,11 @@
 import { getConnectionToken } from '@nestjs/mongoose';
 import type { Connection } from 'mongoose';
 import request from 'supertest';
+import { HIDDEN_CONTROLLERS } from '../src/hidden-features';
 import { TEST_ADMIN_KEY } from './helpers/replset';
+import { routesOf } from './helpers/routes';
 import { bootServer, productionEnv, TestServer } from './helpers/server';
+import { createUser } from './helpers/users';
 
 /** The whole server with production settings, as main.ts starts it. */
 describe('Server in production (e2e)', () => {
@@ -49,6 +52,33 @@ describe('Server in production (e2e)', () => {
     await http().post('/dev/wallet/top-up').expect(404);
     await http().post('/auth/register').expect(404);
     await http().post('/auth/login').expect(404);
+  });
+
+  // Release review item P13.
+  it('hides fuel, the wallet and the kids allowance', async () => {
+    const { auth } = await createUser(server.app, 'Anna');
+    const hidden = HIDDEN_CONTROLLERS.flatMap(routesOf);
+    expect(hidden.length).toBeGreaterThan(50);
+
+    const open: string[] = [];
+    for (const { method, path } of hidden) {
+      const { status } = await http()
+        [
+          method.toLowerCase() as 'get'
+        ](path.replace(/:\w+/g, '0123456789abcdef01234567'))
+        .set(auth);
+      if (status !== 404) open.push(`${method} ${path}: ${status}`);
+    }
+    expect(open).toEqual([]);
+  });
+
+  it('still lets people delete their account and see translation minutes', async () => {
+    const { auth } = await createUser(server.app, 'Anna');
+    const deletion = await http().get('/users/me/deletion').set(auth);
+    expect(deletion.body).toMatchObject({
+      data: { canDelete: true, blockers: [] },
+    });
+    await http().get('/translation/packages').set(auth).expect(200);
   });
 
   it('answers only the dashboard address to other websites', async () => {

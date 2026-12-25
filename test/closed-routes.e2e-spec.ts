@@ -1,10 +1,11 @@
-import { RequestMethod } from '@nestjs/common';
-import type { DynamicModule, ForwardReference, Type } from '@nestjs/common';
-import {
-  METHOD_METADATA,
-  MODULE_METADATA,
-  PATH_METADATA,
-} from '@nestjs/common/constants';
+import type {
+  DynamicModule,
+  ForwardReference,
+  RequestMethod,
+  Type,
+} from '@nestjs/common';
+import { MODULE_METADATA } from '@nestjs/common/constants';
+import { Route, routesOf } from './helpers/routes';
 
 /**
  * Routes that were open without a login and are now removed: payments
@@ -42,11 +43,6 @@ type ModuleEntry =
   | Promise<DynamicModule>
   | undefined;
 
-interface Route {
-  method: string;
-  path: string;
-}
-
 async function collectControllers(root: ModuleEntry): Promise<Set<Type>> {
   const seen = new Set<unknown>();
   const controllers = new Set<Type>();
@@ -79,54 +75,6 @@ async function collectControllers(root: ModuleEntry): Promise<Set<Type>> {
 
   await visit(root);
   return controllers;
-}
-
-function joinPath(...parts: string[]): string {
-  return (
-    '/' +
-    parts
-      .flatMap((part) => part.split('/'))
-      .filter(Boolean)
-      .join('/')
-  );
-}
-
-function routesOf(controller: Type): Route[] {
-  const bases = [
-    (Reflect.getMetadata(PATH_METADATA, controller) as
-      | string
-      | string[]
-      | undefined) ?? '/',
-  ].flat();
-  const routes: Route[] = [];
-  for (
-    let proto: object | null = controller.prototype as object;
-    proto && proto !== Object.prototype;
-    proto = Object.getPrototypeOf(proto) as object | null
-  ) {
-    for (const name of Object.getOwnPropertyNames(proto)) {
-      const handler: unknown = Object.getOwnPropertyDescriptor(
-        proto,
-        name,
-      )?.value;
-      if (name === 'constructor' || typeof handler !== 'function') continue;
-      const paths = Reflect.getMetadata(PATH_METADATA, handler) as
-        | string
-        | string[]
-        | undefined;
-      if (paths === undefined) continue;
-      const method =
-        RequestMethod[
-          Reflect.getMetadata(METHOD_METADATA, handler) as RequestMethod
-        ];
-      for (const base of bases) {
-        for (const path of [paths].flat()) {
-          routes.push({ method, path: joinPath(base, path) });
-        }
-      }
-    }
-  }
-  return routes;
 }
 
 /** Whether a registered route would answer the request, params included. */
