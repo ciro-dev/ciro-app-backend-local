@@ -1,29 +1,61 @@
-import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
-import { App } from 'supertest/types';
-import { AppModule } from './../src/app.module';
+import { bootServer, productionEnv, TestServer } from './helpers/server';
 
-describe('AppController (e2e)', () => {
-  let app: INestApplication<App>;
+/** The whole server with production settings, as main.ts starts it. */
+describe('Server in production (e2e)', () => {
+  let server: TestServer;
+  const http = () => request(server.app.getHttpServer());
 
-  beforeEach(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
-      imports: [AppModule],
-    }).compile();
+  beforeAll(async () => {
+    server = await bootServer(productionEnv());
+  }, 120_000);
 
-    app = moduleFixture.createNestApplication();
-    await app.init();
+  afterAll(async () => {
+    await server?.close();
+  }, 60_000);
+
+  it('starts, and says that it is healthy', async () => {
+    const res = await http().get('/health').expect(200);
+    expect(res.body).toMatchObject({ data: { status: 'ok' } });
   });
 
-  it('/ (GET)', () => {
-    return request(app.getHttpServer())
-      .get('/')
-      .expect(200)
-      .expect('Hello World!');
+  it('has no simulator routes and no password login', async () => {
+    await http().post('/dev/wallet/top-up').expect(404);
+    await http().post('/auth/register').expect(404);
+    await http().post('/auth/login').expect(404);
   });
 
-  afterEach(async () => {
-    await app.close();
+  it('answers only the dashboard address to other websites', async () => {
+    const res = await http()
+      .get('/health')
+      .set('Origin', 'https://evil.example.test');
+    expect(res.headers['access-control-allow-origin']).toBe(
+      'https://admin.example.test',
+    );
   });
+
+  // Nginx adds the caller's address at the end of X-Forwarded-For.
+  it('counts login requests per caller, whatever address the caller invents', async () => {
+    const refresh = (forwardedFor: string) =>
+      http()
+        .post('/auth/refresh')
+        .set('X-Forwarded-For', forwardedFor)
+        .send({ refreshToken: 'x' });
+
+    for (let i = 0; i < 100; i++) {
+      await refresh(`10.0.0.${i}, 203.0.113.7`).expect(401);
+    }
+    await refresh('10.0.0.200, 203.0.113.7').expect(429);
+    await refresh('203.0.113.8').expect(401);
+  });
+
+  // Last: it takes a database away.
+  it('says that it is unhealthy when MongoDB is gone', async () => {
+    await server.replSet.stop({ doCleanup: false });
+    const res = await http().get('/health').expect(503);
+    expect(res.body).toMatchObject({
+      error: 'UNHEALTHY',
+      data: { mongodb: false, redis: true },
+    });
+  }, 20_000);
 });
