@@ -98,6 +98,11 @@ export class Reel {
   @Prop({ type: ModerationResultSchema, required: false })
   moderation?: ModerationResult;
 
+  // The app's own id for one upload. A repeated upload has the same one, so it
+  // makes no second reel. Missing on seeded reels and from older apps.
+  @Prop({ type: String, required: false })
+  uploadKey?: string;
+
   // Stored counters (FR-055) — updated via $inc alongside the relation
   // write that causes the change; never computed by aggregation on read.
   @Prop({ default: 0 })
@@ -134,6 +139,13 @@ export class Reel {
 export const ReelSchema = SchemaFactory.createForClass(Reel);
 
 ReelSchema.index({ creatorId: 1 });
+ReelSchema.index(
+  { creatorId: 1, uploadKey: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { uploadKey: { $type: 'string' } },
+  },
+);
 
 // v3: feed cursor gains a `status` equality prefix — non-owner reads always
 // filter to `published`, so this keeps the cursor pattern index-covered

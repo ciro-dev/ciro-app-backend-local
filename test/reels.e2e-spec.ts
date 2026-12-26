@@ -5,6 +5,8 @@ import { getModelToken, MongooseModule } from '@nestjs/mongoose';
 import { PassportModule } from '@nestjs/passport';
 import { BullModule, getQueueToken } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
+import { randomUUID } from 'crypto';
+import { readdirSync } from 'fs';
 import { Test, TestingModule } from '@nestjs/testing';
 import mongoose, { Model } from 'mongoose';
 import type { MongoMemoryReplSet } from 'mongodb-memory-server';
@@ -427,6 +429,99 @@ describe('Reels module (e2e)', () => {
         (profileAfter.body as ProfileBody & { stats: { totalLikes: number } })
           .stats.totalLikes,
       ).toBe(totalLikesBefore);
+    });
+  });
+
+  describe('many people at the same moment', () => {
+    it('counts every like, comment and share', async () => {
+      const reel = await reelModel.create({
+        creatorId: new mongoose.Types.ObjectId(),
+        videoUrl: '/uploads/reels/videos/test.mp4',
+        status: ReelStatus.PUBLISHED,
+      });
+      const tokens = await Promise.all(
+        Array.from({ length: 12 }, () =>
+          tokenFor(new mongoose.Types.ObjectId().toString()),
+        ),
+      );
+      const send = (action: string, token: string) =>
+        request(app.getHttpServer())
+          .post(`/api/reels/${reel._id.toString()}/${action}`)
+          .set('Authorization', `Bearer ${token}`)
+          .send(action === 'comments' ? { text: 'Hi' } : undefined)
+          .expect(201);
+      await Promise.all(
+        tokens.flatMap((token) =>
+          ['like', 'comments', 'share', 'view'].map((a) => send(a, token)),
+        ),
+      );
+      const counted = () => reelModel.findById(reel._id).lean().exec();
+      expect(await counted()).toMatchObject({
+        likesCount: 12,
+        commentsCount: 12,
+        sharesCount: 12,
+        viewsCount: 12,
+      });
+
+      await Promise.all(tokens.map((token) => send('like', token)));
+      expect(await counted()).toMatchObject({ likesCount: 0 });
+
+      // Its creator has no account, and other tests use the newest reel.
+      await reelModel.deleteOne({ _id: reel._id });
+    });
+  });
+
+  describe('For You pages', () => {
+    const page = async (token: string, limit: number, cursor?: string) => {
+      const { body } = await request(app.getHttpServer())
+        .get('/api/reels')
+        .query({ limit, ...(cursor === undefined ? {} : { cursor }) })
+        .set('Authorization', `Bearer ${token}`)
+        .expect(200);
+      return body as FeedBody;
+    };
+    const newestFirst = async () =>
+      (
+        await reelModel
+          .find({ status: ReelStatus.PUBLISHED })
+          .sort({ createdAt: -1, _id: -1 })
+          .lean()
+          .exec()
+      ).map((r) => r._id.toString());
+
+    it.each([
+      ['some reposts', 3],
+      ['a first page full of reposts', 5],
+    ])('leaves out no reel after %s', async (_name, reposts) => {
+      const token = await tokenFor(new mongoose.Types.ObjectId().toString());
+      const all = await newestFirst();
+      for (const id of all.slice(-reposts)) {
+        await request(app.getHttpServer())
+          .post(`/api/reels/${id}/repost`)
+          .set('Authorization', `Bearer ${token}`)
+          .expect(201);
+      }
+
+      const first = await page(token, 5);
+      const second = await page(token, 5, first.nextCursor!);
+      const ids = [...first.items, ...second.items].map((r) => r.id);
+      expect(ids.slice(0, reposts).sort()).toEqual(all.slice(-reposts).sort());
+      expect(ids.slice(reposts)).toEqual(all.slice(0, 10 - reposts));
+    });
+
+    it('starts again after the last reel', async () => {
+      const token = await tokenFor(new mongoose.Types.ObjectId().toString());
+      const all = await newestFirst();
+      const { items, nextCursor } = await page(
+        token,
+        5,
+        String(all.length - 2),
+      );
+      expect(items.map((r) => r.id)).toEqual([
+        ...all.slice(-2),
+        ...all.slice(0, 3),
+      ]);
+      expect(nextCursor).toBe(String(all.length + 3));
     });
   });
 
@@ -1561,6 +1656,38 @@ describe('Reels module (e2e)', () => {
     });
 
     // The content check takes only videos under 60 seconds.
+    it('makes one reel when the app repeats an upload', async () => {
+      const uploaderId = new mongoose.Types.ObjectId();
+      const token = await tokenFor(uploaderId.toString());
+      const videos = () => readdirSync('uploads/reels/videos').sort();
+      const upload = (key: string) =>
+        request(app.getHttpServer())
+          .post('/api/reels')
+          .set('Authorization', `Bearer ${token}`)
+          .set('Idempotency-Key', key)
+          .attach('video', makeTestVideoBuffer(2), {
+            filename: 'clip.mp4',
+            contentType: 'video/mp4',
+          });
+      const reels = () => reelModel.countDocuments({ creatorId: uploaderId });
+      const key = randomUUID();
+
+      const first = await upload(key).expect(201);
+      const files = videos();
+      const again = await upload(key).expect(201);
+      expect((again.body as ReelBody).id).toBe((first.body as ReelBody).id);
+      expect(await reels()).toBe(1);
+      expect(videos()).toEqual(files); // no copy stays on the disk
+
+      const both = randomUUID();
+      const [a, b] = await Promise.all([upload(both), upload(both)]);
+      expect((a.body as ReelBody).id).toBe((b.body as ReelBody).id);
+      expect(await reels()).toBe(2);
+
+      await upload('not-a-key').expect(400);
+      expect(await reels()).toBe(2);
+    });
+
     it('rejects an upload of 60 seconds with 400 and creates no reel', async () => {
       const uploaderToken = await tokenFor('000000000000000000000014');
       const before = await reelModel.countDocuments().exec();

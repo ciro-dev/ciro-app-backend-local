@@ -399,21 +399,83 @@ export class ReelsDbRepository implements ReelsRepository {
     description: string;
     hashtags: string[];
     mentions: { userId: string; ciroId: string }[];
-  }): Promise<ReelDto> {
-    const doc = await this.reelModel.create({
-      creatorId: new Types.ObjectId(params.creatorId),
-      videoUrl: params.videoUrl,
-      thumbnailUrl: params.thumbnailUrl,
-      description: params.description,
-      hashtags: params.hashtags,
-      mentions: params.mentions.map((m) => ({
-        userId: new Types.ObjectId(m.userId),
-        ciroId: m.ciroId,
-      })),
-      status: ReelStatus.PENDING_MODERATION,
-    });
-    const [hydrated] = await this.hydrate([doc], params.creatorId);
-    return hydrated;
+    uploadKey?: string;
+  }): Promise<{ reel: ReelDto; created: boolean }> {
+    const creatorId = new Types.ObjectId(params.creatorId);
+    const { uploadKey } = params;
+    let doc: ReelDocument;
+    let created = true;
+    try {
+      doc = await this.reelModel.create({
+        creatorId,
+        videoUrl: params.videoUrl,
+        thumbnailUrl: params.thumbnailUrl,
+        description: params.description,
+        hashtags: params.hashtags,
+        mentions: params.mentions.map((m) => ({
+          userId: new Types.ObjectId(m.userId),
+          ciroId: m.ciroId,
+        })),
+        status: ReelStatus.PENDING_MODERATION,
+        uploadKey,
+      });
+    } catch (err) {
+      const first =
+        uploadKey && (err as { code?: number }).code === 11000
+          ? await this.reelModel.findOne({ creatorId, uploadKey }).exec()
+          : null;
+      if (!first) throw err;
+      doc = first;
+      created = false;
+    }
+    const [reel] = await this.hydrate([doc], params.creatorId);
+    return { reel, created };
+  }
+
+  /**
+   * Adds [by] to one of a reel's counters, never below 0, and returns the new
+   * value. MongoDB does the sum: a value that is read here, changed and saved
+   * loses the likes that others send in the same moment.
+   */
+  private async count(
+    reel: ReelDocument,
+    counter: 'likesCount' | 'commentsCount' | 'sharesCount' | 'viewsCount',
+    by: 1 | -1,
+  ): Promise<number> {
+    const updated = await this.reelModel
+      .findOneAndUpdate(
+        { _id: reel._id, ...(by < 0 ? { [counter]: { $gt: 0 } } : {}) },
+        { $inc: { [counter]: by } },
+        { returnDocument: 'after', timestamps: false },
+      )
+      .exec();
+    return updated?.[counter] ?? reel[counter];
+  }
+
+  /**
+   * [count] reels from place [offset] of the newest-first list, which starts
+   * again after its end ([total] reels). Reads only these reels.
+   */
+  private async loopedPage(
+    filter: Record<string, unknown>,
+    total: number,
+    offset: number,
+    count: number,
+  ): Promise<ReelDocument[]> {
+    const read = (skip: number, limit: number) =>
+      this.reelModel
+        .find(filter)
+        .sort({ createdAt: -1, _id: -1 })
+        .skip(skip)
+        .limit(limit)
+        .exec();
+    const different = Math.min(count, total);
+    const docs = await read(offset % total, different);
+    if (docs.length < different) {
+      docs.push(...(await read(0, different - docs.length)));
+    }
+    if (docs.length === 0) return []; // all deleted since [total] was counted
+    return Array.from({ length: count }, (_, i) => docs[i % docs.length]);
   }
 
   async listFeed(params: {
@@ -468,11 +530,6 @@ export class ReelsDbRepository implements ReelsRepository {
     }
 
     // Main feed loops the catalog indefinitely — nextCursor is never null (FR-007).
-    const sorted = await this.reelModel
-      .find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .exec();
-
     // v4 (FR-076): this IS the For You feed — merge in followees' (+ the
     // viewer's own) reposts. Scoped feeds (creatorId/hashtag) never reach
     // this branch, matching FR-075's "Following has no reposts" rule and
@@ -482,33 +539,39 @@ export class ReelsDbRepository implements ReelsRepository {
       params.excludeCreatorIds,
     );
 
-    const docs: ReelDocument[] = [];
-    const byId = new Map(sorted.map((d) => [d._id.toString(), d]));
-    if (offset === 0 && attributions.size > 0) {
+    let docs = await this.loopedPage(filter, total, offset, params.limit);
+    let nextOffset = offset + params.limit;
+    // No cursor, and not offset 0: a first page full of reposts takes nothing
+    // from the list, so the second page starts at 0.
+    if (params.cursor === undefined && attributions.size > 0) {
       // R20: reposts are surfaced with priority on the very first page —
       // the simplest faithful reading of "distribution to followers" for a
       // catalog small enough that natural rotation would otherwise bury
-      // them. Any residual duplicate on a later loop cycle is absorbed by
-      // the client-side pagination dedup (ReelsFeedBloc, T158).
-      const seeded = new Set<string>();
-      for (const [videoId] of attributions) {
-        if (docs.length >= params.limit) break;
-        const doc = byId.get(videoId);
-        if (!doc || seeded.has(videoId)) continue;
-        docs.push(doc);
-        seeded.add(videoId);
-      }
-      for (let i = 0; docs.length < params.limit && i < sorted.length; i++) {
-        const doc = sorted[i % sorted.length];
+      // them. They come again at their own place in the list.
+      const repostedIds = [...attributions.keys()].slice(0, params.limit);
+      const reposted = await this.reelModel
+        .find({
+          _id: { $in: repostedIds.map((id) => new Types.ObjectId(id)) },
+          ...filter,
+        })
+        .exec();
+      const byId = new Map(reposted.map((d) => [d._id.toString(), d]));
+      const page: ReelDocument[] = repostedIds
+        .map((id) => byId.get(id))
+        .filter((d) => d !== undefined);
+      const shown = new Set(byId.keys());
+      // The next page starts after the last reel that was looked at here, so
+      // the reposts push no reel out of the feed.
+      nextOffset = 0;
+      for (const doc of docs) {
+        if (page.length >= params.limit || nextOffset >= total) break;
+        nextOffset++;
         const id = doc._id.toString();
-        if (seeded.has(id)) continue;
-        docs.push(doc);
-        seeded.add(id);
+        if (shown.has(id)) continue;
+        page.push(doc);
+        shown.add(id);
       }
-    } else {
-      for (let i = 0; i < params.limit; i++) {
-        docs.push(sorted[(offset + i) % sorted.length]);
-      }
+      docs = page;
     }
 
     const items = await this.hydrate(docs, params.viewerId);
@@ -526,7 +589,7 @@ export class ReelsDbRepository implements ReelsRepository {
 
     return {
       items,
-      nextCursor: String(offset + params.limit),
+      nextCursor: String(nextOffset),
     };
   }
 
@@ -620,9 +683,10 @@ export class ReelsDbRepository implements ReelsRepository {
       .exec();
 
     let liked: boolean;
+    let { likesCount } = reel;
     if (existing) {
       liked = false;
-      reel.likesCount = Math.max(0, reel.likesCount - 1);
+      likesCount = await this.count(reel, 'likesCount', -1);
       await this.userModel
         .updateOne({ _id: reel.creatorId }, { $inc: { totalLikes: -1 } })
         .exec();
@@ -630,7 +694,7 @@ export class ReelsDbRepository implements ReelsRepository {
       try {
         await this.likeModel.create({ userId, videoId });
         liked = true;
-        reel.likesCount += 1;
+        likesCount = await this.count(reel, 'likesCount', 1);
         await this.userModel
           .updateOne({ _id: reel.creatorId }, { $inc: { totalLikes: 1 } })
           .exec();
@@ -640,11 +704,10 @@ export class ReelsDbRepository implements ReelsRepository {
         liked = true;
       }
     }
-    await reel.save();
 
     return {
       liked,
-      likesCount: reel.likesCount,
+      likesCount,
       reel: this.toRecord(reel),
     };
   }
@@ -737,8 +800,7 @@ export class ReelsDbRepository implements ReelsRepository {
     if (!reel) return null;
 
     const created = await this.commentModel.create({ videoId, authorId, text });
-    reel.commentsCount += 1;
-    await reel.save();
+    const commentsCount = await this.count(reel, 'commentsCount', 1);
 
     const author = await this.userModel
       .findById(authorId)
@@ -755,7 +817,7 @@ export class ReelsDbRepository implements ReelsRepository {
         text: created.text,
         createdAt: (created.createdAt as Date).toISOString(),
       },
-      commentsCount: reel.commentsCount,
+      commentsCount,
     };
   }
 
@@ -773,9 +835,7 @@ export class ReelsDbRepository implements ReelsRepository {
     if (!reel) return null;
 
     await this.shareModel.create({ userId, videoId });
-    reel.sharesCount += 1;
-    await reel.save();
-    return { sharesCount: reel.sharesCount };
+    return { sharesCount: await this.count(reel, 'sharesCount', 1) };
   }
 
   async getProfile(
@@ -902,12 +962,11 @@ export class ReelsDbRepository implements ReelsRepository {
 
     try {
       await this.viewModel.create({ userId, videoId });
-      reel.viewsCount += 1;
-      await reel.save();
     } catch {
       // Duplicate-key: already viewed by this user — no increment (FR-048 dedup).
+      return { viewsCount: reel.viewsCount };
     }
-    return { viewsCount: reel.viewsCount };
+    return { viewsCount: await this.count(reel, 'viewsCount', 1) };
   }
 
   async toggleSave(

@@ -4,6 +4,7 @@ import {
   Controller,
   Delete,
   Get,
+  Headers,
   Logger,
   Param,
   Post,
@@ -17,6 +18,8 @@ import { FileFieldsInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
 import { mkdirSync } from 'fs';
 import { unlink } from 'fs/promises';
+import { dirname, join } from 'path';
+import { parseIdempotencyKey } from '../../common/decorators/idempotency-key.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import {
   requireRealPicture,
@@ -113,6 +116,8 @@ export class ReelsController {
   // v3 (FR-060): upload a new reel — video (required, ≤60s) + optional
   // thumbnail + description. Created as `pending_moderation`; the upload
   // response never waits on the moderation verdict (FR-062).
+  // `Idempotency-Key` is optional, because older apps do not send it. The app
+  // repeats an upload with the same key when the first answer was lost.
   @Post()
   @UseInterceptors(
     FileFieldsInterceptor(
@@ -154,6 +159,7 @@ export class ReelsController {
     @Request() req: AuthedRequest,
     @Body() dto: CreateReelDto,
     @UploadedFiles() files: UploadFiles,
+    @Headers('idempotency-key') idempotencyKey?: string,
   ) {
     const videoFile = files.video?.[0];
     const thumbnailFile = files.thumbnail?.[0];
@@ -163,7 +169,9 @@ export class ReelsController {
     }
 
     let container: VideoContainer;
+    let uploadKey: string | undefined;
     try {
+      if (idempotencyKey) uploadKey = parseIdempotencyKey(idempotencyKey);
       container = await this.checkVideo(videoFile.path);
       if (thumbnailFile) await requireRealPicture(thumbnailFile);
     } catch (err) {
@@ -184,14 +192,23 @@ export class ReelsController {
       },
     );
 
-    return this.reelsService.createReel({
+    const { reel, created } = await this.reelsService.createReel({
       creatorId: req.user.userId,
       videoUrl: `/uploads/reels/videos/${videoFilename}`,
       thumbnailUrl: thumbnailFile
         ? `/uploads/reels/thumbs/${thumbnailFile.filename}`
         : '',
       description: dto.description ?? '',
+      uploadKey,
     });
+    if (!created) {
+      // The first upload has its own files.
+      await this.cleanupFiles([
+        { path: join(dirname(videoFile.path), videoFilename) },
+        thumbnailFile,
+      ]);
+    }
+    return reel;
   }
 
   @Delete(':id')
@@ -295,7 +312,7 @@ export class ReelsController {
   }
 
   private async cleanupFiles(
-    files: (Express.Multer.File | undefined)[],
+    files: (Pick<Express.Multer.File, 'path'> | undefined)[],
   ): Promise<void> {
     for (const file of files) {
       if (!file) continue;

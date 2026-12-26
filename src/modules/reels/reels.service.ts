@@ -52,25 +52,31 @@ export class ReelsService {
    * failure (e.g. Redis briefly down) MUST NOT fail the upload — the reel
    * stays pending and the worker's boot/interval sweep picks it up later
    * (fail-closed, never fail-open).
+   *
+   * An upload that repeats an earlier `uploadKey` gives the earlier reel, with
+   * `created: false`.
    */
   async createReel(params: {
     creatorId: string;
     videoUrl: string;
     thumbnailUrl: string;
     description: string;
+    uploadKey?: string;
   }) {
     const { hashtags, mentions } = await parseHashtagsAndMentions(
       params.description,
       this.userModel,
     );
-    const reel = await this.repository.createReel({
+    const { reel, created } = await this.repository.createReel({
       creatorId: params.creatorId,
       videoUrl: params.videoUrl,
       thumbnailUrl: params.thumbnailUrl,
       description: params.description,
       hashtags,
       mentions,
+      uploadKey: params.uploadKey,
     });
+    if (!created) return { reel, created };
     try {
       await this.moderationQueue.add(
         'moderate',
@@ -82,7 +88,7 @@ export class ReelsService {
         `Failed to enqueue moderation job for reel ${reel.id}: ${(err as Error).message} — sweep will retry`,
       );
     }
-    return reel;
+    return { reel, created };
   }
 
   /**

@@ -172,6 +172,9 @@ export interface ReelsRepository {
    * seeder) and passed in already-resolved; no notifications are sent from
    * here — mention notifications fire only at the publish transition
    * (FR-063), owned by the moderation worker.
+   *
+   * `created: false` with the first reel when this creator already has one
+   * with `uploadKey`.
    */
   createReel(params: {
     creatorId: string;
@@ -180,7 +183,8 @@ export interface ReelsRepository {
     description: string;
     hashtags: string[];
     mentions: { userId: string; ciroId: string }[];
-  }): Promise<ReelDto>;
+    uploadKey?: string;
+  }): Promise<{ reel: ReelDto; created: boolean }>;
 
   /**
    * FR-007/FR-009: main feed loops the catalog (nextCursor never null);
