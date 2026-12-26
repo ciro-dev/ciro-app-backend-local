@@ -12,6 +12,10 @@ import { GlobalExceptionFilter } from './common/filters/global-exception.filter'
  * test share it, so the test checks the setup that really runs.
  */
 export function configureApp(app: NestExpressApplication): void {
+  // Node cuts a request off after 5 minutes, file included. The app gives the
+  // upload of a reel 10 minutes, so its own limit must be reached first.
+  app.getHttpServer().requestTimeout = 15 * 60 * 1000;
+
   // Nginx is the only way in, and it adds the caller's address to
   // X-Forwarded-For. Without this every user has Nginx's address and shares
   // one rate limit. Exactly 1: callers can invent the addresses before it.
