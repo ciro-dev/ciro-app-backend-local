@@ -23,9 +23,9 @@ describe('ApnsClient', () => {
     APNS_TEAM_ID: 'TEAM1',
     // As stored in an env var: newlines escaped.
     APNS_PRIVATE_KEY: pem.replace(/\n/g, '\\n'),
-    APNS_WATCH_TOPIC: 'com.cirochat.zooz.chinaparts.watchkitapp',
+    APNS_WATCH_TOPIC: 'com.ciro.app.chinaparts.watchkitapp',
     APNS_ENV: 'sandbox',
-    APPLE_BUNDLE_ID: 'com.cirochat.zooz.chinaparts',
+    APPLE_BUNDLE_ID: 'com.ciro.app.chinaparts',
   };
   let tokens: { deleteToken: jest.Mock };
   let requests: { headers: Record<string, string>; body: string }[];
@@ -193,7 +193,7 @@ describe('ApnsClient', () => {
       const { headers, body } = requests[0];
       expect(headers).toMatchObject({
         ':path': '/3/device/abcd',
-        'apns-topic': 'com.cirochat.zooz.chinaparts.voip',
+        'apns-topic': 'com.ciro.app.chinaparts.voip',
         'apns-push-type': 'voip',
         'apns-priority': '10',
       });

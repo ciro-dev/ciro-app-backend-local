@@ -111,7 +111,7 @@ describe('App links', () => {
       applinks: {
         details: [
           {
-            appIDs: ['TY73VN2JFG.com.cirochat.zooz.chinaparts'],
+            appIDs: ['TY73VN2JFG.com.ciro.app.chinaparts'],
             components: [{ '/': '/u/*' }, { '/': '/reels/*' }],
           },
         ],
@@ -136,7 +136,7 @@ describe('App links', () => {
           relation: ['delegate_permission/common.handle_all_urls'],
           target: {
             namespace: 'android_app',
-            package_name: 'com.cirochat.app',
+            package_name: 'com.ciro.app',
             sha256_cert_fingerprints: ['AA:BB', 'CC:DD'],
           },
         },

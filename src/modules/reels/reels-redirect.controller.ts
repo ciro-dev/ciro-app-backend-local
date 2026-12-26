@@ -12,7 +12,7 @@ const IOS_STORE_URL =
   process.env.REELS_IOS_STORE_URL || 'https://apps.apple.com/app/cirochat';
 const ANDROID_STORE_URL =
   process.env.REELS_ANDROID_STORE_URL ||
-  'https://play.google.com/store/apps/details?id=com.cirochat.app';
+  'https://play.google.com/store/apps/details?id=com.ciro.app';
 
 /** Must not print anything from the URL: the page is public and unescaped. */
 export function renderRedirectPage(userAgent: string): {

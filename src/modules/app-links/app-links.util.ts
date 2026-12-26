@@ -6,8 +6,8 @@ import { createHash } from 'crypto';
  */
 const DEFAULT_BASE_URL = 'https://ciro.app';
 /** `<Apple team ID>.<bundle ID>` of the iPhone app. */
-const DEFAULT_IOS_APP_ID = 'TY73VN2JFG.com.cirochat.zooz.chinaparts';
-const DEFAULT_ANDROID_PACKAGE_NAME = 'com.cirochat.app';
+const DEFAULT_IOS_APP_ID = 'TY73VN2JFG.com.ciro.app.chinaparts';
+const DEFAULT_ANDROID_PACKAGE_NAME = 'com.ciro.app';
 
 /** A code made by `profileCodeFor`. */
 export const PROFILE_CODE_PATTERN = /^[0-9a-f]{10}$/;
